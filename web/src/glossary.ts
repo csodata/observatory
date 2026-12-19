@@ -42,11 +42,13 @@ export const GLOSSARY = {
     methodAnchor: "method-bitemporal",
   },
   map_clusters: {
-    title: "Clustered Monitors",
+    title: "Clustered Monitors (Supercluster)",
     summary:
-      "Non-active monitors (Not Discharging, Recent ≤48h, Offline) are grouped into numbered circles at low zoom for readability.",
-    formula: "MapLibre GeoJSON clustering (radius 42px, expands up to zoom 9). Click any circle to zoom in.",
-    caveat: "Active discharges (red with halo) are rendered in a separate unclustered layer so they stay visible at all zoom levels.",
+      "MapLibre groups nearby non-active monitors using Supercluster's greedy screen-space algorithm to keep dense areas readable.",
+    formula:
+      "Any 2+ non-active monitors within clusterRadius screen pixels (default 42px) merge into one circle at their mean position; clusters expand above clusterMaxZoom (default ≤z9).",
+    caveat:
+      "Active discharges (red with halo) are rendered in a separate unclustered layer and are never merged. Use the Cluster controls to toggle clustering Off or tune radius/zoom.",
   },
   flag_dry_day: {
     title: "Dry-Day Spill Flag",

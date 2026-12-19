@@ -119,9 +119,11 @@
         role="tabpanel"
         aria-labelledby="tabbtn-live"
       >
-        <div id="kpi-strip" class="kpi-strip"></div>
+        <div class="live-shell">
+          <div class="live-sidebar">
+            <div id="kpi-strip" class="kpi-strip"></div>
 
-        <div class="filter-bar" aria-label="Map filters">
+            <div class="filter-bar" aria-label="Map filters">
           <div class="filter-scope">
             <label class="sr-only" for="company-filter">Water company</label>
             <select id="company-filter">
@@ -138,25 +140,29 @@
           <div class="filter-group">
             <span class="filter-label">Status</span>
             <div
-              class="segmented"
+              class="chip-group"
               id="status-pills"
-              role="radiogroup"
+              role="group"
               aria-label="Filter by monitor status"
             >
-              <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-status="all">
-                All
+              <button type="button" class="chip active" id="status-all" aria-pressed="true" data-status="all">
+                <span>All</span>
               </button>
-              <button type="button" class="seg-btn" role="radio" aria-checked="false" data-status="discharging">
-                <span class="status-dot" style="background:var(--red)"></span>Discharging
+              <button type="button" class="chip active" aria-pressed="true" data-status="discharging">
+                <span class="status-dot" style="background:var(--red)"></span>
+                <span>Discharging</span>
               </button>
-              <button type="button" class="seg-btn" role="radio" aria-checked="false" data-status="recent_48h">
-                <span class="status-dot" style="background:var(--amber)"></span>Recent &le;48h
+              <button type="button" class="chip active" aria-pressed="true" data-status="recent_48h">
+                <span class="status-dot" style="background:var(--amber)"></span>
+                <span>Recent &le;48h</span>
               </button>
-              <button type="button" class="seg-btn" role="radio" aria-checked="false" data-status="not_discharging">
-                <span class="status-dot" style="background:var(--teal)"></span>Not Discharging
+              <button type="button" class="chip active" aria-pressed="true" data-status="not_discharging">
+                <span class="status-dot" style="background:var(--teal)"></span>
+                <span>Not Discharging</span>
               </button>
-              <button type="button" class="seg-btn" role="radio" aria-checked="false" data-status="offline">
-                <span class="status-dot status-dot-ring" style="border-color:var(--purple)"></span>Offline
+              <button type="button" class="chip active" aria-pressed="true" data-status="offline">
+                <span class="status-dot status-dot-ring" style="border-color:var(--purple)"></span>
+                <span>Offline</span>
               </button>
             </div>
           </div>
@@ -166,7 +172,6 @@
             <div class="chip-group" id="forensic-pills">
               <span class="chip-wrap">
                 <button type="button" class="chip" id="toggle-dry-day" aria-pressed="false">
-                  <span class="chip-check" aria-hidden="true"></span>
                   <span>Dry-Day</span>
                 </button>
                 <button
@@ -181,7 +186,6 @@
               </span>
               <span class="chip-wrap">
                 <button type="button" class="chip" id="toggle-coastal" aria-pressed="false">
-                  <span class="chip-check" aria-hidden="true"></span>
                   <span>Bathing / Shellfish</span>
                 </button>
                 <button
@@ -196,7 +200,6 @@
               </span>
               <span class="chip-wrap">
                 <button type="button" class="chip" id="toggle-high-spiller" aria-pressed="false">
-                  <span class="chip-check" aria-hidden="true"></span>
                   <span>&ge;40 Spills/yr</span>
                 </button>
                 <button
@@ -212,13 +215,62 @@
             </div>
           </div>
 
+          <div class="filter-group">
+            <span class="filter-label">Cluster</span>
+            <div class="cluster-row">
+              <span class="chip-wrap">
+                <button type="button" class="chip active" id="toggle-cluster" aria-pressed="true">
+                  <span id="toggle-cluster-label">On</span>
+                </button>
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="map_clusters"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain Clustered Monitors"
+                  title="Explain Clustered Monitors"
+                >i</button>
+              </span>
+              <div class="cluster-sliders" id="cluster-controls">
+                <label class="range-label" for="cluster-radius">
+                  Radius <output id="cluster-radius-val">42px</output>
+                </label>
+                <input
+                  id="cluster-radius"
+                  type="range"
+                  min="16"
+                  max="80"
+                  step="2"
+                  value="42"
+                  aria-label="Cluster screen radius in pixels"
+                />
+                <label class="sr-only" for="cluster-max-zoom">Max cluster zoom</label>
+                <select id="cluster-max-zoom" title="Zoom level above which clusters expand">
+                  <option value="7">&le;z7</option>
+                  <option value="9" selected>&le;z9</option>
+                  <option value="11">&le;z11</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
           <div class="filter-meta">
             <span id="filter-count" class="filter-count">Loading monitors&hellip;</span>
             <button type="button" id="reset-filters" class="btn-ghost hidden">Reset filters</button>
           </div>
         </div>
 
-        <div class="map-layout">
+        <div class="table-card">
+          <div class="card-head">
+            <h2>Live Coverage Across All 11 UK Water &amp; Sewerage Companies</h2>
+            <span class="card-hint">Click any row to filter and zoom the map</span>
+          </div>
+          <div id="company-table"></div>
+        </div>
+      </div>
+
+      <div class="map-layout">
           <div id="map" class="map-container"></div>
 
           <div id="map-loading" class="map-overlay">
@@ -265,13 +317,6 @@
 
           <aside id="drawer" class="drawer hidden" role="region" aria-label="Outfall details"></aside>
         </div>
-
-        <div class="table-card">
-          <div class="card-head">
-            <h2>Live Coverage Across All 11 UK Water &amp; Sewerage Companies</h2>
-            <span class="card-hint">Click any row to filter and zoom the map</span>
-          </div>
-          <div id="company-table"></div>
         </div>
       </section>
 

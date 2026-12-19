@@ -37,6 +37,13 @@ import type {
 type TabId = "live" | "forensics" | "trends" | "reaudit" | "coastal" | "methods";
 const VALID_TABS = new Set<TabId>(["live", "forensics", "trends", "reaudit", "coastal", "methods"]);
 
+const ALL_STATUSES: DisplayState[] = [
+  "discharging",
+  "recent_48h",
+  "not_discharging",
+  "offline",
+];
+
 let activeTab: TabId = "live";
 let mapInstance: ObservatoryMap | null = null;
 
@@ -1223,9 +1230,27 @@ async function boot(): Promise<void> {
     }
   });
 
-  const map = new ObservatoryMap("map", renderDrawer, initialTheme);
+  const widescreenMq = window.matchMedia("(min-width: 1080px)");
+  const syncTopbarHeight = () => {
+    const topbar = document.querySelector<HTMLElement>(".topbar");
+    if (topbar) {
+      document.documentElement.style.setProperty("--topbar-h", `${topbar.offsetHeight}px`);
+    }
+  };
+  syncTopbarHeight();
+  const topbarEl = document.querySelector<HTMLElement>(".topbar");
+  if (topbarEl && typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(syncTopbarHeight).observe(topbarEl);
+  }
+
+  const map = new ObservatoryMap("map", renderDrawer, initialTheme, !widescreenMq.matches);
   mapInstance = map;
   onThemeChange((resolved) => map.setTheme(resolved));
+
+  widescreenMq.addEventListener("change", (ev) => {
+    map.setCooperativeGestures(!ev.matches);
+    requestAnimationFrame(() => map.resize());
+  });
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
@@ -1234,7 +1259,7 @@ async function boot(): Promise<void> {
   });
 
   let activeCompany = initialRoute.company ?? "all";
-  let activeStatus: DisplayState | "all" = "all";
+  let activeStatuses = new Set<DisplayState>(ALL_STATUSES);
   let activeQuery = "";
   let dryDayOnly = false;
   let coastalProtectedOnly = false;
@@ -1280,7 +1305,7 @@ async function boot(): Promise<void> {
       const res = map.applyFilters(
         {
           company: activeCompany,
-          status: activeStatus,
+          statuses: activeStatuses,
           query: activeQuery,
           dryDayOnly,
           coastalProtectedOnly,
@@ -1290,7 +1315,7 @@ async function boot(): Promise<void> {
       );
       const isFiltered =
         activeCompany !== "all" ||
-        activeStatus !== "all" ||
+        activeStatuses.size !== ALL_STATUSES.length ||
         activeQuery.trim().length > 0 ||
         dryDayOnly ||
         coastalProtectedOnly ||
@@ -1307,23 +1332,39 @@ async function boot(): Promise<void> {
       activeCompany = company;
       select.value = company;
       update(true);
-      document.getElementById("map")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      if (!widescreenMq.matches) {
+        document.getElementById("map")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    };
+
+    const syncStatusChips = () => {
+      const allBtn = document.getElementById("status-all");
+      if (allBtn) {
+        const allOn = activeStatuses.size === ALL_STATUSES.length;
+        const someOn = activeStatuses.size > 0 && !allOn;
+        allBtn.classList.toggle("active", allOn);
+        allBtn.classList.toggle("mixed", someOn);
+        allBtn.setAttribute("aria-pressed", allOn ? "true" : someOn ? "mixed" : "false");
+      }
+      document.querySelectorAll<HTMLButtonElement>("#status-pills .chip[data-status]").forEach((p) => {
+        const s = p.dataset.status;
+        if (!s || s === "all") return;
+        const on = activeStatuses.has(s as DisplayState);
+        p.classList.toggle("active", on);
+        p.setAttribute("aria-pressed", String(on));
+      });
     };
 
     const resetAll = () => {
       activeCompany = "all";
-      activeStatus = "all";
+      activeStatuses = new Set(ALL_STATUSES);
       activeQuery = "";
       dryDayOnly = false;
       coastalProtectedOnly = false;
       highSpillerOnly = false;
       select.value = "all";
       searchInput.value = "";
-      document.querySelectorAll<HTMLButtonElement>("#status-pills .seg-btn").forEach((p) => {
-        const isAll = p.dataset.status === "all";
-        p.classList.toggle("active", isAll);
-        p.setAttribute("aria-checked", String(isAll));
-      });
+      syncStatusChips();
       ["toggle-dry-day", "toggle-coastal", "toggle-high-spiller"].forEach((id) => {
         const el = document.getElementById(id);
         el?.classList.remove("active");
@@ -1337,14 +1378,25 @@ async function boot(): Promise<void> {
       activeCompany = select.value;
       update(true);
     });
-    document.querySelectorAll<HTMLButtonElement>("#status-pills .seg-btn").forEach((pill) => {
+    document.querySelectorAll<HTMLButtonElement>("#status-pills .chip[data-status]").forEach((pill) => {
       pill.addEventListener("click", () => {
-        activeStatus = (pill.dataset.status as DisplayState | "all") ?? "all";
-        document.querySelectorAll("#status-pills .seg-btn").forEach((p) => {
-          const active = p === pill;
-          p.classList.toggle("active", active);
-          p.setAttribute("aria-checked", String(active));
-        });
+        const s = pill.dataset.status;
+        if (!s) return;
+        if (s === "all") {
+          if (activeStatuses.size === ALL_STATUSES.length) {
+            activeStatuses.clear();
+          } else {
+            activeStatuses = new Set(ALL_STATUSES);
+          }
+        } else {
+          const st = s as DisplayState;
+          if (activeStatuses.has(st)) {
+            activeStatuses.delete(st);
+          } else {
+            activeStatuses.add(st);
+          }
+        }
+        syncStatusChips();
         update();
       });
     });
@@ -1369,6 +1421,36 @@ async function boot(): Promise<void> {
     });
     resetBtn.addEventListener("click", resetAll);
     document.getElementById("map-empty-reset")?.addEventListener("click", resetAll);
+
+    // Live clustering controls
+    let clusterEnabled = true;
+    const clusterToggleBtn = document.getElementById("toggle-cluster");
+    const clusterToggleLabel = document.getElementById("toggle-cluster-label");
+    const clusterControls = document.getElementById("cluster-controls");
+    const clusterRadiusInput = document.getElementById("cluster-radius") as HTMLInputElement | null;
+    const clusterRadiusVal = document.getElementById("cluster-radius-val");
+    const clusterMaxZoomSelect = document.getElementById("cluster-max-zoom") as HTMLSelectElement | null;
+
+    clusterToggleBtn?.addEventListener("click", () => {
+      clusterEnabled = !clusterEnabled;
+      clusterToggleBtn.classList.toggle("active", clusterEnabled);
+      clusterToggleBtn.setAttribute("aria-pressed", String(clusterEnabled));
+      if (clusterToggleLabel) clusterToggleLabel.textContent = clusterEnabled ? "On" : "Off";
+      clusterControls?.classList.toggle("is-disabled", !clusterEnabled);
+      if (clusterRadiusInput) clusterRadiusInput.disabled = !clusterEnabled;
+      if (clusterMaxZoomSelect) clusterMaxZoomSelect.disabled = !clusterEnabled;
+      map.setClusterConfig({ enabled: clusterEnabled });
+    });
+
+    clusterRadiusInput?.addEventListener("input", () => {
+      const r = Number(clusterRadiusInput.value);
+      if (clusterRadiusVal) clusterRadiusVal.textContent = `${r}px`;
+      map.setClusterConfig({ radius: r });
+    });
+
+    clusterMaxZoomSelect?.addEventListener("change", () => {
+      map.setClusterConfig({ maxZoom: Number(clusterMaxZoomSelect.value) });
+    });
 
     update(activeCompany !== "all");
 

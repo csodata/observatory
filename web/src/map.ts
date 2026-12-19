@@ -20,7 +20,7 @@ const SELECTED_RING = "selected-outfall-ring";
 
 export interface FilterCriteria {
   company: string;
-  status: DisplayState | "all";
+  statuses: Set<DisplayState>;
   query: string;
   dryDayOnly: boolean;
   coastalProtectedOnly: boolean;
@@ -85,11 +85,15 @@ export class ObservatoryMap {
   private hasGlyphs = true;
   private listenersBound = false;
   private fallbackApplied = false;
+  private clusterEnabled = true;
+  private clusterRadius = 42;
+  private clusterMaxZoom = 9;
 
   constructor(
     containerId: string,
     onSelect: (props: OutfallProps) => void,
-    initialTheme: ResolvedTheme = "dark"
+    initialTheme: ResolvedTheme = "dark",
+    initialCooperativeGestures = false
   ) {
     this.onSelect = onSelect;
     this.theme = initialTheme;
@@ -99,7 +103,11 @@ export class ObservatoryMap {
       style: this.buildStyle(initialTheme),
       center: [-2.2, 53.8],
       zoom: 5.3,
+      cooperativeGestures: true,
     });
+    if (!initialCooperativeGestures) {
+      this.map.cooperativeGestures.disable();
+    }
     this.map.addControl(new maplibregl.NavigationControl(), "top-left");
 
     this.map.on("error", (ev) => {
@@ -149,6 +157,26 @@ export class ObservatoryMap {
     this.map.setStyle(this.buildStyle(theme));
     this.map.once("style.load", () => {
       this.renderLayers();
+    });
+  }
+
+  setCooperativeGestures(enabled: boolean): void {
+    if (enabled) {
+      this.map.cooperativeGestures.enable();
+    } else {
+      this.map.cooperativeGestures.disable();
+    }
+  }
+
+  setClusterConfig(opts: { enabled?: boolean; radius?: number; maxZoom?: number }): void {
+    if (opts.enabled !== undefined) this.clusterEnabled = opts.enabled;
+    if (opts.radius !== undefined) this.clusterRadius = opts.radius;
+    if (opts.maxZoom !== undefined) this.clusterMaxZoom = opts.maxZoom;
+    const src = this.map.getSource(CLUSTER_SRC) as maplibregl.GeoJSONSource | undefined;
+    src?.setClusterOptions({
+      cluster: this.clusterEnabled,
+      clusterRadius: this.clusterRadius,
+      clusterMaxZoom: this.clusterMaxZoom,
     });
   }
 
@@ -242,9 +270,9 @@ export class ObservatoryMap {
     this.map.addSource(CLUSTER_SRC, {
       type: "geojson",
       data: clustered as unknown as GeoJSON.GeoJSON,
-      cluster: true,
-      clusterMaxZoom: 9,
-      clusterRadius: 42,
+      cluster: this.clusterEnabled,
+      clusterMaxZoom: this.clusterMaxZoom,
+      clusterRadius: this.clusterRadius,
     });
 
     this.map.addSource(ACTIVE_SRC, {
@@ -419,7 +447,7 @@ export class ObservatoryMap {
     const matched = this.fullData.features.filter((f) => {
       const p = f.properties;
       if (criteria.company !== "all" && p.c !== criteria.company) return false;
-      if (criteria.status !== "all" && p.s !== criteria.status) return false;
+      if (!criteria.statuses.has(p.s)) return false;
       if (criteria.dryDayOnly && p.wc !== "dry_day") return false;
       if (criteria.coastalProtectedOnly && !p.bw && !p.sf) return false;
       if (criteria.highSpillerOnly && (p.es ?? 0) < 40) return false;
