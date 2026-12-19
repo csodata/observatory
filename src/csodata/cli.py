@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from csodata.analytics.monthly_report import generate_monthly_report
 from csodata.analytics.pipeline import run_forensic_analysis
 from csodata.export.fair import export_fair_bundle
 from csodata.export.web_bundle import export_web_bundles
@@ -252,6 +253,28 @@ def pull_snapshots(
     with LakehouseStore(data_dir) as store:
         rows = pull_from_gh_release(store, repo=repo or None, days=days)
     console.print(f"[green]Pulled {rows:,} archived observation rows into DuckDB.[/green]")
+
+
+@app.command("monthly-report")
+def monthly_report(
+    month: str = typer.Option("", "--month", help="Target YYYY-MM (optional)."),
+    previous_month: bool = typer.Option(
+        False,
+        "--previous-month",
+        help="Report on previous UTC month (falls back to latest available).",
+    ),
+    out_dir: Path = typer.Option(Path("reports/monthly"), "--out-dir"),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Generate a compact monthly forensic Markdown report and update index."""
+    with LakehouseStore(data_dir) as store:
+        path = generate_monthly_report(
+            store,
+            year_month=month or None,
+            previous_month=previous_month,
+            out_dir=out_dir,
+        )
+    console.print(f"[green]Generated monthly report: {path}[/green]")
 
 
 if __name__ == "__main__":

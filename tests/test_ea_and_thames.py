@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from csodata.analytics.monthly_report import generate_monthly_report
 from csodata.analytics.pipeline import run_forensic_analysis
 from csodata.ingest.ea_registry import apply_ea_crosswalk, parse_ea_return_record
 from csodata.ingest.thames_history import pair_thames_alerts
@@ -230,3 +231,51 @@ def test_merge_observations_parquet_accumulates_and_deduplicates(tmp_path: Path)
     n2 = merge_observations_parquet(out, df2, out)
     assert n2 == 2
     assert pl.read_parquet(out).height == 2
+
+
+def test_generate_monthly_report(tmp_path: Path) -> None:
+    t0 = datetime(2026, 12, 19, 10, 0, tzinfo=UTC)
+    with LakehouseStore(tmp_path / "db") as store:
+        store.upsert_assets(
+            [
+                Asset(
+                    asset_uid="southern_water:SWS00001",
+                    company="southern_water",
+                    source_asset_id="SWS00001",
+                    lat=50.79,
+                    lon=-1.09,
+                )
+            ]
+        )
+        store.insert_observations(
+            [
+                MonitorObservation(
+                    asset_uid="southern_water:SWS00001",
+                    observed_at_utc=t0,
+                    status_code=StatusCode.DISCHARGING,
+                    snapshot_id="s1",
+                )
+            ]
+        )
+        store.upsert_spill_events(
+            [
+                SpillEvent(
+                    event_uid="live:southern_water:SWS00001:1",
+                    asset_uid="southern_water:SWS00001",
+                    start_utc=t0,
+                    end_utc=t0 + timedelta(hours=15),
+                    duration_mins=900.0,
+                    weather_class="dry_day",
+                    tidal_cycles_spanned=1.21,
+                    status_history_json='[{"mutation": "end_utc"}]',
+                )
+            ]
+        )
+        out_dir = tmp_path / "reports" / "monthly"
+        report = generate_monthly_report(store, year_month="2026-12", out_dir=out_dir)
+        assert report.exists()
+        txt = report.read_text(encoding="utf-8")
+        assert "Monthly Forensic CSO Audit — 2026-12" in txt
+        assert "| southern_water | 1 | 1 | 1 | 0 | 1 | 15.0 | 1 | 1 | 1 |" in txt
+        idx = (out_dir / "README.md").read_text(encoding="utf-8")
+        assert "[2026-12](2026-12.md)" in idx

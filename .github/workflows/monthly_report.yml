@@ -1,0 +1,42 @@
+name: Monthly Forensic Audit & Keepalive
+
+on:
+  schedule:
+    - cron: "0 6 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: monthly-report
+  cancel-in-progress: false
+
+jobs:
+  monthly-report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - name: Pull archived month, poll, cross-walk, and generate report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          uv run csodata pull-snapshots --backend gh-release --repo "${{ github.repository }}" --days 35 || true
+          uv run csodata poll
+          uv run csodata sync-ea --year 2025
+          uv run csodata reconstruct
+          uv run csodata analyze --days 35
+          uv run csodata monthly-report --previous-month
+      - name: Commit and push monthly report (resets 60-day inactivity timer)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add reports/monthly/
+          if ! git diff --staged --quiet; then
+            git commit -m "chore(report): automated monthly forensic CSO audit"
+            git push
+          fi
