@@ -115,28 +115,50 @@ async def _fetch_national_env_telemetry(
                     updates,
                 )
 
-        # 2. Fetch regional Open-Meteo hourly precipitation concurrently (11 calls)
-        async def _get_rain(comp: str, lat: float, lon: float) -> tuple[str, list[EnvMeasurement]]:
-            try:
-                ms = await fetch_open_meteo_hourly(
-                    client,
-                    station_id=f"{comp}_centroid",
-                    lat=lat,
-                    lon=lon,
-                    start_date=start_d,
-                    end_date=end_d,
-                    archive=True,
-                )
-                return comp, ms
-            except Exception:  # noqa: BLE001
-                return comp, []
+        # 2. Fetch 1.0-degree UK spatial grid Open-Meteo hourly precipitation concurrently
+        grid_df = store.query_df(
+            """
+            SELECT DISTINCT
+                CAST(ROUND(lat) AS INTEGER) AS glat,
+                CAST(ROUND(lon) AS INTEGER) AS glon
+            FROM assets
+            WHERE lat IS NOT NULL AND lon IS NOT NULL
+              AND asset_uid NOT LIKE 'southern_water_legacy:%'
+            """
+        )
+        grid_cells: list[tuple[str, float, float]] = [
+            (f"grid_{int(r['glat'])}_{int(r['glon'])}", float(r['glat']), float(r['glon']))
+            for r in grid_df.to_dicts()
+        ]
+        if not grid_cells:
+            grid_cells = [
+                (f"{c}_centroid", lat, lon) for c, (lat, lon) in centroids.items()
+            ]
+
+        sem_om = asyncio.Semaphore(4)
+
+        async def _get_rain(key: str, lat: float, lon: float) -> tuple[str, list[EnvMeasurement]]:
+            async with sem_om:
+                try:
+                    ms = await fetch_open_meteo_hourly(
+                        client,
+                        station_id=key,
+                        lat=lat,
+                        lon=lon,
+                        start_date=start_d,
+                        end_date=end_d,
+                        archive=True,
+                    )
+                    return key, ms
+                except Exception:  # noqa: BLE001
+                    return key, []
 
         rain_results = await asyncio.gather(
-            *[_get_rain(c, lat, lon) for c, (lat, lon) in centroids.items()]
+            *[_get_rain(k, lat, lon) for k, lat, lon in grid_cells]
         )
-        for comp, ms in rain_results:
+        for key, ms in rain_results:
             all_measurements.extend(ms)
-            series = rain_by_company.setdefault(comp, {})
+            series = rain_by_company.setdefault(key, {})
             for m in ms:
                 if m.parameter == "rainfall_mm":
                     series[m.timestamp_utc] = m.value
@@ -197,8 +219,8 @@ def _load_cached_env_series(
         ts = ensure_utc(r["timestamp_utc"])
         assert ts is not None
         if r["parameter"] == "rainfall_mm" and r["provider"] == "open_meteo":
-            comp = str(r["station_id"]).replace("_centroid", "")
-            rain_by_company.setdefault(comp, {})[ts] = float(r["value"])
+            sid = str(r["station_id"]).replace("_centroid", "")
+            rain_by_company.setdefault(sid, {})[ts] = float(r["value"])
         elif r["parameter"] == "tide_maod":
             tide_by_station.setdefault(str(r["station_id"]), {})[ts] = float(r["value"])
 
@@ -229,6 +251,8 @@ def run_forensic_analysis(
             e.duration_mins,
             a.company,
             a.source_asset_id,
+            a.lat,
+            a.lon,
             a.water_type,
             a.bathing_water_name,
             a.shellfish_water_name,
@@ -266,7 +290,12 @@ def run_forensic_analysis(
         assert s is not None
 
         ea_count = ea_counts_by_asset.get(uid)
-        rain_series = rain_by_company.get(comp, {})
+        grid_key = (
+            f"grid_{int(round(ev['lat']))}_{int(round(ev['lon']))}"
+            if ev.get("lat") is not None and ev.get("lon") is not None
+            else comp
+        )
+        rain_series = rain_by_company.get(grid_key) or rain_by_company.get(comp, {})
         if rain_series:
             min_r = min(rain_series.keys())
             max_r = max(rain_series.keys())
@@ -323,25 +352,34 @@ def run_forensic_analysis(
     # Storm blackouts over recent monitor_observations
     obs_df = store.query_df(
         """
-        SELECT o.asset_uid, o.observed_at_utc, o.status_code, a.company
+        SELECT o.asset_uid, o.observed_at_utc, o.status_code, a.company, a.lat, a.lon
         FROM monitor_observations o
         JOIN assets a ON o.asset_uid = a.asset_uid
         WHERE o.status_code = -1
         """
     )
     blackouts: list[dict[str, Any]] = []
-    for comp, rain_series in rain_by_company.items():
-        comp_obs = [
+    by_grid_obs: dict[str, list[dict[str, Any]]] = {}
+    for r in obs_df.to_dicts():
+        gk = (
+            f"grid_{int(round(r['lat']))}_{int(round(r['lon']))}"
+            if r.get("lat") is not None and r.get("lon") is not None
+            else r["company"]
+        )
+        by_grid_obs.setdefault(gk, []).append(
             {
                 "asset_uid": r["asset_uid"],
                 "observed_at_utc": ensure_utc(r["observed_at_utc"]),
                 "status_code": r["status_code"],
             }
-            for r in obs_df.to_dicts()
-            if r["company"] == comp
-        ]
-        if comp_obs and rain_series:
-            blackouts.extend(detect_storm_blackouts(comp_obs, rain_series, rain_threshold_mm=2.0))
+        )
+    for gk, g_obs in by_grid_obs.items():
+        rain_series = rain_by_company.get(gk) or {}
+        if not rain_series:
+            # Fallback to any available series
+            rain_series = next(iter(rain_by_company.values()), {})
+        if g_obs and rain_series:
+            blackouts.extend(detect_storm_blackouts(g_obs, rain_series, rain_threshold_mm=2.0))
 
     # EA Cross-Walk coverage & reconciliation summary
     ea_cov = store.conn.sql(

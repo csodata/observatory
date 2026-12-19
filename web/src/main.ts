@@ -2,7 +2,9 @@ import "./style.css";
 import { renderDiurnalSvg } from "./charts";
 import { ObservatoryMap } from "./map";
 import type {
+  CoastalStudy,
   DisplayState,
+  EATrends,
   ForensicAuditSummary,
   LegacyReaudit,
   OutfallGeoJSON,
@@ -242,6 +244,134 @@ function renderReaudit(data: LegacyReaudit): void {
   });
 }
 
+function renderCoastalStudy(data: CoastalStudy): void {
+  const root = document.getElementById("coastal-content")!;
+  let mode: "dry" | "storm" = "dry";
+  const draw = () => {
+    const box = document.getElementById("coastal-diurnal-box")!;
+    box.innerHTML =
+      mode === "dry"
+        ? renderDiurnalSvg(
+            data.diurnal_dry_day_u24,
+            "onset_count",
+            "#ef4444",
+            `Dry-Day Genuine Spills (<24h) — Onset Peak at ${data.dry_day_genuine_u24_peak_hour_uk} UK`
+          )
+        : renderDiurnalSvg(
+            data.diurnal_storm_u24,
+            "onset_count",
+            "#38bdf8",
+            `Storm Genuine Spills (<24h) — Onset Peak at ${data.storm_genuine_u24_peak_hour_uk} UK`
+          );
+  };
+
+  const bwq = data.solent_bwq_linkage;
+  root.innerHTML = `
+    <div class="kpi-strip">
+      <div class="kpi"><div class="kpi-label">Dry-Day Genuine Spills</div><div class="kpi-value" style="color:var(--red)">${data.genuine_dry_day_count.toLocaleString()} (${data.genuine_dry_day_pct}%)</div></div>
+      <div class="kpi"><div class="kpi-label">"Non-Impacting" &ge;1 Tidal Cycle</div><div class="kpi-value" style="color:var(--amber)">${data.non_impacting_ge_1_tidal_cycle.toLocaleString()} / ${data.non_impacting_total.toLocaleString()} (${data.non_impacting_ge_1_tidal_cycle_pct}%)</div></div>
+      <div class="kpi"><div class="kpi-label">"Non-Impacting" &ge;2 Cycles</div><div class="kpi-value">${data.non_impacting_ge_2_tidal_cycles.toLocaleString()} (${Math.round(data.non_impacting_ge_1_cycle_hours).toLocaleString()} hrs)</div></div>
+      <div class="kpi"><div class="kpi-label">Solent E. coli (&le;48h Post-Spill vs Base)</div><div class="kpi-value" style="color:var(--teal)">${bwq.post_spill_median_ecoli ?? "—"} vs ${bwq.baseline_median_ecoli ?? "—"}</div></div>
+    </div>
+
+    <div class="chart-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.75rem">
+        <h2 style="margin:0">Morning Behavioral Peak: Dry-Day vs. Storm Onsets (2020–2023 ERA5)</h2>
+        <div class="status-pills" id="coastal-mode">
+          <button class="pill active" data-cmode="dry">Dry-Day Genuine (&lt;24h)</button>
+          <button class="pill" data-cmode="storm">Storm Genuine (&lt;24h)</button>
+        </div>
+      </div>
+      <div id="coastal-diurnal-box"></div>
+    </div>
+
+    <div class="table-card">
+      <h2>Southern Water Coastal Sectors (ERA5 Hourly Rainfall + M2 Tidal Persistence)</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Coastal Sector</th>
+            <th class="num">Genuine Events</th>
+            <th class="num">Genuine Hours</th>
+            <th class="num">Dry-Day</th>
+            <th class="num">Storm</th>
+            <th class="num">&ge;1 Tidal Cycle</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${data.sectors
+            .map(
+              (s) => `
+            <tr>
+              <td><code>${s.sector}</code></td>
+              <td class="num">${s.genuine_events.toLocaleString()}</td>
+              <td class="num">${s.genuine_hours.toLocaleString()}</td>
+              <td class="num" style="color:var(--red)">${s.dry_day_events.toLocaleString()}</td>
+              <td class="num">${s.storm_events.toLocaleString()}</td>
+              <td class="num" style="color:var(--amber)">${s.ge_1_tidal_cycle.toLocaleString()}</td>
+            </tr>`
+            )
+            .join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+  draw();
+  document.querySelectorAll<HTMLButtonElement>("#coastal-mode .pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      mode = btn.dataset.cmode as typeof mode;
+      document
+        .querySelectorAll("#coastal-mode .pill")
+        .forEach((b) => b.classList.toggle("active", b === btn));
+      draw();
+    });
+  });
+}
+
+function renderEATrends(data: EATrends): void {
+  const root = document.getElementById("trends-content")!;
+  const yearBins = data.by_year.map((y) => ({
+    label: String(y.year),
+    onset_count: y.total_spills,
+    active_minutes: y.total_hours,
+  }));
+  root.innerHTML = `
+    <div class="chart-card">
+      ${renderDiurnalSvg(yearBins, "active_minutes", "#f59e0b", "England Annual Audited Storm Overflow Hours (EA 2021–2025)")}
+    </div>
+    <div class="table-card">
+      <h2>Top 20 Westminster Constituencies by Audited Spill Hours (2025)</h2>
+      <table>
+        <thead>
+          <tr><th>Constituency</th><th class="num">Assets</th><th class="num">12/24h Spills</th><th class="num">Total Hours</th></tr>
+        </thead>
+        <tbody>
+          ${data.top_constituencies_2025
+            .map(
+              (c) => `<tr><td>${c.constituency}</td><td class="num">${c.assets}</td><td class="num">${c.total_spills.toLocaleString()}</td><td class="num">${c.total_hours.toLocaleString()}</td></tr>`
+            )
+            .join("")}
+        </tbody>
+      </table>
+    </div>
+    <div class="table-card">
+      <h2>Top 20 Highest-Spilling Outfalls in England (2025 EA Return)</h2>
+      <table>
+        <thead>
+          <tr><th>Outfall</th><th>Company</th><th>Constituency</th><th class="num">Spills</th><th class="num">Hours</th></tr>
+        </thead>
+        <tbody>
+          ${data.top_outfalls_2025
+            .map(
+              (o) => `<tr><td>${o.site_name}</td><td>${o.company}</td><td>${o.constituency ?? "—"}</td><td class="num">${o.spills ?? "—"}</td><td class="num">${o.hours.toLocaleString()}</td></tr>`
+            )
+            .join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
 async function boot(): Promise<void> {
   setupTabs();
   const map = new ObservatoryMap("map", renderDrawer);
@@ -332,6 +462,26 @@ async function boot(): Promise<void> {
     }
   } catch (err) {
     console.error("Failed to load legacy reaudit bundle:", err);
+  }
+
+  try {
+    const cRes = await fetch("./data/coastal_study.json");
+    if (cRes.ok) {
+      const coastal: CoastalStudy = await cRes.json();
+      renderCoastalStudy(coastal);
+    }
+  } catch (err) {
+    console.error("Failed to load coastal study bundle:", err);
+  }
+
+  try {
+    const tRes = await fetch("./data/ea_trends.json");
+    if (tRes.ok) {
+      const trends: EATrends = await tRes.json();
+      renderEATrends(trends);
+    }
+  } catch (err) {
+    console.error("Failed to load EA trends bundle:", err);
   }
 }
 

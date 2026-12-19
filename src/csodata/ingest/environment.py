@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from csodata.ingest.adapters import request_json_with_retry
 from csodata.schema import EnvMeasurement
 from csodata.storage import LakehouseStore
 
@@ -131,9 +132,8 @@ async def fetch_open_meteo_hourly(
         "hourly": "precipitation,soil_moisture_0_to_7cm",
         "timezone": "UTC",
     }
-    resp = await client.get(url, params=params)
-    resp.raise_for_status()
-    hourly = resp.json().get("hourly") or {}
+    payload = await request_json_with_retry(client, url, params=params, max_retries=5, base_delay=1.5)
+    hourly = payload.get("hourly") or {}
     times = hourly.get("time") or []
     precips = hourly.get("precipitation") or []
     moistures = hourly.get("soil_moisture_0_to_7cm") or []

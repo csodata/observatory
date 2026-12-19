@@ -16,6 +16,24 @@ def _make_event_uid(asset_uid: str, start_utc: datetime) -> str:
     return f"live:{asset_uid}:{start_utc.strftime('%Y%m%dT%H%M%SZ')}"
 
 
+def _append_state(
+    event: SpillEvent,
+    observed_at: datetime,
+    state: str,
+    ts: datetime | None = None,
+) -> None:
+    """Append a normal lifecycle transition (never tagged as a retrospective mutation)."""
+    history = json.loads(event.status_history_json)
+    history.append(
+        {
+            "observed_at_utc": observed_at.isoformat(),
+            "state": state,
+            "timestamp_utc": ts.isoformat() if ts else None,
+        }
+    )
+    event.status_history_json = json.dumps(history)
+
+
 def _append_mutation(
     event: SpillEvent,
     observed_at: datetime,
@@ -155,7 +173,7 @@ def reconstruct_events_for_asset(
                 open_event.duration_mins = round(
                     max(0.0, (close_end - open_event.start_utc).total_seconds() / 60.0), 2
                 )
-                _append_mutation(open_event, obs_at, "closed", None, close_end)
+                _append_state(open_event, obs_at, "closed", close_end)
                 open_event = None
             else:
                 # Capture short spills that started and stopped between polls!
@@ -172,7 +190,7 @@ def reconstruct_events_for_asset(
                 open_event.duration_mins = round(
                     max(0.0, (obs_at - open_event.start_utc).total_seconds() / 60.0), 2
                 )
-                _append_mutation(open_event, obs_at, "offline_interrupt", None, obs_at)
+                _append_state(open_event, obs_at, "offline_interrupt", obs_at)
                 open_event = None
 
     return events

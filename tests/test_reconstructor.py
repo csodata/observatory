@@ -49,6 +49,8 @@ def test_reconstruct_open_close_missed_short_spill_and_mutation() -> None:
     events = reconstruct_events_for_asset(uid, obs)
     assert len(events) == 2
     assert events[0].duration_mins == 20.0
+    hist0 = json.loads(events[0].status_history_json)
+    assert not any("mutation" in h for h in hist0)
     assert events[1].duration_mins == 15.0  # updated after silent edit
     hist1 = json.loads(events[1].status_history_json)
     assert any(h.get("mutation") == "end_utc" for h in hist1)

@@ -106,3 +106,64 @@ export interface LegacyReaudit {
   peak_genuine_under24h_active_hour_uk: string;
   diurnal: Record<string, Record<string, DiurnalBin[]>>;
 }
+
+export interface CoastalStudy {
+  total_events_analyzed: number;
+  genuine_events: number;
+  genuine_dry_day_count: number;
+  genuine_dry_day_pct: number;
+  non_impacting_total: number;
+  non_impacting_ge_1_tidal_cycle: number;
+  non_impacting_ge_1_tidal_cycle_pct: number;
+  non_impacting_ge_2_tidal_cycles: number;
+  non_impacting_ge_1_cycle_hours: number;
+  dry_day_genuine_u24_peak_hour_uk: string;
+  storm_genuine_u24_peak_hour_uk: string;
+  diurnal_dry_day_u24: DiurnalBin[];
+  diurnal_storm_u24: DiurnalBin[];
+  sectors: Array<{
+    sector: string;
+    genuine_events: number;
+    genuine_hours: number;
+    dry_day_events: number;
+    storm_events: number;
+    ge_1_tidal_cycle: number;
+  }>;
+  solent_bwq_linkage: {
+    total_samples_2021_2023: number;
+    post_spill_48h_samples: number;
+    baseline_samples: number;
+    post_spill_median_ecoli: number | null;
+    baseline_median_ecoli: number | null;
+    post_spill_mean_ecoli: number | null;
+    baseline_mean_ecoli: number | null;
+    post_spill_median_enterococci: number | null;
+    baseline_median_enterococci: number | null;
+  };
+}
+
+export interface EATrends {
+  by_year: Array<{
+    year: number;
+    assets: number;
+    total_spills: number;
+    total_hours: number;
+    mean_edm_pct: number | null;
+  }>;
+  top_constituencies_2025: Array<{
+    constituency: string;
+    assets: number;
+    total_spills: number;
+    total_hours: number;
+  }>;
+  top_outfalls_2025: Array<{
+    unique_id: string;
+    site_name: string;
+    company: string;
+    constituency: string | null;
+    spills: number | null;
+    hours: number;
+    bathing_water: string | null;
+    shellfish_water: string | null;
+  }>;
+}

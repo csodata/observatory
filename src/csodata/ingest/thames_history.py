@@ -125,7 +125,7 @@ def pair_thames_alerts(
 async def backfill_thames_history(
     store: LakehouseStore,
     since_days: int = 14,
-    max_pages: int = 40,
+    max_pages: int = 80,
     page_size: int = 1000,
 ) -> ThamesBackfillStats:
     """Fetch bounded Thames Water historical /alerts and pair into SpillEvents."""

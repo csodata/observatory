@@ -54,6 +54,20 @@ def _iso_to_utc(ts: Any, assume_uk_local: bool = False) -> datetime | None:
     return dt.astimezone(UTC)
 
 
+def _ms_or_iso_to_utc(val: Any, assume_uk_local: bool = True) -> datetime | None:
+    """Parse either epoch milliseconds or an ISO-8601 timestamp into UTC."""
+    if val is None or val == "":
+        return None
+    if isinstance(val, (int, float)):
+        return _ms_to_utc(val)
+    s = str(val).strip()
+    if not s:
+        return None
+    if s.isdigit():
+        return _ms_to_utc(s)
+    return _iso_to_utc(s, assume_uk_local=assume_uk_local)
+
+
 def _to_float(val: Any) -> float | None:
     if val is None or val == "":
         return None
@@ -386,9 +400,13 @@ class WelshWaterAdapter(WaterCompanyAdapter):
                     asset_uid=asset_uid,
                     observed_at_utc=observed_at_utc,
                     status_code=status_code,
-                    latest_event_start_utc=_ms_to_utc(row.get("start_date_time_discharge")),
-                    latest_event_end_utc=_ms_to_utc(row.get("stop_date_time_discharge")),
-                    last_updated_utc=_ms_to_utc(row.get("EditDate")),
+                    latest_event_start_utc=_ms_or_iso_to_utc(
+                        row.get("start_date_time_discharge"), assume_uk_local=True
+                    ),
+                    latest_event_end_utc=_ms_or_iso_to_utc(
+                        row.get("stop_date_time_discharge"), assume_uk_local=True
+                    ),
+                    last_updated_utc=_ms_or_iso_to_utc(row.get("EditDate"), assume_uk_local=False),
                     raw_status_label=status_str or None,
                     snapshot_id=snapshot_id,
                 )

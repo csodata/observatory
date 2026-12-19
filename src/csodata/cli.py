@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from csodata.analytics.coastal_study import run_coastal_deep_dive
 from csodata.analytics.monthly_report import generate_monthly_report
 from csodata.analytics.pipeline import run_forensic_analysis
 from csodata.export.fair import export_fair_bundle
@@ -275,6 +276,27 @@ def monthly_report(
             out_dir=out_dir,
         )
     console.print(f"[green]Generated monthly report: {path}[/green]")
+
+
+@app.command("coastal-study")
+def coastal_study(
+    offline: bool = typer.Option(False, "--offline", help="Use cached ERA5/BWQ files only."),
+    out_md: Path = typer.Option(Path("reports/solent_coastal_deep_dive.md"), "--out-md"),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Run Track 3: Solent & Southern Coast 2020-2023 ERA5, tidal & E. coli deep-dive."""
+    with LakehouseStore(data_dir) as store:
+        res = run_coastal_deep_dive(
+            store,
+            fetch_live=not offline,
+            out_md=out_md,
+            out_json=data_dir / "exports" / "coastal_study.json",
+        )
+    console.print(
+        f"[green]Coastal study complete:[/green] dry-day={res['genuine_dry_day_pct']}%, "
+        f"'non-impacting' >=1 tidal cycle={res['non_impacting_ge_1_tidal_cycle_pct']}%, "
+        f"report={out_md}"
+    )
 
 
 if __name__ == "__main__":

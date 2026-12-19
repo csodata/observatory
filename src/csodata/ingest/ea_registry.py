@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 
@@ -156,18 +157,16 @@ def apply_ea_crosswalk(store: LakehouseStore) -> tuple[int, int]:
     return matched, coastal
 
 
-async def sync_ea_annual_returns(
-    store: LakehouseStore,
-    year: str = "2025",
-    page_size: int = 2000,
-) -> EASyncStats:
-    """Fetch EA EDM Annual Returns from ArcGIS FeatureServer and cross-walk assets."""
-    where = "1=1" if year.lower() == "all" else f"annual_return_year='{year}'"
+async def _fetch_ea_year(
+    client: httpx.AsyncClient,
+    sem: asyncio.Semaphore,
+    year_str: str,
+    page_size: int,
+) -> tuple[int, list[EAAnnualReturn]]:
+    where = f"annual_return_year='{year_str}'"
     rows_fetched = 0
     parsed: list[EAAnnualReturn] = []
-
-    headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
-    async with httpx.AsyncClient(timeout=45.0, headers=headers, follow_redirects=True) as client:
+    async with sem:
         offset = 0
         for _ in range(100):
             params = {
@@ -180,7 +179,7 @@ async def sync_ea_annual_returns(
             }
             payload = await request_json_with_retry(client, EA_ANNUAL_RETURNS_URL, params=params)
             if "error" in payload:
-                raise RuntimeError(f"EA ArcGIS error: {payload['error']}")
+                raise RuntimeError(f"EA ArcGIS error ({year_str}): {payload['error']}")
             features = payload.get("features") or []
             if not features:
                 break
@@ -192,6 +191,30 @@ async def sync_ea_annual_returns(
             offset += len(features)
             if not payload.get("exceededTransferLimit") and len(features) < page_size:
                 break
+    return rows_fetched, parsed
+
+
+async def sync_ea_annual_returns(
+    store: LakehouseStore,
+    year: str = "2025",
+    page_size: int = 2000,
+) -> EASyncStats:
+    """Fetch EA EDM Annual Returns from ArcGIS FeatureServer and cross-walk assets."""
+    import asyncio
+
+    years = ["2021", "2022", "2023", "2024", "2025"] if year.lower() == "all" else [year]
+    rows_fetched = 0
+    parsed: list[EAAnnualReturn] = []
+    sem = asyncio.Semaphore(5)
+
+    headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
+    async with httpx.AsyncClient(timeout=60.0, headers=headers, follow_redirects=True) as client:
+        results = await asyncio.gather(
+            *[_fetch_ea_year(client, sem, y, page_size) for y in years]
+        )
+        for rf, recs in results:
+            rows_fetched += rf
+            parsed.extend(recs)
 
     rows_stored = store.upsert_ea_annual_returns(parsed)
     matched, coastal = apply_ea_crosswalk(store)

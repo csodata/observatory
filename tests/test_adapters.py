@@ -98,8 +98,8 @@ async def test_welsh_water_osgb_and_statuses() -> None:
                             "discharge_x_location": 235523,
                             "discharge_y_location": 368721,
                             "status": "Overflow Not Operating (Has in the last 24 hours)",
-                            "start_date_time_discharge": 1700000000000,
-                            "stop_date_time_discharge": 1700003600000,
+                            "start_date_time_discharge": "2026-12-18T04:15:22",
+                            "stop_date_time_discharge": "2026-12-18T04:30:25",
                             "EditDate": 1700003700000,
                         }
                     }
@@ -110,6 +110,8 @@ async def test_welsh_water_osgb_and_statuses() -> None:
             res = await adapter.fetch(client, "snap_ww", now)
     assert res.assets[0].water_type == "coastal"
     assert res.observations[0].status_code == StatusCode.NOT_DISCHARGING
+    assert res.observations[0].latest_event_start_utc == datetime(2026, 12, 18, 4, 15, 22, tzinfo=UTC)
+    assert res.observations[0].latest_event_end_utc == datetime(2026, 12, 18, 4, 30, 25, tzinfo=UTC)
 
 
 async def test_scottish_water_string_fields_and_previous() -> None:

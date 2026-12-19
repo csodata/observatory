@@ -150,12 +150,19 @@ async def train_and_score_company(
 
     events = events_df.to_dicts()
     now = datetime.now(UTC)
-    window_start = (now - timedelta(days=days)).replace(minute=0, second=0, microsecond=0)
+    # Determine actual event time span so multi-month backfills cover all storms
+    ev_starts = [ensure_utc(ev["start_utc"]) for ev in events if ev.get("start_utc") is not None]
+    min_ev = min(ev_starts) if ev_starts else now - timedelta(days=days)
+    window_start = max(
+        min_ev.replace(minute=0, second=0, microsecond=0),
+        (now - timedelta(days=days)).replace(minute=0, second=0, microsecond=0),
+    )
     window_end = now.replace(minute=0, second=0, microsecond=0)
 
     # Top active assets in window
     counts: dict[str, int] = {}
     asset_names: dict[str, str] = {}
+    asset_coords: dict[str, tuple[float, float]] = {}
     lats: list[float] = []
     lons: list[float] = []
     for ev in events:
@@ -163,8 +170,10 @@ async def train_and_score_company(
         counts[uid] = counts.get(uid, 0) + 1
         asset_names[uid] = ev.get("site_name") or uid
         if ev.get("lat") is not None and ev.get("lon") is not None:
-            lats.append(float(ev["lat"]))
-            lons.append(float(ev["lon"]))
+            lat_f, lon_f = float(ev["lat"]), float(ev["lon"])
+            asset_coords[uid] = (lat_f, lon_f)
+            lats.append(lat_f)
+            lons.append(lon_f)
 
     top_assets = [
         uid for uid, _ in sorted(counts.items(), key=lambda kv: -kv[1])[:max_assets]
@@ -172,22 +181,34 @@ async def train_and_score_company(
     mlat = sum(lats) / len(lats) if lats else 51.50
     mlon = sum(lons) / len(lons) if lons else -0.45
 
-    # Ensure rainfall series covers [window_start - 5d, window_end]
+    # Fetch up to 4 spatial grid cells across the company region
+    grid_pts: dict[str, tuple[float, float]] = {}
+    for uid in top_assets:
+        if uid in asset_coords:
+            la, lo = asset_coords[uid]
+            gk = f"grid_{int(round(la))}_{int(round(lo))}"
+            grid_pts.setdefault(gk, (float(round(la)), float(round(lo))))
+    if not grid_pts:
+        grid_pts[f"{company}_centroid"] = (mlat, mlon)
+    grid_list = list(grid_pts.items())[:4]
+
     start_d = (window_start - timedelta(days=5)).strftime("%Y-%m-%d")
     end_d = window_end.strftime("%Y-%m-%d")
-    async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-        meteo = await fetch_open_meteo_hourly(
-            client,
-            station_id=f"{company}_centroid",
-            lat=mlat,
-            lon=mlon,
-            start_date=start_d,
-            end_date=end_d,
-            archive=True,
-        )
-    rain_series = {
-        m.timestamp_utc: m.value for m in meteo if m.parameter == "rainfall_mm"
-    }
+    rain_by_grid: dict[str, dict[datetime, float]] = {}
+    async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
+        for gk, (gla, glo) in grid_list:
+            meteo = await fetch_open_meteo_hourly(
+                client,
+                station_id=gk,
+                lat=gla,
+                lon=glo,
+                start_date=start_d,
+                end_date=end_d,
+                archive=True,
+            )
+            rain_by_grid[gk] = {
+                m.timestamp_utc: m.value for m in meteo if m.parameter == "rainfall_mm"
+            }
 
     # Build hourly intervals per asset
     asset_intervals: dict[str, list[tuple[datetime, datetime]]] = {u: [] for u in top_assets}
@@ -206,13 +227,17 @@ async def train_and_score_company(
         hours.append(cur)
         cur += timedelta(hours=1)
 
-    # Precompute hourly rainfall features & active asset fractions
-    rain_feats: dict[datetime, tuple[float, float, float, float]] = {}
-    for h in hours:
-        r1 = rain_series.get(h, 0.0)
-        r6 = sum(rain_series.get(h - timedelta(hours=k), 0.0) for k in range(6))
-        attr = compute_rain_attribution(h, rain_series)
-        rain_feats[h] = (r1, r6, attr.rain_24h_mm, attr.api_5)
+    # Precompute hourly rainfall features per grid cell
+    rain_feats_by_grid: dict[str, dict[datetime, tuple[float, float, float, float]]] = {}
+    for gk, r_series in rain_by_grid.items():
+        feats_map: dict[datetime, tuple[float, float, float, float]] = {}
+        for h in hours:
+            r1 = r_series.get(h, 0.0)
+            r6 = sum(r_series.get(h - timedelta(hours=k), 0.0) for k in range(6))
+            attr = compute_rain_attribution(h, r_series)
+            feats_map[h] = (r1, r6, attr.rain_24h_mm, attr.api_5)
+        rain_feats_by_grid[gk] = feats_map
+    default_feats = next(iter(rain_feats_by_grid.values()), {})
 
     active_by_hour: dict[datetime, set[str]] = {h: set() for h in hours}
     for uid, ivs in asset_intervals.items():
@@ -224,8 +249,14 @@ async def train_and_score_company(
     panel_rows: list[dict[str, Any]] = []
     n_assets = max(1, len(top_assets) - 1)
     for uid in top_assets:
+        if uid in asset_coords:
+            la, lo = asset_coords[uid]
+            gk = f"grid_{int(round(la))}_{int(round(lo))}"
+        else:
+            gk = ""
+        feats_map = rain_feats_by_grid.get(gk, default_feats)
         for h in hours:
-            r1, r6, r24, api5 = rain_feats[h]
+            r1, r6, r24, api5 = feats_map.get(h, (0.0, 0.0, 0.0, 0.0))
             is_spilling = 1 if uid in active_by_hour[h] else 0
             other_active = len(active_by_hour[h]) - is_spilling
             panel_rows.append(

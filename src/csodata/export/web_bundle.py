@@ -20,6 +20,80 @@ def _iso_or_none(dt: Any) -> str | None:
     return str(dt)
 
 
+def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
+    """Aggregate 5-year EA Annual Returns (2021-2025) and 2025 top constituencies/outfalls."""
+    by_year = store.query_df(
+        """
+        SELECT
+            annual_return_year AS year,
+            COUNT(*) AS assets,
+            COALESCE(SUM(counted_spills_12_24hr), 0) AS total_spills,
+            ROUND(COALESCE(SUM(total_duration_hrs), 0.0), 1) AS total_hours,
+            ROUND(AVG(edm_operation_pct), 1) AS mean_edm_pct
+        FROM ea_annual_returns
+        GROUP BY annual_return_year
+        ORDER BY annual_return_year
+        """
+    ).to_dicts()
+
+    by_company_year = store.query_df(
+        """
+        SELECT
+            water_company_name AS company,
+            annual_return_year AS year,
+            COUNT(*) AS assets,
+            COALESCE(SUM(counted_spills_12_24hr), 0) AS total_spills,
+            ROUND(COALESCE(SUM(total_duration_hrs), 0.0), 1) AS total_hours,
+            ROUND(AVG(edm_operation_pct), 1) AS mean_edm_pct
+        FROM ea_annual_returns
+        GROUP BY water_company_name, annual_return_year
+        ORDER BY annual_return_year DESC, total_hours DESC
+        """
+    ).to_dicts()
+
+    top_constituencies_2025 = store.query_df(
+        """
+        SELECT
+            constituency,
+            COUNT(*) AS assets,
+            COALESCE(SUM(counted_spills_12_24hr), 0) AS total_spills,
+            ROUND(COALESCE(SUM(total_duration_hrs), 0.0), 1) AS total_hours
+        FROM ea_annual_returns
+        WHERE annual_return_year = 2025
+          AND constituency IS NOT NULL
+        GROUP BY constituency
+        ORDER BY total_hours DESC
+        LIMIT 20
+        """
+    ).to_dicts()
+
+    top_outfalls_2025 = store.query_df(
+        """
+        SELECT
+            unique_id,
+            COALESCE(site_name_ea, site_name_wasc, unique_id) AS site_name,
+            water_company_name AS company,
+            constituency,
+            counted_spills_12_24hr AS spills,
+            ROUND(total_duration_hrs, 1) AS hours,
+            bathing_water,
+            shellfish_water
+        FROM ea_annual_returns
+        WHERE annual_return_year = 2025
+          AND total_duration_hrs IS NOT NULL
+        ORDER BY total_duration_hrs DESC
+        LIMIT 20
+        """
+    ).to_dicts()
+
+    return {
+        "by_year": by_year,
+        "by_company_year": by_company_year,
+        "top_constituencies_2025": top_constituencies_2025,
+        "top_outfalls_2025": top_outfalls_2025,
+    }
+
+
 def export_web_bundles(
     store: LakehouseStore,
     out_dir: str | Path = "web/public/data",
@@ -178,12 +252,29 @@ def export_web_bundles(
         "summary_stats_json": str(summary_path),
     }
 
-    # Copy forensic_audit.json if present
-    src_forensic = store.root_dir / "exports" / "forensic_audit.json"
-    dst_forensic = out / "forensic_audit.json"
-    if src_forensic.exists():
-        shutil.copy2(src_forensic, dst_forensic)
-        outputs["forensic_audit_json"] = str(dst_forensic)
+    # Copy forensic_audit.json, coastal_study.json, anomaly_report.json if present
+    for fname, key in (
+        ("forensic_audit.json", "forensic_audit_json"),
+        ("coastal_study.json", "coastal_study_json"),
+        ("anomaly_report.json", "anomaly_report_json"),
+    ):
+        src_f = store.root_dir / "exports" / fname
+        dst_f = out / fname
+        if src_f.exists():
+            shutil.copy2(src_f, dst_f)
+            outputs[key] = str(dst_f)
+
+    # Export 5-year EA Annual Returns trends if ea_annual_returns is populated
+    ea_rows_cnt = int(
+        store.conn.sql("SELECT COUNT(*) FROM ea_annual_returns").limit(1).fetchall()[0][0]
+    )
+    if ea_rows_cnt > 0:
+        ea_trends = build_ea_trends(store)
+        ea_trends_path = out / "ea_trends.json"
+        ea_trends_path.write_text(
+            json.dumps(ea_trends, indent=2, default=float), encoding="utf-8"
+        )
+        outputs["ea_trends_json"] = str(ea_trends_path)
 
     # Also export legacy re-audit JSON if legacy events exist
     reaudit_path = out / "legacy_reaudit.json"

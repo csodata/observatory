@@ -17,6 +17,8 @@
       <nav class="tabs" role="tablist">
         <button class="tab active" data-tab="live">Live UK Map (11 WaSCs)</button>
         <button class="tab" data-tab="reaudit">Forensic Re-Audit (2020–2023)</button>
+        <button class="tab" data-tab="coastal">Coastal &amp; Solent Deep-Dive</button>
+        <button class="tab" data-tab="trends">5-Year EA Trends (2021–2025)</button>
         <button class="tab" data-tab="methods">Open Data &amp; Methods</button>
       </nav>
     </header>
@@ -59,6 +61,14 @@
 
       <section id="tab-reaudit" class="panel">
         <div id="reaudit-content" class="reaudit-content"></div>
+      </section>
+
+      <section id="tab-coastal" class="panel">
+        <div id="coastal-content" class="reaudit-content"></div>
+      </section>
+
+      <section id="tab-trends" class="panel">
+        <div id="trends-content" class="reaudit-content"></div>
       </section>
 
       <section id="tab-methods" class="panel">
@@ -111,6 +121,8 @@
             <a href="./data/uk_outfalls.geojson" download>uk_outfalls.geojson</a> ·
             <a href="./data/summary_stats.json" download>summary_stats.json</a> ·
             <a href="./data/forensic_audit.json" download>forensic_audit.json</a> ·
+            <a href="./data/coastal_study.json" download>coastal_study.json</a> ·
+            <a href="./data/ea_trends.json" download>ea_trends.json</a> ·
             <a href="./data/legacy_reaudit.json" download>legacy_reaudit.json</a>
           </p>
           <pre class="code-block"><code>uv run csodata poll
