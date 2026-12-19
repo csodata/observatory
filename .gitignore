@@ -24,3 +24,5 @@ web/public/data/*.json
 # OS / Editor
 .DS_Store
 .env
+.env.*
+web/.env.local

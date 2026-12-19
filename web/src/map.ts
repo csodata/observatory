@@ -23,25 +23,30 @@ export class ObservatoryMap {
   private fullData: OutfallGeoJSON | null = null;
   private onSelect: (props: OutfallProps) => void;
 
+  private hasGlyphs: boolean;
+
   constructor(containerId: string, onSelect: (props: OutfallProps) => void) {
     this.onSelect = onSelect;
+    const cartoKey = (import.meta.env.VITE_CARTO_API_KEY ?? "").trim();
+    this.hasGlyphs = cartoKey.length > 0;
+    const style: string | maplibregl.StyleSpecification = cartoKey
+      ? `https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json?key=${encodeURIComponent(cartoKey)}`
+      : {
+          version: 8,
+          sources: {
+            osm: {
+              type: "raster",
+              tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+              tileSize: 256,
+              attribution: "© OpenStreetMap contributors",
+            },
+          },
+          layers: [{ id: "osm-raster", type: "raster", source: "osm" }],
+        };
+
     this.map = new maplibregl.Map({
       container: containerId,
-      style: {
-        version: 8,
-        sources: {
-          carto: {
-            type: "raster",
-            tiles: [
-              "https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
-              "https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
-            ],
-            tileSize: 256,
-            attribution: "© OpenStreetMap contributors © CARTO",
-          },
-        },
-        layers: [{ id: "carto-dark", type: "raster", source: "carto" }],
-      },
+      style,
       center: [-2.2, 53.8],
       zoom: 5.3,
     });
@@ -109,19 +114,22 @@ export class ObservatoryMap {
         },
       });
 
-      this.map.addLayer({
-        id: CLUSTER_COUNT,
-        type: "symbol",
-        source: CLUSTER_SRC,
-        filter: ["has", "point_count"],
-        layout: {
-          "text-field": ["get", "point_count_abbreviated"],
-          "text-size": 11,
-        },
-        paint: {
-          "text-color": "#e6edf7",
-        },
-      });
+      if (this.hasGlyphs) {
+        this.map.addLayer({
+          id: CLUSTER_COUNT,
+          type: "symbol",
+          source: CLUSTER_SRC,
+          filter: ["has", "point_count"],
+          layout: {
+            "text-field": ["get", "point_count_abbreviated"],
+            "text-font": ["Open Sans Bold"],
+            "text-size": 11,
+          },
+          paint: {
+            "text-color": "#e6edf7",
+          },
+        });
+      }
 
       this.map.addLayer({
         id: UNCLUSTERED_POINTS,

@@ -43,6 +43,8 @@ jobs:
           uv run csodata export-web
       - name: Build static web observatory
         working-directory: web
+        env:
+          VITE_CARTO_API_KEY: ${{ secrets.VITE_CARTO_API_KEY }}
         run: |
           npm ci
           npm run build
