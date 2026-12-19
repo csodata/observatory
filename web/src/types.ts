@@ -150,6 +150,14 @@ export interface EATrends {
     total_hours: number;
     mean_edm_pct: number | null;
   }>;
+  by_company_year: Array<{
+    company: string;
+    year: number;
+    assets: number;
+    total_spills: number;
+    total_hours: number;
+    mean_edm_pct: number | null;
+  }>;
   top_constituencies_2025: Array<{
     constituency: string;
     assets: number;
@@ -165,5 +173,28 @@ export interface EATrends {
     hours: number;
     bathing_water: string | null;
     shellfish_water: string | null;
+  }>;
+}
+
+export interface AnomalyReport {
+  company: string;
+  days: number;
+  assets_modeled: number;
+  panel_rows: number;
+  validation_metrics: {
+    roc_auc?: number;
+    brier?: number;
+  };
+  suspected_false_positive_hours: number;
+  suspected_false_negative_hours: number;
+  top_suspected_false_positives: Array<{
+    asset_uid: string;
+    site_name: string;
+    flagged_hours: number;
+  }>;
+  top_suspected_false_negatives: Array<{
+    asset_uid: string;
+    site_name: string;
+    flagged_hours: number;
   }>;
 }

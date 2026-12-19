@@ -153,14 +153,23 @@ def export_fair(
 
 @app.command("sync-ea")
 def sync_ea(
-    year: str = typer.Option("2025", "--year", help="EA return year (e.g. 2025 or 'all')."),
+    year: str = typer.Option("2025", "--year", help="Return year (e.g. 2025 or 'all')."),
+    england_only: bool = typer.Option(
+        False, "--england-only", help="Sync England EA only (skip Wales & Scotland)."
+    ),
     data_dir: Path = typer.Option(Path("data"), "--data-dir"),
 ) -> None:
-    """Fetch EA EDM Annual Returns and cross-walk Stream/WaSC assets."""
+    """Fetch UK Annual Returns (England EA + Wales + Scotland) and cross-walk assets."""
     with LakehouseStore(data_dir) as store:
-        stats = asyncio.run(sync_ea_annual_returns(store, year=year))
+        stats = asyncio.run(
+            sync_ea_annual_returns(
+                store,
+                year=year,
+                include_wales_scotland=not england_only,
+            )
+        )
     console.print(
-        f"[green]Synced {stats.rows_stored:,} EA return rows; matched {stats.assets_matched:,} "
+        f"[green]Synced {stats.rows_stored:,} UK annual return rows; matched {stats.assets_matched:,} "
         f"live assets ({stats.coastal_assets_identified:,} coastal/shellfish).[/green]"
     )
 

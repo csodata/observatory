@@ -1,8 +1,9 @@
-"""Environment Agency EDM Annual Returns ingestion and Stream/WaSC asset cross-walk."""
+"""Environment Agency, Wales (NRW/Rivers Trust), and Scotland EDM Annual Returns ingestion & cross-walk."""
 
 from __future__ import annotations
 
 import asyncio
+import sys
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,9 +18,38 @@ EA_ANNUAL_RETURNS_URL = (
     "edm_annual_returns_all_years_public/FeatureServer/0/query"
 )
 
+WALES_RT_URLS: dict[int, str] = {
+    2025: (
+        "https://services3.arcgis.com/Bb8lfThdhugyc4G3/arcgis/rest/services/"
+        "Event_Duration_Monitoring_Storm_Overflows_2025/FeatureServer/0/query"
+    ),
+    2024: (
+        "https://services3.arcgis.com/Bb8lfThdhugyc4G3/arcgis/rest/services/"
+        "Storm_Overflow_EDM_Annual_Returns_2024/FeatureServer/0/query"
+    ),
+    2023: (
+        "https://services3.arcgis.com/Bb8lfThdhugyc4G3/arcgis/rest/services/"
+        "edm_2023_tidy_final/FeatureServer/0/query"
+    ),
+}
+
+SCOTLAND_OFFICIAL_URL = (
+    "https://services-eu1.arcgis.com/2REzQtl8TdVlI8S0/arcgis/rest/services/"
+    "Scottish_Water_Overflow_Events/FeatureServer/0/query"
+)
+SCOTLAND_RT_URL = (
+    "https://services3.arcgis.com/Bb8lfThdhugyc4G3/arcgis/rest/services/"
+    "SW_EDM_2023_2025/FeatureServer/0/query"
+)
+
+EXCEL_EPOCH_MS = -2209161600000.0  # 1899-12-30T00:00:00Z
+
 EA_OUT_FIELDS = ",".join(
     [
         "unique_id",
+        "old_unique_id_pre_2024",
+        "GlobalID",
+        "OBJECTID",
         "annual_return_year",
         "water_company_name",
         "site_name_ea_condat",
@@ -41,7 +71,16 @@ EA_OUT_FIELDS = ",".join(
     ]
 )
 
-SENTINEL_NULLS = {"", "no", "not applicable", "#n/a", "not in consents database", "none", "null"}
+SENTINEL_NULLS = {
+    "",
+    "no",
+    "not applicable",
+    "#n/a",
+    "not in consents database",
+    "none",
+    "null",
+    "false",
+}
 
 
 def _clean_str(val: Any) -> str | None:
@@ -71,6 +110,32 @@ def _clean_float(val: Any) -> float | None:
         return None
 
 
+def parse_excel_duration_hours(val: Any) -> float | None:
+    """Parse Scottish Water esriFieldTypeDate duration (1899-12-30 epoch ms), HH:MM:SS, or float hours."""
+    if val is None or val == "":
+        return None
+    if isinstance(val, (int, float)):
+        num = float(val)
+        if num < 0:
+            hrs = (num - EXCEL_EPOCH_MS) / 3_600_000.0
+            return round(hrs, 2) if hrs >= 0.0 else None
+        if num < 100_000.0:
+            return round(num, 2)
+        return None
+    s = str(val).strip()
+    if not s or s.lower() in SENTINEL_NULLS:
+        return None
+    if ":" in s:
+        parts = s.split(":")
+        if len(parts) == 3:
+            try:
+                h, m, sec = float(parts[0]), float(parts[1]), float(parts[2])
+                return round(h + m / 60.0 + sec / 3600.0, 2)
+            except ValueError:
+                return None
+    return _clean_float(s)
+
+
 @dataclass
 class EASyncStats:
     rows_fetched: int
@@ -81,9 +146,16 @@ class EASyncStats:
 
 def parse_ea_return_record(attrs: dict[str, Any]) -> EAAnnualReturn | None:
     """Parse a single EA EDM Annual Return attribute dict into EAAnnualReturn."""
-    uid = _clean_str(attrs.get("unique_id"))
     year = _clean_int(attrs.get("annual_return_year"))
     company = _clean_str(attrs.get("water_company_name"))
+    obj_id = attrs.get("OBJECTID")
+    uid = (
+        _clean_str(attrs.get("unique_id"))
+        or _clean_str(attrs.get("old_unique_id_pre_2024"))
+        or _clean_str(attrs.get("permit_reference_ea_condat"))
+        or _clean_str(attrs.get("GlobalID"))
+        or (f"ea_{year}_{obj_id}" if year is not None and obj_id is not None else None)
+    )
     if not uid or year is None or not company:
         return None
 
@@ -110,8 +182,144 @@ def parse_ea_return_record(attrs: dict[str, Any]) -> EAAnnualReturn | None:
     )
 
 
+def parse_wales_rt_record(attrs: dict[str, Any], year: int) -> EAAnnualReturn | None:
+    """Parse a Rivers Trust Wales EDM Annual Return attribute dict into EAAnnualReturn."""
+    company = _clean_str(attrs.get("waterCompanyName"))
+    if not company:
+        return None
+
+    wasc_perm = _clean_str(attrs.get("permitReferenceWaSC"))
+    ea_perm = _clean_str(attrs.get("permitReferenceEA"))
+    obj_id = attrs.get("OBJECTID") or attrs.get("ObjectId")
+    uid = (
+        _clean_str(attrs.get("UID"))
+        or (f"DCWW_{wasc_perm}" if wasc_perm else None)
+        or ea_perm
+        or (f"rt_wales_{year}_{obj_id}" if obj_id is not None else None)
+    )
+    if not uid:
+        return None
+
+    return EAAnnualReturn(
+        unique_id=uid,
+        annual_return_year=year,
+        water_company_name=company,
+        site_name_ea=_clean_str(attrs.get("siteNameEA")),
+        site_name_wasc=_clean_str(attrs.get("siteNameWASC")),
+        permit_ref=ea_perm,
+        asset_type=_clean_str(attrs.get("assetType")),
+        bathing_water=_clean_str(attrs.get("bathingWater")),
+        shellfish_water=_clean_str(attrs.get("shellfishWater")),
+        wfd_waterbody_id=_clean_str(attrs.get("wfdWaterbodyID")),
+        wfd_waterbody_name=_clean_str(attrs.get("wfdWaterbodyName")),
+        constituency=_clean_str(attrs.get("constituencyWestminster")),
+        local_authority=_clean_str(attrs.get("localAuthority")),
+        counted_spills_12_24hr=_clean_int(attrs.get("countedSpills")),
+        total_duration_hrs=_clean_float(attrs.get("totalDurationAllSpillsHrs")),
+        edm_operation_pct=_clean_float(attrs.get("edmOperationPercent")),
+        longterm_avg_spills=_clean_float(attrs.get("longTermAverageSpillCount")),
+        ngr_easting=_clean_float(attrs.get("Eastings")),
+        ngr_northing=_clean_float(attrs.get("Northings")),
+    )
+
+
+def parse_scotland_official_record(
+    attrs: dict[str, Any], target_years: set[int]
+) -> list[EAAnnualReturn]:
+    """Unpivot an official Scottish Water Overflow Events feature into per-year EAAnnualReturns."""
+    uid = _clean_str(attrs.get("Asset_ID"))
+    if not uid:
+        return []
+    permit_ref = _clean_str(attrs.get("Permit_Number"))
+    site_name = _clean_str(attrs.get("Asset_Name"))
+    asset_type = _clean_str(attrs.get("Type_of_Overflow_CSO_SSSO_EO"))
+    local_auth = _clean_str(attrs.get("Local_Authority_Area"))
+    water_name = _clean_str(attrs.get("Discharge_Receiving_Water"))
+    easting = _clean_float(attrs.get("X_Co_ordinate"))
+    northing = _clean_float(attrs.get("Y_Co_ordinate"))
+
+    out: list[EAAnnualReturn] = []
+    for y in range(2021, 2026):
+        if y not in target_years:
+            continue
+        spills = _clean_int(attrs.get(f"Overflow_Events_{y}"))
+        dur_hrs = parse_excel_duration_hours(attrs.get(f"Duration_{y}__h_mm_ss_"))
+        days = _clean_float(attrs.get(f"Data_Days_{y}")) if y >= 2022 else None
+        if spills is None and dur_hrs is None and (days is None or days <= 0):
+            continue
+        edm_pct = round(min(100.0, max(0.0, days / 365.0 * 100.0)), 1) if days is not None else None
+        out.append(
+            EAAnnualReturn(
+                unique_id=uid,
+                annual_return_year=y,
+                water_company_name="Scottish Water",
+                site_name_wasc=site_name,
+                permit_ref=permit_ref,
+                asset_type=asset_type,
+                wfd_waterbody_name=water_name,
+                local_authority=local_auth,
+                counted_spills_12_24hr=spills,
+                total_duration_hrs=dur_hrs,
+                edm_operation_pct=edm_pct,
+                ngr_easting=easting,
+                ngr_northing=northing,
+            )
+        )
+    return out
+
+
+def parse_scotland_rt_record(
+    attrs: dict[str, Any],
+    target_years: set[int],
+    permit_by_uid: dict[str, str],
+) -> list[EAAnnualReturn]:
+    """Unpivot a Rivers Trust SW_EDM_2023_2025 feature, preserving official SEPA CAR permits."""
+    uid = _clean_str(attrs.get("uid"))
+    if not uid:
+        return []
+    permit_ref = permit_by_uid.get(uid)
+    site_name = _clean_str(attrs.get("assetName"))
+    asset_type = _clean_str(attrs.get("assetType"))
+    water_name = _clean_str(attrs.get("recievingWaterName"))
+    local_auth = _clean_str(attrs.get("localAuthority"))
+    constituency = _clean_str(attrs.get("constituencyWestminster"))
+    easting = _clean_float(attrs.get("Eastings"))
+    northing = _clean_float(attrs.get("Northings"))
+
+    out: list[EAAnnualReturn] = []
+    for y in (2023, 2024, 2025):
+        if y not in target_years:
+            continue
+        spills = _clean_int(attrs.get(f"countedSpills{y}"))
+        dur_hrs = _clean_float(attrs.get(f"totalDurationAllSpillsHrs{y}"))
+        days = _clean_float(attrs.get(f"noOfDaysData{y}"))
+        if spills is None and dur_hrs is None:
+            continue
+        edm_pct = round(min(100.0, max(0.0, days / 365.0 * 100.0)), 1) if days is not None else None
+        out.append(
+            EAAnnualReturn(
+                unique_id=uid,
+                annual_return_year=y,
+                water_company_name="Scottish Water",
+                site_name_wasc=site_name,
+                permit_ref=permit_ref,
+                asset_type=asset_type,
+                wfd_waterbody_name=water_name,
+                constituency=constituency,
+                local_authority=local_auth,
+                counted_spills_12_24hr=spills,
+                total_duration_hrs=round(dur_hrs, 2) if dur_hrs is not None else None,
+                edm_operation_pct=edm_pct,
+                ngr_easting=easting,
+                ngr_northing=northing,
+            )
+        )
+    return out
+
+
 def apply_ea_crosswalk(store: LakehouseStore) -> tuple[int, int]:
-    """Cross-walk live assets with latest EA Annual Return metadata in DuckDB."""
+    """2-pass UK-wide cross-walk: Pass 1 on unique_id (England/Scotland), Pass 2 on permit_ref (Wales)."""
+    # Pass 1: exact unique_id match (England EA + Scottish Water)
     store.conn.execute(
         """
         WITH latest_ea AS (
@@ -125,12 +333,14 @@ def apply_ea_crosswalk(store: LakehouseStore) -> tuple[int, int]:
             site_name = COALESCE(r.site_name_ea, r.site_name_wasc, a.site_name),
             ea_permit_id = COALESCE(a.ea_permit_id, r.permit_ref),
             asset_type = COALESCE(r.asset_type, a.asset_type),
-            constituency = r.constituency,
-            local_authority = r.local_authority,
-            bathing_water_name = r.bathing_water,
-            shellfish_water_name = r.shellfish_water,
+            constituency = COALESCE(r.constituency, a.constituency),
+            local_authority = COALESCE(r.local_authority, a.local_authority),
+            bathing_water_name = COALESCE(r.bathing_water, a.bathing_water_name),
+            shellfish_water_name = COALESCE(r.shellfish_water, a.shellfish_water_name),
             water_type = CASE
-                WHEN r.bathing_water IS NOT NULL OR r.shellfish_water IS NOT NULL THEN 'coastal'
+                WHEN COALESCE(r.bathing_water, a.bathing_water_name) IS NOT NULL
+                  OR COALESCE(r.shellfish_water, a.shellfish_water_name) IS NOT NULL
+                THEN 'coastal'
                 ELSE a.water_type
             END,
             ea_latest_year = r.annual_return_year,
@@ -141,6 +351,71 @@ def apply_ea_crosswalk(store: LakehouseStore) -> tuple[int, int]:
         WHERE r.rn = 1
           AND a.source_asset_id = r.unique_id
           AND a.asset_uid NOT LIKE 'southern_water_legacy:%'
+        """
+    )
+
+    # Pass 2: permit_ref match with OSGB nearest-neighbour tie-break (Wales & any remaining unmatched)
+    store.conn.execute(
+        """
+        WITH latest_by_uid AS (
+            SELECT
+                *,
+                ROW_NUMBER() OVER (PARTITION BY unique_id ORDER BY annual_return_year DESC) AS rn
+            FROM ea_annual_returns
+            WHERE permit_ref IS NOT NULL
+        ),
+        permit_matches AS (
+            SELECT
+                a.asset_uid,
+                r.site_name_ea,
+                r.site_name_wasc,
+                r.asset_type,
+                r.constituency,
+                r.local_authority,
+                r.bathing_water,
+                r.shellfish_water,
+                r.annual_return_year,
+                r.counted_spills_12_24hr,
+                r.total_duration_hrs,
+                r.edm_operation_pct,
+                ROW_NUMBER() OVER (
+                    PARTITION BY a.asset_uid
+                    ORDER BY
+                        CASE
+                            WHEN a.osgb_easting IS NOT NULL AND a.osgb_northing IS NOT NULL
+                                 AND r.ngr_easting IS NOT NULL AND r.ngr_northing IS NOT NULL
+                            THEN POW(a.osgb_easting - r.ngr_easting, 2) + POW(a.osgb_northing - r.ngr_northing, 2)
+                            ELSE 1e18
+                        END ASC,
+                        COALESCE(r.total_duration_hrs, -1.0) DESC
+                ) AS match_rn
+            FROM assets a
+            JOIN latest_by_uid r ON r.rn = 1 AND a.ea_permit_id = r.permit_ref
+            WHERE a.ea_latest_year IS NULL
+              AND a.ea_permit_id IS NOT NULL
+              AND a.asset_uid NOT LIKE 'southern_water_legacy:%'
+        )
+        UPDATE assets AS a
+        SET
+            site_name = COALESCE(a.site_name, m.site_name_ea, m.site_name_wasc),
+            asset_type = COALESCE(m.asset_type, a.asset_type),
+            constituency = COALESCE(m.constituency, a.constituency),
+            local_authority = COALESCE(m.local_authority, a.local_authority),
+            bathing_water_name = COALESCE(m.bathing_water, a.bathing_water_name),
+            shellfish_water_name = COALESCE(m.shellfish_water, a.shellfish_water_name),
+            water_type = CASE
+                WHEN COALESCE(m.bathing_water, a.bathing_water_name) IS NOT NULL
+                  OR COALESCE(m.shellfish_water, a.shellfish_water_name) IS NOT NULL
+                THEN 'coastal'
+                ELSE a.water_type
+            END,
+            ea_latest_year = m.annual_return_year,
+            ea_latest_spills = m.counted_spills_12_24hr,
+            ea_latest_hours = m.total_duration_hrs,
+            ea_latest_edm_pct = m.edm_operation_pct
+        FROM permit_matches AS m
+        WHERE m.match_rn = 1
+          AND a.asset_uid = m.asset_uid
         """
     )
 
@@ -157,52 +432,131 @@ def apply_ea_crosswalk(store: LakehouseStore) -> tuple[int, int]:
     return matched, coastal
 
 
+async def _fetch_arcgis_records(
+    client: httpx.AsyncClient,
+    url: str,
+    where: str,
+    out_fields: str = "*",
+    page_size: int = 2000,
+) -> list[dict[str, Any]]:
+    """Paginate through an ArcGIS FeatureServer query endpoint safely."""
+    attrs_list: list[dict[str, Any]] = []
+    offset = 0
+    for _ in range(100):
+        params = {
+            "where": where,
+            "outFields": out_fields,
+            "returnGeometry": "false",
+            "f": "json",
+            "resultRecordCount": page_size,
+            "resultOffset": offset,
+        }
+        payload = await request_json_with_retry(client, url, params=params)
+        if "error" in payload:
+            raise RuntimeError(f"ArcGIS error ({url}): {payload['error']}")
+        features = payload.get("features") or []
+        if not features:
+            break
+        attrs_list.extend((feat.get("attributes") or {}) for feat in features)
+        offset += len(features)
+        if not payload.get("exceededTransferLimit"):
+            break
+    return attrs_list
+
+
 async def _fetch_ea_year(
     client: httpx.AsyncClient,
     sem: asyncio.Semaphore,
     year_str: str,
     page_size: int,
 ) -> tuple[int, list[EAAnnualReturn]]:
-    where = f"annual_return_year='{year_str}'"
+    async with sem:
+        raw_attrs = await _fetch_arcgis_records(
+            client,
+            EA_ANNUAL_RETURNS_URL,
+            where=f"annual_return_year='{year_str}'",
+            out_fields=EA_OUT_FIELDS,
+            page_size=page_size,
+        )
+    parsed: list[EAAnnualReturn] = []
+    for attrs in raw_attrs:
+        rec = parse_ea_return_record(attrs)
+        if rec is not None:
+            parsed.append(rec)
+    return len(raw_attrs), parsed
+
+
+async def _fetch_wales_years(
+    client: httpx.AsyncClient,
+    target_years: set[int],
+    page_size: int,
+) -> tuple[int, list[EAAnnualReturn]]:
     rows_fetched = 0
     parsed: list[EAAnnualReturn] = []
-    async with sem:
-        offset = 0
-        for _ in range(100):
-            params = {
-                "where": where,
-                "outFields": EA_OUT_FIELDS,
-                "returnGeometry": "false",
-                "f": "json",
-                "resultRecordCount": page_size,
-                "resultOffset": offset,
-            }
-            payload = await request_json_with_retry(client, EA_ANNUAL_RETURNS_URL, params=params)
-            if "error" in payload:
-                raise RuntimeError(f"EA ArcGIS error ({year_str}): {payload['error']}")
-            features = payload.get("features") or []
-            if not features:
-                break
-            rows_fetched += len(features)
-            for feat in features:
-                rec = parse_ea_return_record(feat.get("attributes") or {})
-                if rec is not None:
-                    parsed.append(rec)
-            offset += len(features)
-            if not payload.get("exceededTransferLimit") and len(features) < page_size:
-                break
+    where = "sourceDB IN ('DCWW','DCWW_UP','HD','HD_UP')"
+    for y in sorted(target_years):
+        url = WALES_RT_URLS.get(y)
+        if not url:
+            continue
+        raw_attrs = await _fetch_arcgis_records(
+            client, url, where=where, out_fields="*", page_size=page_size
+        )
+        rows_fetched += len(raw_attrs)
+        for attrs in raw_attrs:
+            rec = parse_wales_rt_record(attrs, y)
+            if rec is not None:
+                parsed.append(rec)
     return rows_fetched, parsed
+
+
+async def _fetch_scotland_years(
+    client: httpx.AsyncClient,
+    target_years: set[int],
+    page_size: int,
+) -> tuple[int, list[EAAnnualReturn]]:
+    rows_fetched = 0
+    merged: dict[tuple[str, int], EAAnnualReturn] = {}
+    permit_by_uid: dict[str, str] = {}
+
+    # 1. Official Scottish Water (2021-2025, 475 SEPA-reported sites + CAR permits)
+    official_attrs = await _fetch_arcgis_records(
+        client, SCOTLAND_OFFICIAL_URL, where="1=1", out_fields="*", page_size=page_size
+    )
+    rows_fetched += len(official_attrs)
+    for attrs in official_attrs:
+        uid = _clean_str(attrs.get("Asset_ID"))
+        perm = _clean_str(attrs.get("Permit_Number"))
+        if uid and perm:
+            permit_by_uid[uid] = perm
+        for rec in parse_scotland_official_record(attrs, target_years):
+            merged[(rec.unique_id, rec.annual_return_year)] = rec
+
+    # 2. Rivers Trust SW_EDM_2023_2025 (1,556 sites + Westminster constituencies)
+    if target_years & {2023, 2024, 2025}:
+        rt_attrs = await _fetch_arcgis_records(
+            client, SCOTLAND_RT_URL, where="1=1", out_fields="*", page_size=page_size
+        )
+        rows_fetched += len(rt_attrs)
+        for attrs in rt_attrs:
+            for rec in parse_scotland_rt_record(attrs, target_years, permit_by_uid):
+                key = (rec.unique_id, rec.annual_return_year)
+                prev = merged.get(key)
+                if prev is not None and prev.permit_ref and not rec.permit_ref:
+                    rec.permit_ref = prev.permit_ref
+                merged[key] = rec
+
+    return rows_fetched, list(merged.values())
 
 
 async def sync_ea_annual_returns(
     store: LakehouseStore,
     year: str = "2025",
     page_size: int = 2000,
+    include_wales_scotland: bool = True,
 ) -> EASyncStats:
-    """Fetch EA EDM Annual Returns from ArcGIS FeatureServer and cross-walk assets."""
-    import asyncio
-
+    """Fetch UK Annual Returns (England EA + Wales NRW/RT + Scotland SW/RT) and cross-walk assets."""
     years = ["2021", "2022", "2023", "2024", "2025"] if year.lower() == "all" else [year]
+    target_years = {int(y) for y in years if y.isdigit()}
     rows_fetched = 0
     parsed: list[EAAnnualReturn] = []
     sem = asyncio.Semaphore(5)
@@ -215,6 +569,18 @@ async def sync_ea_annual_returns(
         for rf, recs in results:
             rows_fetched += rf
             parsed.extend(recs)
+
+        if include_wales_scotland and target_years:
+            for label, coro in (
+                ("Wales", _fetch_wales_years(client, target_years, page_size)),
+                ("Scotland", _fetch_scotland_years(client, target_years, page_size)),
+            ):
+                try:
+                    rf, recs = await coro
+                    rows_fetched += rf
+                    parsed.extend(recs)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[warn] {label} annual returns sync skipped: {exc}", file=sys.stderr)
 
     rows_stored = store.upsert_ea_annual_returns(parsed)
     matched, coastal = apply_ea_crosswalk(store)

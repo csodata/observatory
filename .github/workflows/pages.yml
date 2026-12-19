@@ -35,10 +35,11 @@ jobs:
           uv run csodata pull-snapshots --backend gh-release --repo ${{ github.repository }} --days 14 || true
           uv run csodata poll
           uv run csodata sync-ea --year all
-          uv run csodata backfill-thames --since-days 30
+          uv run csodata backfill-thames --since-days 90
           uv run csodata reconstruct
           uv run csodata analyze --days 7 || true
           uv run csodata coastal-study || true
+          uv run csodata train-anomaly --company thames_water --days 90 || true
           uv run csodata export-web
       - name: Build static web observatory
         working-directory: web

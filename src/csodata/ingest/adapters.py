@@ -392,6 +392,7 @@ class WelshWaterAdapter(WaterCompanyAdapter):
                     osgb_northing=northing,
                     receiving_water=row.get("Receiving_Water"),
                     water_type="coastal" if linked_bw else "unknown",
+                    bathing_water_name=str(linked_bw).strip() if linked_bw else None,
                     protected_designations_json=designations,
                 )
             )
@@ -486,6 +487,7 @@ class ScottishWaterAdapter(WaterCompanyAdapter):
                     osgb_easting=easting,
                     osgb_northing=northing,
                     receiving_water=row.get("RECEIVING_WATER") or None,
+                    local_authority=row.get("LOCAL_AUTHORITY_NAME") or None,
                     asset_type=(row.get("OVERFLOW_TYPE") or "cso").lower(),
                 )
             )

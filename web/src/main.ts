@@ -2,6 +2,7 @@ import "./style.css";
 import { renderDiurnalSvg } from "./charts";
 import { ObservatoryMap } from "./map";
 import type {
+  AnomalyReport,
   CoastalStudy,
   DisplayState,
   EATrends,
@@ -86,14 +87,65 @@ function renderForensicHighlights(fa: ForensicAuditSummary): void {
   const lowRain = fa.weather_breakdown["low_rain"] ?? 0;
   const infTail = fa.weather_breakdown["infiltration_tail"] ?? 0;
   card.innerHTML = `
-    <h2>Live Forensic Audit &amp; EA Cross-Walk</h2>
+    <h2>Live Forensic Audit &amp; UK Annual Return Cross-Walk</h2>
     <div class="kpi-strip" style="margin-bottom:0">
-      <div class="kpi"><div class="kpi-label">EA Cross-Walk Matched</div><div class="kpi-value">${fa.ea_crosswalk_matched.toLocaleString()} (${fa.ea_crosswalk_pct}%)</div></div>
+      <div class="kpi"><div class="kpi-label">UK Cross-Walk Matched</div><div class="kpi-value">${fa.ea_crosswalk_matched.toLocaleString()} (${fa.ea_crosswalk_pct}%)</div></div>
       <div class="kpi"><div class="kpi-label">Bathing / Shellfish Assets</div><div class="kpi-value">${fa.coastal_protected_assets.toLocaleString()}</div></div>
       <div class="kpi"><div class="kpi-label">Dry-Day Spills</div><div class="kpi-value" style="color:var(--red)">${dry.toLocaleString()}</div></div>
       <div class="kpi"><div class="kpi-label">Storm / Low-Rain / Infil.</div><div class="kpi-value" style="color:var(--accent)">${storm} / ${lowRain} / ${infTail}</div></div>
       <div class="kpi"><div class="kpi-label">Coastal &ge;1 Tidal Cycle</div><div class="kpi-value" style="color:var(--amber)">${fa.coastal_events_spanning_full_tidal_cycle.toLocaleString()} / ${fa.coastal_events_analyzed.toLocaleString()}</div></div>
       <div class="kpi"><div class="kpi-label">Storm Blackouts (-1 in Rain)</div><div class="kpi-value" style="color:var(--purple)">${fa.storm_blackouts_detected.toLocaleString()}</div></div>
+    </div>
+  `;
+}
+
+function renderAnomalyScorecard(report: AnomalyReport): void {
+  const card = document.getElementById("anomaly-card")!;
+  card.style.display = "block";
+  const roc = report.validation_metrics?.roc_auc;
+  const brier = report.validation_metrics?.brier;
+  const titleCo = COMPANY_LABELS[report.company] ?? report.company;
+
+  const renderOutfallRows = (
+    rows: Array<{ site_name: string; flagged_hours: number }>,
+    emptyMsg: string
+  ) =>
+    rows.length > 0
+      ? rows
+          .map(
+            (r) =>
+              `<tr><td>${r.site_name}</td><td class="num">${r.flagged_hours.toLocaleString()} h</td></tr>`
+          )
+          .join("")
+      : `<tr><td colspan="2" style="color:var(--muted)">${emptyMsg}</td></tr>`;
+
+  card.innerHTML = `
+    <h2>ML Sensor-Health Scorecard (${titleCo} ${report.days}-Day Temporal Validation)</h2>
+    <div class="kpi-strip">
+      <div class="kpi"><div class="kpi-label">Held-Out ROC-AUC</div><div class="kpi-value" style="color:var(--teal)">${roc !== undefined ? roc.toFixed(4) : "—"}</div></div>
+      <div class="kpi"><div class="kpi-label">Brier Score</div><div class="kpi-value">${brier !== undefined ? brier.toFixed(4) : "—"}</div></div>
+      <div class="kpi"><div class="kpi-label">Assets Modeled</div><div class="kpi-value">${report.assets_modeled.toLocaleString()}</div></div>
+      <div class="kpi"><div class="kpi-label">Hourly Panel Rows</div><div class="kpi-value">${report.panel_rows.toLocaleString()}</div></div>
+      <div class="kpi"><div class="kpi-label">Suspected False-Positive Hrs</div><div class="kpi-value" style="color:var(--amber)">${report.suspected_false_positive_hours.toLocaleString()}</div></div>
+      <div class="kpi"><div class="kpi-label">Suspected False-Negative Hrs</div><div class="kpi-value" style="color:var(--red)">${report.suspected_false_negative_hours.toLocaleString()}</div></div>
+    </div>
+    <div class="card-grid" style="margin:0">
+      <div class="info-card" style="margin-bottom:0">
+        <h3 style="margin-top:0">Top Suspected False-Positive Outfalls</h3>
+        <p class="footnote" style="margin:0 0 0.5rem">Reported discharging in dry weather (&lt;0.25mm/24h) when model P(spill) &lt; 0.15.</p>
+        <table>
+          <thead><tr><th>Outfall</th><th class="num">Flagged Hrs</th></tr></thead>
+          <tbody>${renderOutfallRows(report.top_suspected_false_positives, "No dry-weather false-positive hours flagged.")}</tbody>
+        </table>
+      </div>
+      <div class="info-card" style="margin-bottom:0">
+        <h3 style="margin-top:0">Top Suspected False-Negative Outfalls</h3>
+        <p class="footnote" style="margin:0 0 0.5rem">Silent when &ge;50% of neighbours spill and model P(spill) &gt; 0.80 (or offline in &ge;5mm/24h rain).</p>
+        <table>
+          <thead><tr><th>Outfall</th><th class="num">Flagged Hrs</th></tr></thead>
+          <tbody>${renderOutfallRows(report.top_suspected_false_negatives, "No storm false-negative hours flagged.")}</tbody>
+        </table>
+      </div>
     </div>
   `;
 }
@@ -330,15 +382,50 @@ function renderCoastalStudy(data: CoastalStudy): void {
 
 function renderEATrends(data: EATrends): void {
   const root = document.getElementById("trends-content")!;
-  const yearBins = data.by_year.map((y) => ({
-    label: String(y.year),
-    onset_count: y.total_spills,
-    active_minutes: y.total_hours,
-  }));
+  const companies = Array.from(
+    new Set((data.by_company_year ?? []).map((r) => r.company))
+  ).sort((a, b) => a.localeCompare(b));
+
+  let selectedCompany = "all";
+  let selectedMetric: "active_minutes" | "onset_count" = "active_minutes";
+
   root.innerHTML = `
     <div class="chart-card">
-      ${renderDiurnalSvg(yearBins, "active_minutes", "#f59e0b", "England Annual Audited Storm Overflow Hours (EA 2021–2025)")}
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:0.75rem">
+        <h2 style="margin:0" id="trend-chart-heading">UK Annual Audited Storm Overflow Hours (2021–2025)</h2>
+        <div class="filter-bar" style="margin-bottom:0">
+          <select id="trend-company-select" aria-label="Select water company for 5-year trend">
+            <option value="all">All UK (England + Wales + Scotland)</option>
+            ${companies.map((c) => `<option value="${c}">${c}</option>`).join("")}
+          </select>
+          <div class="status-pills" id="trend-metric-pills">
+            <button class="pill active" data-tmetric="active_minutes">Spill Hours</button>
+            <button class="pill" data-tmetric="onset_count">12/24h Spill Counts</button>
+          </div>
+        </div>
+      </div>
+      <div id="trend-chart-box"></div>
+      <p class="footnote">
+        Coverage: England EA (2021–2025), Scottish Water / SEPA &amp; Rivers Trust (2021–2025), Wales NRW / Rivers Trust (2023–2025).
+      </p>
     </div>
+
+    <div class="table-card">
+      <h2 id="trend-year-heading">Year-by-Year Breakdown — All UK</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Year</th>
+            <th class="num">Assets</th>
+            <th class="num">12/24h Spills</th>
+            <th class="num">Total Hours</th>
+            <th class="num">Mean EDM Uptime %</th>
+          </tr>
+        </thead>
+        <tbody id="trend-year-tbody"></tbody>
+      </table>
+    </div>
+
     <div class="table-card">
       <h2>Top 20 Westminster Constituencies by Audited Spill Hours (2025)</h2>
       <table>
@@ -354,22 +441,94 @@ function renderEATrends(data: EATrends): void {
         </tbody>
       </table>
     </div>
+
     <div class="table-card">
-      <h2>Top 20 Highest-Spilling Outfalls in England (2025 EA Return)</h2>
+      <h2 id="trend-outfalls-heading">Top 20 Highest-Spilling Outfalls in UK (2025 Return)</h2>
       <table>
         <thead>
           <tr><th>Outfall</th><th>Company</th><th>Constituency</th><th class="num">Spills</th><th class="num">Hours</th></tr>
         </thead>
-        <tbody>
-          ${data.top_outfalls_2025
-            .map(
-              (o) => `<tr><td>${o.site_name}</td><td>${o.company}</td><td>${o.constituency ?? "—"}</td><td class="num">${o.spills ?? "—"}</td><td class="num">${o.hours.toLocaleString()}</td></tr>`
-            )
-            .join("")}
-        </tbody>
+        <tbody id="trend-outfalls-tbody"></tbody>
       </table>
     </div>
   `;
+
+  const redraw = () => {
+    const scopeLabel =
+      selectedCompany === "all" ? "All UK (England + Wales + Scotland)" : selectedCompany;
+    const rows =
+      selectedCompany === "all"
+        ? [...data.by_year].sort((a, b) => a.year - b.year)
+        : (data.by_company_year ?? [])
+            .filter((r) => r.company === selectedCompany)
+            .sort((a, b) => a.year - b.year);
+
+    const bins = rows.map((r) => ({
+      label: String(r.year),
+      onset_count: r.total_spills,
+      active_minutes: r.total_hours,
+    }));
+
+    const isHours = selectedMetric === "active_minutes";
+    const metricLabel = isHours ? "Audited Spill Hours" : "Audited 12/24h Spill Counts";
+    const color = isHours ? "#f59e0b" : "#38bdf8";
+
+    document.getElementById("trend-chart-heading")!.textContent = `${scopeLabel} — ${metricLabel}`;
+    document.getElementById("trend-chart-box")!.innerHTML = renderDiurnalSvg(
+      bins,
+      selectedMetric,
+      color,
+      `${scopeLabel} (${metricLabel}, 2021–2025)`
+    );
+
+    document.getElementById("trend-year-heading")!.textContent = `Year-by-Year Breakdown — ${scopeLabel}`;
+    document.getElementById("trend-year-tbody")!.innerHTML = rows
+      .map(
+        (r) => `
+        <tr>
+          <td>${r.year}</td>
+          <td class="num">${r.assets.toLocaleString()}</td>
+          <td class="num">${r.total_spills.toLocaleString()}</td>
+          <td class="num">${r.total_hours.toLocaleString()}</td>
+          <td class="num">${r.mean_edm_pct !== null && r.mean_edm_pct !== undefined ? `${r.mean_edm_pct}%` : "—"}</td>
+        </tr>`
+      )
+      .join("");
+
+    const filteredOutfalls =
+      selectedCompany === "all"
+        ? data.top_outfalls_2025
+        : data.top_outfalls_2025.filter((o) => o.company === selectedCompany);
+    document.getElementById("trend-outfalls-heading")!.textContent =
+      selectedCompany === "all"
+        ? "Top 20 Highest-Spilling Outfalls in UK (2025 Return)"
+        : `Top Highest-Spilling Outfalls in 2025 — ${selectedCompany}`;
+    document.getElementById("trend-outfalls-tbody")!.innerHTML =
+      filteredOutfalls.length > 0
+        ? filteredOutfalls
+            .map(
+              (o) =>
+                `<tr><td>${o.site_name}</td><td>${o.company}</td><td>${o.constituency ?? "—"}</td><td class="num">${o.spills ?? "—"}</td><td class="num">${o.hours.toLocaleString()}</td></tr>`
+            )
+            .join("")
+        : `<tr><td colspan="5" style="color:var(--muted)">No outfalls from ${selectedCompany} in the national top-20 list.</td></tr>`;
+  };
+
+  redraw();
+
+  document.getElementById("trend-company-select")?.addEventListener("change", (e) => {
+    selectedCompany = (e.target as HTMLSelectElement).value;
+    redraw();
+  });
+  document.querySelectorAll<HTMLButtonElement>("#trend-metric-pills .pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      selectedMetric = pill.dataset.tmetric as typeof selectedMetric;
+      document
+        .querySelectorAll("#trend-metric-pills .pill")
+        .forEach((p) => p.classList.toggle("active", p === pill));
+      redraw();
+    });
+  });
 }
 
 async function boot(): Promise<void> {
@@ -452,6 +611,16 @@ async function boot(): Promise<void> {
     }
   } catch (err) {
     console.error("Failed to load forensic audit summary:", err);
+  }
+
+  try {
+    const aRes = await fetch("./data/anomaly_report.json");
+    if (aRes.ok) {
+      const anomaly: AnomalyReport = await aRes.json();
+      renderAnomalyScorecard(anomaly);
+    }
+  } catch (err) {
+    console.error("Failed to load anomaly report:", err);
   }
 
   try {

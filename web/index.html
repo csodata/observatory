@@ -18,7 +18,7 @@
         <button class="tab active" data-tab="live">Live UK Map (11 WaSCs)</button>
         <button class="tab" data-tab="reaudit">Forensic Re-Audit (2020–2023)</button>
         <button class="tab" data-tab="coastal">Coastal &amp; Solent Deep-Dive</button>
-        <button class="tab" data-tab="trends">5-Year EA Trends (2021–2025)</button>
+        <button class="tab" data-tab="trends">5-Year UK Trends (2021–2025)</button>
         <button class="tab" data-tab="methods">Open Data &amp; Methods</button>
       </nav>
     </header>
@@ -50,9 +50,32 @@
         </div>
         <div class="map-layout">
           <div id="map" class="map-container"></div>
+          <div class="map-legend" aria-label="Map legend">
+            <div class="legend-row">
+              <span class="legend-dot" style="background:#ef4444;border:1.5px solid #fee2e2"></span>
+              <span>Active Discharge</span>
+            </div>
+            <div class="legend-row">
+              <span class="legend-dot" style="background:#f59e0b"></span>
+              <span>Recent &le;48h</span>
+            </div>
+            <div class="legend-row">
+              <span class="legend-dot" style="background:#14b8a6"></span>
+              <span>Not Discharging</span>
+            </div>
+            <div class="legend-row">
+              <span class="legend-dot" style="background:#a855f7"></span>
+              <span>Offline / No Data</span>
+            </div>
+            <div class="legend-row">
+              <span class="legend-dot" style="background:#1e3a5f;border:1.5px solid #38bdf8"></span>
+              <span>Clustered Monitors</span>
+            </div>
+          </div>
           <aside id="drawer" class="drawer hidden"></aside>
         </div>
         <div id="forensic-card" class="table-card" style="display:none"></div>
+        <div id="anomaly-card" class="table-card" style="display:none"></div>
         <div class="table-card">
           <h2>Live Coverage Across All 11 UK Water &amp; Sewerage Companies</h2>
           <div id="company-table"></div>
@@ -123,6 +146,7 @@
             <a href="./data/forensic_audit.json" download>forensic_audit.json</a> ·
             <a href="./data/coastal_study.json" download>coastal_study.json</a> ·
             <a href="./data/ea_trends.json" download>ea_trends.json</a> ·
+            <a href="./data/anomaly_report.json" download>anomaly_report.json</a> ·
             <a href="./data/legacy_reaudit.json" download>legacy_reaudit.json</a>
           </p>
           <pre class="code-block"><code>uv run csodata poll

@@ -15,7 +15,7 @@ import httpx
 from csodata.analytics.diurnal import compute_diurnal_profiles
 from csodata.analytics.dry_day import compute_rain_attribution
 from csodata.analytics.tidal import assess_tidal_persistence
-from csodata.ingest.environment import fetch_ea_bathing_waters, fetch_open_meteo_hourly
+from csodata.ingest.environment import fetch_open_meteo_hourly
 from csodata.schema import ensure_utc
 from csodata.storage import LakehouseStore
 
@@ -203,60 +203,91 @@ async def _fetch_era5_sectors(
     return out
 
 
+async def _get_json_polite(
+    client: httpx.AsyncClient,
+    url: str,
+    params: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Fetch JSON politely with Retry-After / gentle exponential backoff on 429/5xx."""
+    delays = (2.0, 5.0)
+    for attempt in range(3):
+        try:
+            resp = await client.get(url, params=params)
+        except httpx.HTTPError:
+            if attempt < 2:
+                await asyncio.sleep(delays[attempt])
+                continue
+            return None
+
+        if resp.status_code == 200:
+            return resp.json()
+        if resp.status_code in (429, 502, 503, 504) and attempt < 2:
+            ra = resp.headers.get("Retry-After")
+            try:
+                wait_s = min(15.0, float(ra)) if ra else delays[attempt]
+            except ValueError:
+                wait_s = delays[attempt]
+            await asyncio.sleep(wait_s)
+            continue
+        return None
+    return None
+
+
 async def _fetch_solent_bwq_samples(
     cache_path: Path,
 ) -> list[dict[str, Any]]:
-    """Fetch 2021-2023 EA Bathing Water E. coli & enterococci samples for Solent/Sussex sites."""
+    """Fetch 2021-2023 EA Bathing Water E. coli & enterococci samples sequentially."""
     if cache_path.exists():
-        return json.loads(cache_path.read_text(encoding="utf-8"))
+        cached = json.loads(cache_path.read_text(encoding="utf-8"))
+        if cached:
+            return cached
 
     headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
     samples: list[dict[str, Any]] = []
     async with httpx.AsyncClient(timeout=35.0, headers=headers, follow_redirects=True) as client:
-        try:
-            bwqs = await fetch_ea_bathing_waters(client, page_size=500)
-        except Exception:  # noqa: BLE001 - graceful fallback on shared-IP 429
-            return []
-        targets = [
-            b
-            for b in bwqs
-            if b.get("name")
-            and any(t in str(b["name"]).upper() for t in SOLENT_BWQ_TARGETS)
-        ][:12]
-
-        # Re-fetch _about URIs cleanly via bathing-water.json
-        resp = await client.get(
+        bw_payload = await _get_json_polite(
+            client,
             "https://environment.data.gov.uk/doc/bathing-water.json",
-            params={"_pageSize": 500},
+            {"_pageSize": 500},
         )
-        resp.raise_for_status()
-        raw_items = (resp.json().get("result") or {}).get("items") or []
-        about_by_eubwid = {
-            it.get("eubwidNotation"): it.get("_about")
-            for it in raw_items
-            if it.get("eubwidNotation") and it.get("_about")
-        }
+        if not bw_payload:
+            return []
 
-        async def _get_samples(bw: dict[str, Any]) -> list[dict[str, Any]]:
-            about = about_by_eubwid.get(bw.get("eubwid"))
-            if not about:
-                return []
-            try:
-                r = await client.get(
-                    "https://environment.data.gov.uk/doc/bathing-water-quality/in-season/sample.json",
-                    params={
-                        "bwq_bathingWater": about,
-                        "min-sampleDateTime": "2021-01-01T00:00:00Z",
-                        "max-sampleDateTime": "2023-12-31T23:59:59Z",
-                        "_pageSize": 200,
-                    },
-                )
-                r.raise_for_status()
-                items = (r.json().get("result") or {}).get("items") or []
-            except Exception:  # noqa: BLE001
-                return []
+        raw_items = (bw_payload.get("result") or {}).get("items") or []
+        targets: list[tuple[str, str]] = []
+        for it in raw_items:
+            name_obj = it.get("name")
+            name = (
+                name_obj.get("_value")
+                if isinstance(name_obj, dict)
+                else (str(name_obj) if name_obj else None)
+            )
+            about = it.get("_about")
+            if name and about and any(t in name.upper() for t in SOLENT_BWQ_TARGETS):
+                targets.append((name, str(about)))
+            if len(targets) >= 12:
+                break
 
-            out: list[dict[str, Any]] = []
+        consecutive_failures = 0
+        for name, about in targets:
+            await asyncio.sleep(1.5)
+            s_payload = await _get_json_polite(
+                client,
+                "https://environment.data.gov.uk/doc/bathing-water-quality/in-season/sample.json",
+                {
+                    "bwq_bathingWater": about,
+                    "_sort": "-sampleDateTime",
+                    "_pageSize": 200,
+                },
+            )
+            if not s_payload:
+                consecutive_failures += 1
+                if consecutive_failures >= 2:
+                    break
+                continue
+            consecutive_failures = 0
+
+            items = (s_payload.get("result") or {}).get("items") or []
             for s in items:
                 dt_obj = s.get("sampleDateTime") or {}
                 dt_val = (dt_obj.get("inXSDDateTime") or {}).get("_value")
@@ -266,22 +297,18 @@ async def _fetch_solent_bwq_samples(
                 ie = s.get("intestinalEnterococciCount")
                 if ec is None and ie is None:
                     continue
-                out.append(
+                samples.append(
                     {
-                        "bathing_water": str(bw["name"]),
+                        "bathing_water": name,
                         "sample_time_utc": str(dt_val),
                         "ecoli": float(ec) if ec is not None else None,
                         "enterococci": float(ie) if ie is not None else None,
                     }
                 )
-            return out
 
-        batches = await asyncio.gather(*[_get_samples(b) for b in targets])
-        for b in batches:
-            samples.extend(b)
-
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache_path.write_text(json.dumps(samples), encoding="utf-8")
+    if samples:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps(samples), encoding="utf-8")
     return samples
 
 
