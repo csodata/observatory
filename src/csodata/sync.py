@@ -1,0 +1,236 @@
+"""Pluggable snapshot persistence sync for Track 1 (GitHub Releases or Cloudflare R2/S3)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import boto3
+import polars as pl
+import pyarrow.parquet as pq
+
+from csodata.storage import LakehouseStore
+
+
+@dataclass
+class SyncStats:
+    backend: str
+    uploaded: int
+    skipped: int
+    target: str
+
+
+def sync_to_s3(
+    snapshots_dir: str | Path = "data/snapshots",
+    bucket: str | None = None,
+    endpoint_url: str | None = None,
+    access_key: str | None = None,
+    secret_key: str | None = None,
+    prefix: str = "snapshots",
+    s3_client: object | None = None,
+) -> SyncStats:
+    """Upload new local Parquet snapshots to Cloudflare R2 / S3-compatible object storage."""
+    root = Path(snapshots_dir)
+    bucket_name = bucket or os.environ.get("R2_BUCKET", "")
+    if not bucket_name:
+        raise ValueError("R2_BUCKET / bucket must be set for s3 sync")
+
+    client = s3_client or boto3.client(
+        "s3",
+        endpoint_url=endpoint_url or os.environ.get("R2_ENDPOINT_URL"),
+        aws_access_key_id=access_key or os.environ.get("R2_ACCESS_KEY_ID"),
+        aws_secret_access_key=secret_key or os.environ.get("R2_SECRET_ACCESS_KEY"),
+    )
+
+    existing_keys: set[str] = set()
+    paginator = client.get_paginator("list_objects_v2")
+    for page in paginator.paginate(Bucket=bucket_name, Prefix=prefix):
+        for obj in page.get("Contents") or []:
+            existing_keys.add(obj["Key"])
+
+    uploaded = 0
+    skipped = 0
+    for pq_file in sorted(root.rglob("*.parquet")):
+        rel = pq_file.relative_to(root).as_posix()
+        key = f"{prefix.rstrip('/')}/{rel}"
+        if key in existing_keys:
+            skipped += 1
+            continue
+        client.upload_file(str(pq_file), bucket_name, key)
+        uploaded += 1
+
+    return SyncStats(backend="s3", uploaded=uploaded, skipped=skipped, target=bucket_name)
+
+
+def merge_observations_parquet(
+    existing_path: Path | None,
+    new_df: pl.DataFrame,
+    out_path: Path,
+) -> int:
+    """Merge new observations with an existing daily Parquet file, deduplicating on PK."""
+    frames: list[pl.DataFrame] = []
+    if existing_path is not None and existing_path.exists() and existing_path.stat().st_size > 0:
+        frames.append(pl.read_parquet(existing_path))
+    if not new_df.is_empty():
+        frames.append(new_df)
+
+    if not frames:
+        return 0
+
+    merged = (
+        pl.concat(frames, how="diagonal_relaxed")
+        .unique(subset=["asset_uid", "observed_at_utc", "snapshot_id"], keep="last")
+        .sort(["observed_at_utc", "asset_uid"])
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    merged.write_parquet(out_path, compression="zstd")
+    return merged.height
+
+
+def _ensure_gh_release(tag: str, repo_args: list[str]) -> None:
+    view = subprocess.run(
+        ["gh", "release", "view", tag, *repo_args],
+        capture_output=True,
+        text=True,
+    )
+    if view.returncode != 0:
+        ym = tag.removeprefix("snapshots-")
+        subprocess.run(
+            [
+                "gh",
+                "release",
+                "create",
+                tag,
+                "--title",
+                f"CSO Snapshots ({ym})",
+                "--notes",
+                "Automated 15-minute bitemporal UK CSO Parquet archive.",
+                *repo_args,
+            ],
+            check=True,
+        )
+
+
+def sync_to_gh_release(
+    store: LakehouseStore,
+    repo: str | None = None,
+    date_str: str | None = None,
+) -> SyncStats:
+    """Accumulate daily monitor_observations & assets into monthly GitHub Releases."""
+    target_date = date_str or datetime.now(UTC).strftime("%Y-%m-%d")
+    tag = f"snapshots-{target_date[:7]}"
+    obs_name = f"obs-{target_date}.parquet"
+
+    new_df = store.query_df(
+        """
+        SELECT * FROM monitor_observations
+        WHERE strftime(observed_at_utc AT TIME ZONE 'UTC', '%Y-%m-%d') = ?
+        """,
+        [target_date],
+    )
+    if new_df.is_empty():
+        new_df = store.query_df("SELECT * FROM monitor_observations")
+    if new_df.is_empty():
+        return SyncStats(backend="gh-release", uploaded=0, skipped=0, target=f"{tag}/{obs_name}")
+
+    repo_args = ["--repo", repo] if repo else []
+    _ensure_gh_release(tag, repo_args)
+
+    cache_dir = store.root_dir / "cache" / "gh_sync"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    existing_path = cache_dir / f"existing_{obs_name}"
+    if existing_path.exists():
+        existing_path.unlink()
+
+    dl = subprocess.run(
+        [
+            "gh",
+            "release",
+            "download",
+            tag,
+            "-p",
+            obs_name,
+            "-O",
+            str(existing_path),
+            "--clobber",
+            *repo_args,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    prev_path = existing_path if (dl.returncode == 0 and existing_path.exists()) else None
+
+    merged_path = cache_dir / obs_name
+    merge_observations_parquet(prev_path, new_df, merged_path)
+
+    assets_df = store.query_df(
+        "SELECT * FROM assets WHERE asset_uid NOT LIKE 'southern_water_legacy:%'"
+    )
+    assets_path = cache_dir / "assets-latest.parquet"
+    assets_df.write_parquet(assets_path, compression="zstd")
+
+    subprocess.run(
+        ["gh", "release", "upload", tag, str(merged_path), str(assets_path), "--clobber", *repo_args],
+        check=True,
+    )
+    return SyncStats(backend="gh-release", uploaded=2, skipped=0, target=f"{tag}/{obs_name}")
+
+
+def pull_from_gh_release(
+    store: LakehouseStore,
+    repo: str | None = None,
+    days: int = 14,
+) -> int:
+    """Pull up to `days` of daily Parquet observation archives from GitHub Releases into DuckDB."""
+    repo_args = ["--repo", repo] if repo else []
+    pulled_dir = store.root_dir / "cache" / "pulled"
+    pulled_dir.mkdir(parents=True, exist_ok=True)
+
+    now = datetime.now(UTC)
+    total_rows = 0
+    for offset in range(days):
+        d_str = (now - timedelta(days=offset)).strftime("%Y-%m-%d")
+        tag = f"snapshots-{d_str[:7]}"
+        obs_name = f"obs-{d_str}.parquet"
+        out_path = pulled_dir / obs_name
+
+        dl = subprocess.run(
+            [
+                "gh",
+                "release",
+                "download",
+                tag,
+                "-p",
+                obs_name,
+                "-O",
+                str(out_path),
+                "--clobber",
+                *repo_args,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if dl.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+            continue
+
+        tbl = pq.read_table(out_path)
+        if tbl.num_rows == 0:
+            continue
+        store.conn.register("_tmp_pulled_obs", tbl)
+        store.conn.execute(
+            """
+            INSERT OR IGNORE INTO monitor_observations
+            SELECT
+                asset_uid, observed_at_utc, status_code, status_start_utc,
+                latest_event_start_utc, latest_event_end_utc, last_updated_utc,
+                raw_status_label, snapshot_id, extra_json
+            FROM _tmp_pulled_obs
+            """
+        )
+        store.conn.unregister("_tmp_pulled_obs")
+        total_rows += tbl.num_rows
+
+    return total_rows

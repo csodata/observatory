@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>csodata v2 — UK Forensic &amp; Coastal CSO Observatory</title>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <div>
+          <h1>csodata v2</h1>
+          <p class="subtitle">UK Forensic &amp; Coastal Storm Overflow Observatory</p>
+        </div>
+      </div>
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="live">Live UK Map (11 WaSCs)</button>
+        <button class="tab" data-tab="reaudit">Forensic Re-Audit (2020–2023)</button>
+        <button class="tab" data-tab="methods">Open Data &amp; Methods</button>
+      </nav>
+    </header>
+
+    <main>
+      <section id="tab-live" class="panel active">
+        <div id="kpi-strip" class="kpi-strip"></div>
+        <div class="filter-bar">
+          <select id="company-filter">
+            <option value="all">All 11 UK Water Companies</option>
+          </select>
+          <div class="status-pills" id="status-pills">
+            <button class="pill active" data-status="all">All</button>
+            <button class="pill" data-status="discharging">Discharging</button>
+            <button class="pill" data-status="recent_48h">Recent ≤48h</button>
+            <button class="pill" data-status="not_discharging">Not Discharging</button>
+            <button class="pill" data-status="offline">Offline</button>
+          </div>
+          <div class="status-pills" id="forensic-pills">
+            <button class="pill" id="toggle-dry-day">Dry-Day Spills</button>
+            <button class="pill" id="toggle-coastal">Bathing / Shellfish</button>
+            <button class="pill" id="toggle-high-spiller">EA ≥40 Spills/yr</button>
+          </div>
+          <input
+            id="search-box"
+            type="search"
+            placeholder="Search outfall ID, name, permit, constituency, or water..."
+          />
+        </div>
+        <div class="map-layout">
+          <div id="map" class="map-container"></div>
+          <aside id="drawer" class="drawer hidden"></aside>
+        </div>
+        <div id="forensic-card" class="table-card" style="display:none"></div>
+        <div class="table-card">
+          <h2>Live Coverage Across All 11 UK Water &amp; Sewerage Companies</h2>
+          <div id="company-table"></div>
+        </div>
+      </section>
+
+      <section id="tab-reaudit" class="panel">
+        <div id="reaudit-content" class="reaudit-content"></div>
+      </section>
+
+      <section id="tab-methods" class="panel">
+        <div class="methods-content">
+          <h2>Open Architecture &amp; Forensic Methodology</h2>
+          <p>
+            <code>csodata v2</code> replaces the 2023 single-company scraper with an immutable,
+            bitemporal Python + DuckDB + Parquet lakehouse covering all 11 UK water companies,
+            environmental telemetry (EA 15-min rainfall, NTSLF tide gauges, EA Bathing Water Quality,
+            Open-Meteo), and automated sensor-fault auditing.
+          </p>
+          <div class="card-grid">
+            <article class="info-card">
+              <h3>1. Bitemporal Audit Ledger</h3>
+              <p>
+                Most UK water companies now expose only current status and the single latest event.
+                Polling every 15 minutes into SHA-256 hashed Parquet snapshots captures short spills
+                between polls, offline blackouts, and retrospective timestamp mutations.
+              </p>
+            </article>
+            <article class="info-card">
+              <h3>2. EA 12/24h vs. Raw Duration</h3>
+              <p>
+                Regulatory compliance compresses raw discharges into 12h + 24h counting blocks.
+                <code>csodata</code> computes both raw duration and EA 12/24h counts from the same
+                normalized event table (Giakoumis &amp; Voulvoulis, 2023).
+              </p>
+            </article>
+            <article class="info-card">
+              <h3>3. Dry-Day Spilling</h3>
+              <p>
+                Cross-referencing spill onsets against 24h/48h antecedent rainfall and 5-day
+                Antecedent Precipitation Index (API-5) isolates dry-weather spills and enables
+                rainfall-normalized performance scoring (Hammond et al., 2021).
+              </p>
+            </article>
+            <article class="info-card">
+              <h3>4. Coastal &amp; Tidal Persistence</h3>
+              <p>
+                For coastal and harbour outfalls (e.g. Solent, Chichester &amp; Langstone Harbours),
+                spills are scored by M2 tidal cycles spanned (~12.42h) and ebb/flood phase, testing
+                water-company "non-impacting" claims (Ford et al., 2025).
+              </p>
+            </article>
+          </div>
+
+          <h3>Query Locally with DuckDB &amp; Direct Downloads</h3>
+          <p>
+            Static exports from this build:
+            <a href="./data/uk_outfalls.geojson" download>uk_outfalls.geojson</a> ·
+            <a href="./data/summary_stats.json" download>summary_stats.json</a> ·
+            <a href="./data/forensic_audit.json" download>forensic_audit.json</a> ·
+            <a href="./data/legacy_reaudit.json" download>legacy_reaudit.json</a>
+          </p>
+          <pre class="code-block"><code>uv run csodata poll
+uv run csodata sync-ea --year 2025
+uv run csodata reconstruct
+uv run csodata analyze --days 7
+uv run csodata export-fair
+
+duckdb data/csodata.duckdb -c "
+  SELECT a.company, COUNT(*) AS assets,
+         SUM(CASE WHEN e.weather_class = 'dry_day' THEN 1 ELSE 0 END) AS dry_day_spills
+  FROM assets a
+  LEFT JOIN spill_events e ON a.asset_uid = e.asset_uid
+  GROUP BY a.company ORDER BY assets DESC;
+"</code></pre>
+
+          <h3>Key Peer-Reviewed References</h3>
+          <ul class="ref-list">
+            <li>
+              Ford, A. T., Boakes, R., Richardson, J., &amp; Owens, M. (2025).
+              <em>A comprehensive analysis of combined stormwater overflow (CSO) discharges to coastal waters and data communications by a UK water company between 2021 and 2023.</em>
+              Env. Sci.: Water Res. &amp; Tech. —
+              <a href="https://doi.org/10.1039/D4EW00693C" target="_blank" rel="noreferrer">10.1039/D4EW00693C</a>
+            </li>
+            <li>
+              Ford, A. T., Singer, A. C., Hammond, P., &amp; Woodward, J. (2025).
+              <em>Water industry strategies to manufacture doubt and deflect blame for sewage pollution in England.</em>
+              Nature Water —
+              <a href="https://doi.org/10.1038/s44221-024-00370-y" target="_blank" rel="noreferrer">10.1038/s44221-024-00370-y</a>
+            </li>
+            <li>
+              Giakoumis, T., &amp; Voulvoulis, N. (2023).
+              <em>Combined sewer overflows: relating event duration monitoring data to wastewater systems' capacity in England.</em>
+              Env. Sci.: Water Res. &amp; Tech. —
+              <a href="https://doi.org/10.1039/D2EW00637E" target="_blank" rel="noreferrer">10.1039/D2EW00637E</a>
+            </li>
+            <li>
+              Hammond, P. et al. (2021).
+              <em>Detection of untreated sewage discharges to watercourses using machine learning.</em>
+              npj Clean Water —
+              <a href="https://doi.org/10.1038/s41545-021-00108-3" target="_blank" rel="noreferrer">10.1038/s41545-021-00108-3</a>
+            </li>
+            <li>
+              Uhlhorn, J., Ng, K. T., Barron, L. P., Ford, A. T., &amp; Miller, T. H. (2025).
+              <em>Chemical profiling of surface water and biota in protected marine harbours impacted by combined sewer overflows.</em>
+              Environment International —
+              <a href="https://doi.org/10.1016/j.envint.2025.109417" target="_blank" rel="noreferrer">10.1016/j.envint.2025.109417</a>
+            </li>
+            <li>
+              Lipp, A. G., Dawe, J., &amp; Balaji, S.
+              <em>www.SewageMap.co.uk and POOPy: Open-source tools for understanding and communicating the environmental impacts of combined sewer overflows in real-time.</em>
+              EarthArXiv —
+              <a href="https://doi.org/10.31223/X5XF1N" target="_blank" rel="noreferrer">10.31223/X5XF1N</a>
+            </li>
+          </ul>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

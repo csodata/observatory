@@ -1,0 +1,35 @@
+name: Poll All 11 UK WaSCs
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: poll-snapshots
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - run: uv run csodata poll
+      - name: Sync snapshots to Cloudflare R2 / S3 (if configured)
+        if: ${{ secrets.R2_BUCKET != '' }}
+        env:
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: uv run csodata sync-snapshots --backend s3
+      - name: Sync snapshots to GitHub Releases (default)
+        if: ${{ secrets.R2_BUCKET == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run csodata sync-snapshots --backend gh-release --repo ${{ github.repository }}

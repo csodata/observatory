@@ -1,0 +1,26 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Local data & lakehouse artifacts (never commit large binary/JSON dumps)
+data/
+*.duckdb
+*.duckdb.wal
+*.parquet
+
+# Web
+web/node_modules/
+web/dist/
+web/public/data/*.geojson
+web/public/data/*.json
+
+# OS / Editor
+.DS_Store
+.env

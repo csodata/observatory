@@ -1,0 +1,213 @@
+"""Keyless UK environmental open-data connectors: EA Rainfall, NTSLF Tides, BWQ, Open-Meteo."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+
+from csodata.schema import EnvMeasurement
+from csodata.storage import LakehouseStore
+
+EA_FLOOD_ROOT = "https://environment.data.gov.uk/flood-monitoring"
+EA_BWQ_ROOT = "https://environment.data.gov.uk/doc/bathing-water.json"
+OPEN_METEO_ARCHIVE = "https://archive-api.open-meteo.com/v1/archive"
+OPEN_METEO_FORECAST = "https://api.open-meteo.com/v1/forecast"
+
+
+def _parse_iso_utc(ts: str) -> datetime:
+    if ts.endswith("Z"):
+        ts = ts[:-1] + "+00:00"
+    dt = datetime.fromisoformat(ts)
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+async def fetch_ea_stations(
+    client: httpx.AsyncClient,
+    parameter: str | None = "rainfall",
+    station_type: str | None = None,
+    limit: int = 1500,
+) -> list[dict[str, Any]]:
+    """Fetch EA Flood Monitoring station metadata (rainfall or TideGauge)."""
+    params: dict[str, Any] = {"_limit": limit}
+    if parameter:
+        params["parameter"] = parameter
+    if station_type:
+        params["type"] = station_type
+    resp = await client.get(f"{EA_FLOOD_ROOT}/id/stations", params=params)
+    resp.raise_for_status()
+    return resp.json().get("items") or []
+
+
+async def fetch_ea_station_readings(
+    client: httpx.AsyncClient,
+    station_notation: str,
+    provider: str,
+    parameter: str,
+    unit: str,
+    since_utc: datetime | None = None,
+    limit: int = 500,
+) -> list[EnvMeasurement]:
+    """Fetch 15-min EA readings for a rainfall or tide-gauge station."""
+    params: dict[str, Any] = {"_sorted": "", "_limit": limit}
+    if since_utc is not None:
+        params["since"] = since_utc.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    resp = await client.get(
+        f"{EA_FLOOD_ROOT}/id/stations/{station_notation}/readings", params=params
+    )
+    resp.raise_for_status()
+    items = resp.json().get("items") or []
+    out: list[EnvMeasurement] = []
+    for it in items:
+        val = it.get("value")
+        dt_str = it.get("dateTime")
+        if val is None or not dt_str:
+            continue
+        if isinstance(val, list):
+            val = val[0]
+        out.append(
+            EnvMeasurement(
+                station_id=station_notation,
+                provider=provider,
+                timestamp_utc=_parse_iso_utc(dt_str),
+                parameter=parameter,
+                value=float(val),
+                unit=unit,
+                qa_flag="ea_telemetry",
+            )
+        )
+    return out
+
+
+async def fetch_ea_bathing_waters(
+    client: httpx.AsyncClient, page_size: int = 500
+) -> list[dict[str, Any]]:
+    """Fetch designated English Bathing Waters and latest classifications."""
+    resp = await client.get(EA_BWQ_ROOT, params={"_pageSize": page_size})
+    resp.raise_for_status()
+    items = (resp.json().get("result") or {}).get("items") or []
+    out: list[dict[str, Any]] = []
+    for it in items:
+        sp = it.get("samplingPoint") or {}
+        name_obj = it.get("name") or {}
+        name = name_obj.get("_value") if isinstance(name_obj, dict) else str(name_obj)
+        comp = (it.get("latestComplianceAssessment") or {}).get(
+            "complianceClassification"
+        ) or {}
+        comp_name = (
+            (comp.get("name") or {}).get("_value")
+            if isinstance(comp.get("name"), dict)
+            else None
+        )
+        out.append(
+            {
+                "eubwid": it.get("eubwidNotation"),
+                "name": name,
+                "lat": sp.get("lat"),
+                "long": sp.get("long"),
+                "classification": comp_name,
+            }
+        )
+    return out
+
+
+async def fetch_open_meteo_hourly(
+    client: httpx.AsyncClient,
+    station_id: str,
+    lat: float,
+    lon: float,
+    start_date: str,
+    end_date: str,
+    archive: bool = True,
+) -> list[EnvMeasurement]:
+    """Fetch hourly precipitation & shallow soil moisture from Open-Meteo (free, keyless)."""
+    url = OPEN_METEO_ARCHIVE if archive else OPEN_METEO_FORECAST
+    params = {
+        "latitude": round(lat, 4),
+        "longitude": round(lon, 4),
+        "start_date": start_date,
+        "end_date": end_date,
+        "hourly": "precipitation,soil_moisture_0_to_7cm",
+        "timezone": "UTC",
+    }
+    resp = await client.get(url, params=params)
+    resp.raise_for_status()
+    hourly = resp.json().get("hourly") or {}
+    times = hourly.get("time") or []
+    precips = hourly.get("precipitation") or []
+    moistures = hourly.get("soil_moisture_0_to_7cm") or []
+
+    out: list[EnvMeasurement] = []
+    for idx, ts in enumerate(times):
+        dt = _parse_iso_utc(ts)
+        if idx < len(precips) and precips[idx] is not None:
+            out.append(
+                EnvMeasurement(
+                    station_id=station_id,
+                    provider="open_meteo",
+                    timestamp_utc=dt,
+                    parameter="rainfall_mm",
+                    value=float(precips[idx]),
+                    unit="mm",
+                    qa_flag="gridded_model",
+                    lat=lat,
+                    lon=lon,
+                )
+            )
+        if idx < len(moistures) and moistures[idx] is not None:
+            out.append(
+                EnvMeasurement(
+                    station_id=station_id,
+                    provider="open_meteo",
+                    timestamp_utc=dt,
+                    parameter="soil_moisture",
+                    value=float(moistures[idx]),
+                    unit="m3/m3",
+                    qa_flag="gridded_model",
+                    lat=lat,
+                    lon=lon,
+                )
+            )
+    return out
+
+
+async def enrich_company_environment(
+    store: LakehouseStore,
+    company: str = "southern_water",
+    days: int = 2,
+) -> dict[str, int]:
+    """Fetch EA rainfall/tide stations and recent Open-Meteo rainfall for a company's centroid."""
+    assets_df = store.query_df(
+        "SELECT AVG(lat) AS mlat, AVG(lon) AS mlon FROM assets WHERE company = ? AND lat IS NOT NULL",
+        [company],
+    )
+    row = assets_df.to_dicts()[0] if not assets_df.is_empty() else {}
+    mlat = row.get("mlat") or 50.82
+    mlon = row.get("mlon") or -1.08
+
+    now = datetime.now(UTC)
+    start_d = (now - timedelta(days=days)).strftime("%Y-%m-%d")
+    end_d = now.strftime("%Y-%m-%d")
+
+    async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        rain_stations = await fetch_ea_stations(client, parameter="rainfall", limit=200)
+        tide_stations = await fetch_ea_stations(
+            client, parameter=None, station_type="TideGauge", limit=100
+        )
+        meteo = await fetch_open_meteo_hourly(
+            client,
+            station_id=f"{company}_centroid",
+            lat=float(mlat),
+            lon=float(mlon),
+            start_date=start_d,
+            end_date=end_d,
+            archive=False,
+        )
+        store.upsert_env_timeseries(meteo)
+
+    return {
+        "ea_rain_stations_fetched": len(rain_stations),
+        "ea_tide_stations_fetched": len(tide_stations),
+        "open_meteo_measurements_saved": len(meteo),
+    }

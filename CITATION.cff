@@ -1,0 +1,32 @@
+cff-version: 1.2.0
+title: "csodata v2: UK Forensic & Coastal Combined Sewer Overflow (CSO) Observatory"
+message: "If you use this software or dataset, please cite both this repository and the foundational Portsmouth study."
+type: software
+authors:
+  - family-names: Boakes
+    given-names: Rich
+    affiliation: University of Portsmouth
+  - family-names: Ford
+    given-names: Alex T.
+    affiliation: University of Portsmouth
+repository-code: "https://github.com/csodata/observatory"
+license: MIT
+preferred-citation:
+  type: article
+  title: "A comprehensive analysis of combined stormwater overflow (CSO) discharges to coastal waters and data communications by a UK water company between 2021 and 2023"
+  authors:
+    - family-names: Ford
+      given-names: Alex T.
+    - family-names: Boakes
+      given-names: Rich
+    - family-names: Richardson
+      given-names: James
+    - family-names: Owens
+      given-names: Mike
+  journal: "Environmental Science: Water Research & Technology"
+  year: 2025
+  volume: 11
+  issue: 11
+  start: 2516
+  end: 2528
+  doi: "10.1039/D4EW00693C"
