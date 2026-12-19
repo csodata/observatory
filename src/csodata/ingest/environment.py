@@ -212,3 +212,77 @@ async def enrich_company_environment(
         "ea_tide_stations_fetched": len(tide_stations),
         "open_meteo_measurements_saved": len(meteo),
     }
+
+
+async def fetch_ea_river_flow_stations(
+    client: httpx.AsyncClient, limit: int = 1500
+) -> list[dict[str, Any]]:
+    """Fetch EA Flood Monitoring stations that measure river discharge (flow in m3/s)."""
+    resp = await client.get(
+        f"{EA_FLOOD_ROOT}/id/stations",
+        params={"parameter": "flow", "_limit": limit},
+    )
+    resp.raise_for_status()
+    return resp.json().get("items") or []
+
+
+async def fetch_ea_latest_river_flows(
+    client: httpx.AsyncClient,
+) -> list[EnvMeasurement]:
+    """Fetch latest 15-min river flow readings (m3/s) across England from EA Flood Monitoring."""
+    try:
+        stations = await fetch_ea_river_flow_stations(client, limit=1500)
+        station_coords: dict[str, tuple[float | None, float | None]] = {}
+        for s in stations:
+            not_id = s.get("notation") or s.get("stationReference")
+            if not not_id:
+                continue
+            lat = s.get("lat")
+            lon = s.get("long")
+            station_coords[str(not_id)] = (
+                float(lat) if lat is not None else None,
+                float(lon) if lon is not None else None,
+            )
+
+        resp = await client.get(
+            f"{EA_FLOOD_ROOT}/data/readings",
+            params={"latest": "", "parameter": "flow", "_limit": 5000},
+        )
+        resp.raise_for_status()
+        items = resp.json().get("items") or []
+    except Exception:  # noqa: BLE001
+        return []
+
+    out: list[EnvMeasurement] = []
+    for it in items:
+        val = it.get("value")
+        dt_str = it.get("dateTime")
+        measure_uri = str(it.get("measure") or "")
+        if val is None or not dt_str or not measure_uri:
+            continue
+        if isinstance(val, list):
+            val = val[0]
+        try:
+            fval = float(val)
+        except (TypeError, ValueError):
+            continue
+        if fval < 0.0:
+            continue
+        # Measure URI format: .../id/measures/{station_notation}-flow-...
+        tail = measure_uri.rsplit("/", 1)[-1]
+        station_id = tail.split("-flow")[0] if "-flow" in tail else tail.split("-")[0]
+        lat, lon = station_coords.get(station_id, (None, None))
+        out.append(
+            EnvMeasurement(
+                station_id=station_id,
+                provider="ea_flow",
+                timestamp_utc=_parse_iso_utc(str(dt_str)),
+                parameter="river_flow_m3s",
+                value=fval,
+                unit="m3/s",
+                qa_flag="ea_telemetry",
+                lat=lat,
+                lon=lon,
+            )
+        )
+    return out

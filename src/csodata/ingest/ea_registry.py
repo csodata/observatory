@@ -346,7 +346,9 @@ def apply_ea_crosswalk(store: LakehouseStore) -> tuple[int, int]:
             ea_latest_year = r.annual_return_year,
             ea_latest_spills = r.counted_spills_12_24hr,
             ea_latest_hours = r.total_duration_hrs,
-            ea_latest_edm_pct = r.edm_operation_pct
+            ea_latest_edm_pct = r.edm_operation_pct,
+            wfd_waterbody_id = COALESCE(r.wfd_waterbody_id, a.wfd_waterbody_id),
+            wfd_waterbody_name = COALESCE(r.wfd_waterbody_name, a.wfd_waterbody_name)
         FROM latest_ea AS r
         WHERE r.rn = 1
           AND a.source_asset_id = r.unique_id
@@ -374,6 +376,8 @@ def apply_ea_crosswalk(store: LakehouseStore) -> tuple[int, int]:
                 r.local_authority,
                 r.bathing_water,
                 r.shellfish_water,
+                r.wfd_waterbody_id,
+                r.wfd_waterbody_name,
                 r.annual_return_year,
                 r.counted_spills_12_24hr,
                 r.total_duration_hrs,
@@ -412,7 +416,9 @@ def apply_ea_crosswalk(store: LakehouseStore) -> tuple[int, int]:
             ea_latest_year = m.annual_return_year,
             ea_latest_spills = m.counted_spills_12_24hr,
             ea_latest_hours = m.total_duration_hrs,
-            ea_latest_edm_pct = m.edm_operation_pct
+            ea_latest_edm_pct = m.edm_operation_pct,
+            wfd_waterbody_id = COALESCE(m.wfd_waterbody_id, a.wfd_waterbody_id),
+            wfd_waterbody_name = COALESCE(m.wfd_waterbody_name, a.wfd_waterbody_name)
         FROM permit_matches AS m
         WHERE m.match_rn = 1
           AND a.asset_uid = m.asset_uid

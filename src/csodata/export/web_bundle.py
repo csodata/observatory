@@ -216,6 +216,7 @@ def export_web_bundles(
             a.lat,
             a.lon,
             a.receiving_water,
+            a.hydro_receptor_class,
             a.asset_type,
             a.constituency,
             a.bathing_water_name,
@@ -230,10 +231,15 @@ def export_web_bundles(
             o.latest_event_start_utc,
             o.latest_event_end_utc,
             ev.weather_class,
-            ev.tidal_cycles_spanned
+            ev.tidal_cycles_spanned,
+            s.link_id AS snap_link_id,
+            s.river_name AS snap_river_name,
+            s.dist_to_sea_km AS snap_dist_to_sea_km,
+            s.basin_id AS snap_basin_id
         FROM assets a
         JOIN latest_obs o ON a.asset_uid = o.asset_uid AND o.rn = 1
         LEFT JOIN latest_ev ev ON a.asset_uid = ev.asset_uid AND ev.rn = 1
+        LEFT JOIN asset_river_snap s ON a.asset_uid = s.asset_uid
         WHERE a.asset_uid NOT LIKE 'southern_water_legacy:%'
           AND a.lat IS NOT NULL
           AND a.lon IS NOT NULL
@@ -298,6 +304,11 @@ def export_web_bundles(
             "eu": round(float(row["ea_latest_edm_pct"]), 1) if row.get("ea_latest_edm_pct") is not None else None,
             "wc": row.get("weather_class") if row.get("weather_class") not in (None, "unknown") else None,
             "tc": row.get("tidal_cycles_spanned"),
+            "rc": row.get("hydro_receptor_class") if row.get("hydro_receptor_class") not in (None, "unknown") else None,
+            "lk": row.get("snap_link_id"),
+            "rn": row.get("snap_river_name"),
+            "rk": row.get("snap_dist_to_sea_km"),
+            "bs": row.get("snap_basin_id"),
         }
         for k, v in optional_map.items():
             if v is not None:
@@ -334,11 +345,14 @@ def export_web_bundles(
         "summary_stats_json": str(summary_path),
     }
 
-    # Copy forensic_audit.json, coastal_study.json, anomaly_report.json if present
+    # Copy forensic_audit.json, coastal_study.json, anomaly_report.json, and transport bundles if present
     for fname, key in (
         ("forensic_audit.json", "forensic_audit_json"),
         ("coastal_study.json", "coastal_study_json"),
         ("anomaly_report.json", "anomaly_report_json"),
+        ("hydro_receptors.json", "hydro_receptors_json"),
+        ("river_network_impacted.geojson", "river_network_impacted_geojson"),
+        ("transport_timeline.json", "transport_timeline_json"),
     ):
         src_f = store.root_dir / "exports" / fname
         dst_f = out / fname

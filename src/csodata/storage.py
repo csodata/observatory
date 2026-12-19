@@ -53,6 +53,10 @@ class LakehouseStore:
             "ea_latest_spills INTEGER",
             "ea_latest_hours DOUBLE",
             "ea_latest_edm_pct DOUBLE",
+            "wfd_waterbody_id VARCHAR",
+            "wfd_waterbody_name VARCHAR",
+            "hydro_receptor_class VARCHAR DEFAULT 'unknown'",
+            "hydro_routing_eligible BOOLEAN DEFAULT FALSE",
         ):
             self.conn.execute(f"ALTER TABLE assets ADD COLUMN IF NOT EXISTS {col_def};")
 
@@ -126,7 +130,8 @@ class LakehouseStore:
                 water_type, asset_type, dwf_consent_m3d,
                 protected_designations_json, nearest_rain_gauge_id, nearest_tide_station_id,
                 constituency, local_authority, bathing_water_name, shellfish_water_name,
-                ea_latest_year, ea_latest_spills, ea_latest_hours, ea_latest_edm_pct
+                ea_latest_year, ea_latest_spills, ea_latest_hours, ea_latest_edm_pct,
+                wfd_waterbody_id, wfd_waterbody_name, hydro_receptor_class, hydro_routing_eligible
             FROM _tmp_assets
             """
         )

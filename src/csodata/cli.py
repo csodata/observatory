@@ -4,19 +4,29 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import typer
 from rich.console import Console
 from rich.table import Table
 
+from csodata.analytics.coastal_plume import simulate_coastal_plumes
 from csodata.analytics.coastal_study import run_coastal_deep_dive
 from csodata.analytics.monthly_report import generate_monthly_report
 from csodata.analytics.pipeline import run_forensic_analysis
+from csodata.analytics.receptors import classify_all_assets
+from csodata.analytics.river_transport import (
+    export_impacted_river_geojson,
+    run_river_transport,
+)
 from csodata.export.fair import export_fair_bundle
 from csodata.export.web_bundle import export_web_bundles
 from csodata.ingest.adapters import ADAPTERS
-from csodata.ingest.ea_registry import sync_ea_annual_returns
-from csodata.ingest.environment import enrich_company_environment
+from csodata.ingest.ea_registry import apply_ea_crosswalk, sync_ea_annual_returns
+from csodata.ingest.environment import (
+    enrich_company_environment,
+    fetch_ea_latest_river_flows,
+)
 from csodata.ingest.legacy_beachbuoy import (
     DEFAULT_LEGACY_URL,
     generate_legacy_reaudit_report,
@@ -24,6 +34,11 @@ from csodata.ingest.legacy_beachbuoy import (
 )
 from csodata.ingest.poller import poll_companies
 from csodata.ingest.reconstructor import reconstruct_all_live_events
+from csodata.ingest.rivers import (
+    download_os_open_rivers,
+    ingest_os_open_rivers,
+    snap_assets_to_rivers,
+)
 from csodata.ingest.thames_history import backfill_thames_history
 from csodata.ml.anomaly import train_and_score_company
 from csodata.storage import LakehouseStore
@@ -305,6 +320,146 @@ def coastal_study(
         f"[green]Coastal study complete:[/green] dry-day={res['genuine_dry_day_pct']}%, "
         f"'non-impacting' >=1 tidal cycle={res['non_impacting_ge_1_tidal_cycle_pct']}%, "
         f"report={out_md}"
+    )
+
+
+@app.command("sync-rivers")
+def sync_rivers(
+    force_download: bool = typer.Option(
+        False, "--force-download", help="Re-download OS Open Rivers GeoPackage."
+    ),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Download OS Open Rivers (GB), classify hydrological receptors, and snap outfalls."""
+    gpkg_path = download_os_open_rivers(cache_dir=data_dir / "cache", force=force_download)
+    with LakehouseStore(data_dir) as store:
+        ea_cnt = int(
+            store.conn.sql("SELECT COUNT(*) FROM ea_annual_returns").limit(1).fetchall()[0][0]
+        )
+        if ea_cnt > 0:
+            apply_ea_crosswalk(store)
+        rec_summary = classify_all_assets(
+            store, out_json=data_dir / "exports" / "hydro_receptors.json"
+        )
+        riv_stats = ingest_os_open_rivers(store, gpkg_path)
+        snap_stats = snap_assets_to_rivers(store)
+
+    console.print(
+        f"[green]Rivers synced:[/green] {riv_stats.links_stored:,} links "
+        f"({riv_stats.sea_outlets:,} sea outlets), "
+        f"snapped {snap_stats.snapped_total:,}/{snap_stats.eligible_assets:,} eligible outfalls "
+        f"(high={snap_stats.snapped_high_conf:,}, med={snap_stats.snapped_medium_conf:,}); "
+        f"non-river inland={rec_summary['non_river_inland_assets']:,}."
+    )
+
+
+@app.command("model-transport")
+def model_transport(
+    hours: int = typer.Option(72, "--hours", help="Hourly lookback window to simulate."),
+    flow_mode: str = typer.Option(
+        "gauged", "--flow-mode", help="River flow regime: low_flow | gauged | storm_flow."
+    ),
+    offline_env: bool = typer.Option(
+        False, "--offline-env", help="Skip live EA flow & Open-Meteo marine fetches."
+    ),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Run multi-spill 1D river transport + unified 2D coastal plume dispersion."""
+    import json
+
+    import httpx
+
+    flow_readings = []
+    if not offline_env:
+        async def _get_flows():
+            headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
+            async with httpx.AsyncClient(timeout=25.0, headers=headers, follow_redirects=True) as c:
+                return await fetch_ea_latest_river_flows(c)
+
+        flow_readings = asyncio.run(_get_flows())
+
+    with LakehouseStore(data_dir) as store:
+        if flow_readings:
+            store.upsert_env_timeseries(flow_readings)
+        riv_res = run_river_transport(
+            store,
+            hours=hours,
+            flow_mode=flow_mode,
+            flow_readings=flow_readings,
+        )
+        plume_res = simulate_coastal_plumes(
+            store,
+            riv_res,
+            fetch_live_marine=not offline_env,
+        )
+        impacted_geo = export_impacted_river_geojson(store, riv_res)
+
+    exports_dir = data_dir / "exports"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    geo_path = exports_dir / "river_network_impacted.geojson"
+    geo_path.write_text(json.dumps(impacted_geo, separators=(",", ":")), encoding="utf-8")
+
+    # Build compact columnar timeline JSON keyed by feature index
+    lid_to_fid = {f["properties"]["lid"]: f["id"] for f in impacted_geo["features"]}
+    n_frames = len(riv_res.timestamps)
+    reach_frames: list[list[list[Any]]] = [[] for _ in range(n_frames)]
+    for lid, b_series in riv_res.reach_bact.items():
+        fid = lid_to_fid.get(lid)
+        if fid is None:
+            continue
+        p_series = riv_res.reach_pers[lid]
+        s_series = riv_res.reach_spillers[lid]
+        d_series = riv_res.reach_cum_pers[lid]
+        for t_i in range(n_frames):
+            if p_series[t_i] >= 0.04 or s_series[t_i] > 0:
+                reach_frames[t_i].append(
+                    [
+                        fid,
+                        round(b_series[t_i], 2),
+                        round(p_series[t_i], 2),
+                        s_series[t_i],
+                        round(d_series[t_i], 2),
+                    ]
+                )
+
+    timeline = {
+        "timestamps": riv_res.timestamps,
+        "flow_mode": flow_mode,
+        "gauges_matched": riv_res.gauges_matched,
+        "events_modeled": riv_res.events_modeled,
+        "marine_sources": plume_res["marine_sources"],
+        "river_mouth_sources": plume_res.get("river_mouth_sources", 0),
+        "direct_coastal_sources": plume_res.get("direct_coastal_sources", 0),
+        "reach_frames": reach_frames,
+        "puff_frames": plume_res["puff_frames"],
+        "reach_contributors": riv_res.reach_contributors,
+        "river_mouths": [
+            {
+                "outlet_node_id": m["outlet_node_id"],
+                "basin_id": m["basin_id"],
+                "basin_name": m["basin_name"],
+                "lat": m["lat"],
+                "lon": m["lon"],
+                "max_spillers": m["max_spillers"],
+                "total_pers_dose": m["total_pers_dose"],
+                "top_contributors": m["top_contributors"],
+            }
+            for m in sorted(
+                riv_res.mouth_fluxes.values(), key=lambda x: -x["total_pers_dose"]
+            )[:50]
+        ],
+        "top_basins": riv_res.top_basins,
+        "bathing_water_attribution": plume_res["bathing_water_attribution"],
+    }
+    tl_path = exports_dir / "transport_timeline.json"
+    tl_path.write_text(json.dumps(timeline, separators=(",", ":")), encoding="utf-8")
+
+    console.print(
+        f"[green]Transport model complete:[/green] {riv_res.events_modeled:,} river events, "
+        f"{len(impacted_geo['features']):,} impacted reaches, "
+        f"{plume_res['marine_sources']:,} marine sources "
+        f"({plume_res.get('river_mouth_sources', 0)} river mouths + "
+        f"{plume_res.get('direct_coastal_sources', 0)} direct coastal)."
     )
 
 

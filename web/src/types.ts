@@ -1,6 +1,7 @@
 export type DisplayState = "discharging" | "recent_48h" | "not_discharging" | "offline";
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
+export type TracerMode = "bacteria" | "persistent" | "spill_count" | "annual_2025";
 
 export interface OutfallProps {
   u: string; // asset_uid
@@ -24,6 +25,11 @@ export interface OutfallProps {
   eu?: number | null; // ea_latest_edm_pct
   wc?: string | null; // weather_class
   tc?: number | null; // tidal_cycles_spanned
+  rc?: string | null; // hydro_receptor_class
+  lk?: string | null; // snapped river link_id
+  rn?: string | null; // snapped river name
+  rk?: number | null; // dist_to_sea_km
+  bs?: string | null; // basin_id
 }
 
 export interface OutfallFeature {
@@ -233,4 +239,115 @@ export interface AnomalyReport {
     site_name: string;
     flagged_hours: number;
   }>;
+}
+
+export interface HydroReceptorBucket {
+  receptor_class: string;
+  assets: number;
+  pct: number;
+  routing_eligible: boolean;
+  spills_2025: number;
+  hours_2025: number;
+  examples: string[];
+}
+
+export interface HydroReceptorsSummary {
+  total_live_assets: number;
+  routing_eligible_assets: number;
+  non_river_inland_assets: number;
+  breakdown: HydroReceptorBucket[];
+  by_company: Record<string, Record<string, number>>;
+}
+
+export interface RiverReachProps {
+  lid: string;
+  nxt: string | null;
+  n: string;
+  bn: string;
+  bid?: string | null;
+  dk: number;
+  ord: number;
+  f: string;
+  ah: number;
+  as: number;
+  ao: number;
+  pkb: number;
+  pkp: number;
+  dp: number;
+  ms: number;
+}
+
+export interface RiverReachFeature {
+  type: "Feature";
+  id: number;
+  geometry: {
+    type: "LineString";
+    coordinates: [number, number][];
+  };
+  properties: RiverReachProps;
+}
+
+export interface RiverNetworkGeoJSON {
+  type: "FeatureCollection";
+  features: RiverReachFeature[];
+}
+
+export interface ReachContributor {
+  asset_uid: string;
+  site_name: string;
+  lag_h: number;
+  share_pct: number;
+}
+
+export interface TopBasinSummary {
+  basin_id: string;
+  basin_name: string;
+  annual_2025_hours: number;
+  annual_2025_spills: number;
+  annual_2025_outfalls: number;
+  active_72h_dose: number;
+  max_concurrent_spillers: number;
+  outlet_lat: number | null;
+  outlet_lon: number | null;
+}
+
+export interface BathingWaterAttribution {
+  receptor_name: string;
+  receptor_type: string;
+  lat: number;
+  lon: number;
+  total_exposure: number;
+  direct_coastal_pct: number;
+  inland_river_pct: number;
+  top_sources: string[];
+}
+
+// Tuple: [feature_id, bact, pers, n_spillers, cum_pers]
+export type ReachFrameTuple = [number, number, number, number, number];
+// Tuple: [lon, lat, sigma_m, bact, pers, is_river_mouth]
+export type PuffFrameTuple = [number, number, number, number, number, number];
+
+export interface TransportTimeline {
+  timestamps: string[];
+  flow_mode: string;
+  gauges_matched: number;
+  events_modeled: number;
+  marine_sources: number;
+  river_mouth_sources: number;
+  direct_coastal_sources: number;
+  reach_frames: ReachFrameTuple[][];
+  puff_frames: PuffFrameTuple[][];
+  reach_contributors: Record<string, ReachContributor[]>;
+  river_mouths: Array<{
+    outlet_node_id: string;
+    basin_id: string;
+    basin_name: string;
+    lat: number;
+    lon: number;
+    max_spillers: number;
+    total_pers_dose: number;
+    top_contributors: Array<{ asset_uid: string; site_name: string; lag_h: number }>;
+  }>;
+  top_basins: TopBasinSummary[];
+  bathing_water_attribution: BathingWaterAttribution[];
 }

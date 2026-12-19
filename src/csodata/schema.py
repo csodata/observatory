@@ -55,6 +55,10 @@ class Asset(BaseModel):
     ea_latest_spills: int | None = None
     ea_latest_hours: float | None = None
     ea_latest_edm_pct: float | None = None
+    wfd_waterbody_id: str | None = None
+    wfd_waterbody_name: str | None = None
+    hydro_receptor_class: str = "unknown"
+    hydro_routing_eligible: bool = False
 
 
 class EAAnnualReturn(BaseModel):
@@ -187,7 +191,11 @@ CREATE TABLE IF NOT EXISTS assets (
     ea_latest_year INTEGER,
     ea_latest_spills INTEGER,
     ea_latest_hours DOUBLE,
-    ea_latest_edm_pct DOUBLE
+    ea_latest_edm_pct DOUBLE,
+    wfd_waterbody_id VARCHAR,
+    wfd_waterbody_name VARCHAR,
+    hydro_receptor_class VARCHAR NOT NULL DEFAULT 'unknown',
+    hydro_routing_eligible BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 CREATE TABLE IF NOT EXISTS ea_annual_returns (
@@ -285,9 +293,52 @@ CREATE TABLE IF NOT EXISTS env_timeseries (
     PRIMARY KEY (station_id, provider, timestamp_utc, parameter)
 );
 
+CREATE TABLE IF NOT EXISTS river_nodes (
+    node_id VARCHAR PRIMARY KEY,
+    easting DOUBLE NOT NULL,
+    northing DOUBLE NOT NULL,
+    lat DOUBLE,
+    lon DOUBLE,
+    category VARCHAR,
+    is_sea_outlet BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+CREATE TABLE IF NOT EXISTS river_links (
+    link_id VARCHAR PRIMARY KEY,
+    start_node VARCHAR NOT NULL,
+    end_node VARCHAR NOT NULL,
+    next_link_id VARCHAR,
+    watercourse_name VARCHAR,
+    form VARCHAR,
+    length_m DOUBLE NOT NULL,
+    strahler_order INTEGER NOT NULL DEFAULT 1,
+    upstream_length_m DOUBLE NOT NULL DEFAULT 0.0,
+    dist_to_sea_m DOUBLE,
+    outlet_node_id VARCHAR,
+    basin_id VARCHAR,
+    basin_name VARCHAR,
+    geom_wgs84_json VARCHAR NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS asset_river_snap (
+    asset_uid VARCHAR PRIMARY KEY,
+    link_id VARCHAR NOT NULL,
+    snap_distance_m DOUBLE NOT NULL,
+    chainage_m DOUBLE NOT NULL DEFAULT 0.0,
+    name_matched BOOLEAN NOT NULL DEFAULT FALSE,
+    snap_confidence VARCHAR NOT NULL,
+    dist_to_sea_km DOUBLE,
+    outlet_node_id VARCHAR,
+    basin_id VARCHAR,
+    river_name VARCHAR
+);
+
 CREATE INDEX IF NOT EXISTS idx_obs_asset_time ON monitor_observations(asset_uid, observed_at_utc);
 CREATE INDEX IF NOT EXISTS idx_events_asset_start ON spill_events(asset_uid, start_utc);
 CREATE INDEX IF NOT EXISTS idx_env_station_time ON env_timeseries(station_id, parameter, timestamp_utc);
+CREATE INDEX IF NOT EXISTS idx_river_links_next ON river_links(next_link_id);
+CREATE INDEX IF NOT EXISTS idx_river_links_basin ON river_links(basin_id);
+CREATE INDEX IF NOT EXISTS idx_asset_snap_link ON asset_river_snap(link_id);
 """
 
 

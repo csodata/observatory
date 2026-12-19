@@ -3,10 +3,13 @@ import {
   renderBarChartSvg,
   renderDiurnalChartSvg,
   renderDiurnalComparisonSvg,
+  renderTimeSeriesSvg,
   wireChartInteractivity,
 } from "./charts";
 import {
   COMPANY_LABELS,
+  RECEPTOR_COLORS,
+  RECEPTOR_LABELS,
   SECTOR_LABELS,
   STATUS_META,
   WEATHER_LABELS,
@@ -28,10 +31,16 @@ import type {
   DisplayState,
   EATrends,
   ForensicAuditSummary,
+  HydroReceptorsSummary,
   LegacyReaudit,
   OutfallGeoJSON,
   OutfallProps,
+  RiverNetworkGeoJSON,
+  RiverReachProps,
   SummaryStats,
+  TopBasinSummary,
+  TracerMode,
+  TransportTimeline,
 } from "./types";
 
 type TabId = "live" | "forensics" | "trends" | "reaudit" | "coastal" | "methods";
@@ -46,6 +55,10 @@ const ALL_STATUSES: DisplayState[] = [
 
 let activeTab: TabId = "live";
 let mapInstance: ObservatoryMap | null = null;
+let loadedRivers: RiverNetworkGeoJSON | null = null;
+let loadedTimeline: TransportTimeline | null = null;
+let currentFrameIdx = 0;
+let currentTracerMode: TracerMode = "persistent";
 
 function parseRoute(): { tab: TabId; company?: string; outfall?: string } {
   const raw = window.location.hash.replace(/^#/, "");
@@ -133,7 +146,14 @@ function renderDrawer(props: OutfallProps): void {
       ? formatElapsedBetween(props.ls)
       : formatElapsedBetween(props.ls, props.le);
 
+  const receptorLabel = props.rc ? RECEPTOR_LABELS[props.rc] ?? props.rc : null;
   const receptorRows = [
+    receptorLabel
+      ? `<tr><th>Receptor ${explainBtn("hydro_receptors")}</th><td>${escapeHtml(receptorLabel)}</td></tr>`
+      : "",
+    props.rn
+      ? `<tr><th>Snapped River</th><td>${escapeHtml(props.rn)}${props.rk !== null && props.rk !== undefined ? ` <span class="muted-inline">(${props.rk.toFixed(1)} km to sea)</span>` : ""}</td></tr>`
+      : "",
     props.bw ? `<tr><th>Bathing Water</th><td>${escapeHtml(props.bw)}</td></tr>` : "",
     props.sf ? `<tr><th>Shellfish Water</th><td>${escapeHtml(props.sf)}</td></tr>` : "",
     weatherLabel
@@ -162,6 +182,7 @@ function renderDrawer(props: OutfallProps): void {
     </p>
     <div class="drawer-actions">
       <button type="button" class="btn-ghost btn-sm" id="drawer-zoom">Zoom in</button>
+      ${props.lk ? `<button type="button" class="btn-ghost btn-sm" id="drawer-trace">Trace to sea</button>` : ""}
       <button type="button" class="btn-ghost btn-sm" id="drawer-copy-link">Copy link</button>
     </div>
     <table class="drawer-table">
@@ -181,6 +202,14 @@ function renderDrawer(props: OutfallProps): void {
   document.getElementById("drawer-zoom")?.addEventListener("click", () => {
     mapInstance?.zoomToOutfall(props.u);
   });
+  document.getElementById("drawer-trace")?.addEventListener("click", () => {
+    if (props.lk) mapInstance?.traceOutfallToSea(props.lk, true);
+  });
+  if (props.lk) {
+    mapInstance?.traceOutfallToSea(props.lk, false);
+  } else {
+    mapInstance?.clearPathToSea();
+  }
   document.getElementById("drawer-copy-link")?.addEventListener("click", (e) => {
     const btn = e.currentTarget as HTMLButtonElement;
     const url = new URL(window.location.href);
@@ -190,6 +219,194 @@ function renderDrawer(props: OutfallProps): void {
     setTimeout(() => {
       btn.textContent = "Copy link";
     }, 1500);
+  });
+}
+
+function renderReachDrawer(props: RiverReachProps): void {
+  const drawer = document.getElementById("drawer")!;
+  drawer.classList.remove("hidden");
+  mapInstance?.traceOutfallToSea(props.lid, false);
+
+  const tl = loadedTimeline;
+  const feat = loadedRivers?.features.find((f) => f.properties.lid === props.lid);
+  const fid = feat?.id;
+  let seriesHtml = `<p class="muted-inline" style="margin:0.4rem 0">No active 72h spills passed this reach.</p>`;
+
+  if (tl && fid !== undefined) {
+    const nFrames = tl.timestamps.length;
+    const vals = new Array<number>(nFrames).fill(0);
+    for (let t = 0; t < nFrames; t++) {
+      const hit = tl.reach_frames[t]?.find((r) => r[0] === fid);
+      if (hit) {
+        vals[t] =
+          currentTracerMode === "bacteria"
+            ? hit[1]
+            : currentTracerMode === "spill_count"
+              ? hit[3]
+              : hit[2];
+      }
+    }
+    const maxV = Math.max(...vals);
+    if (maxV > 0) {
+      const unitLbl =
+        currentTracerMode === "spill_count"
+          ? "CSOs"
+          : currentTracerMode === "bacteria"
+            ? "E. coli idx"
+            : "Load idx";
+      seriesHtml = renderTimeSeriesSvg({
+        timestamps: tl.timestamps,
+        values: vals,
+        activeIdx: currentFrameIdx,
+        color: currentTracerMode === "bacteria" ? "var(--amber)" : "var(--red)",
+        title: "Aggregate Upstream Pollution Over Time",
+        yUnit: unitLbl,
+      });
+    }
+  }
+
+  const contribs = tl?.reach_contributors?.[props.lid] ?? [];
+  const contribRows = contribs.length
+    ? contribs
+        .map(
+          (c) => `
+          <tr>
+            <td><button type="button" class="popover-link reach-cso-link" data-uid="${escapeHtml(c.asset_uid)}">${escapeHtml(c.site_name)}</button></td>
+            <td class="num">${c.lag_h.toFixed(1)}h</td>
+            <td class="num">${c.share_pct.toFixed(0)}%</td>
+          </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="3" class="muted-inline">No active upstream CSOs in 72h window.</td></tr>`;
+
+  drawer.innerHTML = `
+    <div class="drawer-head">
+      <span class="badge recent_48h">River Reach &middot; Order ${escapeHtml(props.ord)}</span>
+      <button type="button" class="drawer-close" id="drawer-close" aria-label="Close reach details">&times;</button>
+    </div>
+    <h3 class="drawer-title">${escapeHtml(props.n)}</h3>
+    <p class="drawer-sub">Basin: ${escapeHtml(props.bn)} &middot; ${props.dk.toFixed(1)} km to sea</p>
+    <table class="drawer-table">
+      <tr><th>2025 Upstream Spills</th><td>${escapeHtml((props.as ?? 0).toLocaleString())} (${escapeHtml((props.ah ?? 0).toLocaleString())} hrs)</td></tr>
+      <tr><th>Upstream Outfalls</th><td>${escapeHtml((props.ao ?? 0).toLocaleString())}</td></tr>
+      <tr><th>72h Peak Load</th><td>${props.pkp.toFixed(2)} (max ${props.ms} concurrent CSOs)</td></tr>
+    </table>
+    <div style="margin:0.65rem 0">${seriesHtml}</div>
+    <div class="table-scroll" style="max-height:170px;overflow-y:auto">
+      <table class="mini-table">
+        <thead><tr><th>Upstream CSO</th><th class="num">Lag</th><th class="num">Share</th></tr></thead>
+        <tbody>${contribRows}</tbody>
+      </table>
+    </div>
+  `;
+
+  document.getElementById("drawer-close")?.addEventListener("click", closeDrawer);
+  drawer.querySelectorAll<HTMLButtonElement>(".reach-cso-link").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const uid = btn.dataset.uid;
+      if (uid) mapInstance?.focusOutfall(uid);
+    });
+  });
+}
+
+function renderReceptorCard(
+  data: HydroReceptorsSummary,
+  activeReceptor: string,
+  onSelectReceptor: (rc: string) => void
+): void {
+  const card = document.getElementById("receptor-card");
+  const root = document.getElementById("receptor-breakdown");
+  if (!card || !root) return;
+  card.hidden = false;
+
+  const sub = document.getElementById("receptor-card-sub");
+  if (sub) {
+    sub.textContent = `${data.non_river_inland_assets.toLocaleString()} non-river inland outfalls excluded from river routing`;
+  }
+
+  const barSegs = data.breakdown
+    .map((b) => {
+      const color = RECEPTOR_COLORS[b.receptor_class] ?? "#64748b";
+      const label = RECEPTOR_LABELS[b.receptor_class] ?? b.receptor_class;
+      return `<span style="width:${b.pct}%;background:${color}" title="${escapeHtml(label)}: ${b.assets.toLocaleString()} (${b.pct}%)"></span>`;
+    })
+    .join("");
+
+  const rowsHtml = data.breakdown
+    .map((b) => {
+      const color = RECEPTOR_COLORS[b.receptor_class] ?? "#64748b";
+      const label = RECEPTOR_LABELS[b.receptor_class] ?? b.receptor_class;
+      const active = activeReceptor === b.receptor_class ? " active" : "";
+      return `
+        <button type="button" class="receptor-row${active}" data-rc="${escapeHtml(b.receptor_class)}">
+          <span class="receptor-row-left">
+            <i class="legend-swatch" style="background:${color}"></i>
+            <span>${escapeHtml(label)}</span>
+          </span>
+          <span class="receptor-row-right">${b.assets.toLocaleString()} (${b.pct}%) &middot; ${formatCompact(b.hours_2025)}h</span>
+        </button>`;
+    })
+    .join("");
+
+  root.innerHTML = `
+    <div class="stacked-bar" role="img" aria-label="UK CSO breakdown by hydrological receptor">${barSegs}</div>
+    <div class="receptor-list">${rowsHtml}</div>
+  `;
+
+  root.querySelectorAll<HTMLButtonElement>(".receptor-row").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const rc = btn.dataset.rc ?? "all";
+      onSelectReceptor(activeReceptor === rc ? "all" : rc);
+    });
+  });
+}
+
+function renderBasinsCard(
+  timeline: TransportTimeline,
+  onFlyTo: (lon: number, lat: number) => void
+): void {
+  const card = document.getElementById("basins-card");
+  const root = document.getElementById("basins-table");
+  if (!card || !root || !timeline.top_basins.length) return;
+  card.hidden = false;
+
+  renderSortableTable<TopBasinSummary>(root, {
+    rows: timeline.top_basins.slice(0, 15),
+    initialSort: { key: "active_72h_dose", dir: "desc" },
+    onRowClick: (b) => {
+      if (b.outlet_lon !== null && b.outlet_lat !== null) {
+        onFlyTo(b.outlet_lon, b.outlet_lat);
+      }
+    },
+    columns: [
+      {
+        key: "basin_name",
+        label: "River Basin",
+        sortValue: (b) => b.basin_name,
+        render: (b) => `<span class="row-link">${escapeHtml(b.basin_name)}</span>`,
+      },
+      {
+        key: "max_concurrent_spillers",
+        label: "Max CSOs",
+        align: "right",
+        sortValue: (b) => b.max_concurrent_spillers,
+        render: (b) => String(b.max_concurrent_spillers),
+      },
+      {
+        key: "active_72h_dose",
+        label: "72h Dose",
+        align: "right",
+        sortValue: (b) => b.active_72h_dose,
+        render: (b) => b.active_72h_dose.toFixed(1),
+      },
+      {
+        key: "annual_2025_hours",
+        label: "2025 Hrs",
+        align: "right",
+        sortValue: (b) => b.annual_2025_hours,
+        render: (b) => formatCompact(b.annual_2025_hours),
+      },
+    ],
   });
 }
 
@@ -1243,7 +1460,13 @@ async function boot(): Promise<void> {
     new ResizeObserver(syncTopbarHeight).observe(topbarEl);
   }
 
-  const map = new ObservatoryMap("map", renderDrawer, initialTheme, !widescreenMq.matches);
+  const map = new ObservatoryMap(
+    "map",
+    renderDrawer,
+    initialTheme,
+    !widescreenMq.matches,
+    renderReachDrawer
+  );
   mapInstance = map;
   onThemeChange((resolved) => map.setTheme(resolved));
 
@@ -1259,11 +1482,17 @@ async function boot(): Promise<void> {
   });
 
   let activeCompany = initialRoute.company ?? "all";
+  let activeReceptor = "all";
   let activeStatuses = new Set<DisplayState>(ALL_STATUSES);
   let activeQuery = "";
   let dryDayOnly = false;
   let coastalProtectedOnly = false;
   let highSpillerOnly = false;
+  let showRivers = true;
+  let showPlumes = true;
+  let showPuffRings = false;
+  let cumulativeMode = false;
+  let hydroSummary: HydroReceptorsSummary | null = null;
   let resetAllFiltersFn: (() => void) | null = null;
 
   const loadingOverlay = document.getElementById("map-loading");
@@ -1300,11 +1529,13 @@ async function boot(): Promise<void> {
     const filterCountEl = document.getElementById("filter-count")!;
     const resetBtn = document.getElementById("reset-filters")!;
     const searchInput = document.getElementById("search-box") as HTMLInputElement;
+    const receptorSelect = document.getElementById("receptor-filter") as HTMLSelectElement;
 
     const update = (fitCompany = false) => {
       const res = map.applyFilters(
         {
           company: activeCompany,
+          receptorClass: activeReceptor,
           statuses: activeStatuses,
           query: activeQuery,
           dryDayOnly,
@@ -1315,6 +1546,7 @@ async function boot(): Promise<void> {
       );
       const isFiltered =
         activeCompany !== "all" ||
+        activeReceptor !== "all" ||
         activeStatuses.size !== ALL_STATUSES.length ||
         activeQuery.trim().length > 0 ||
         dryDayOnly ||
@@ -1326,6 +1558,15 @@ async function boot(): Promise<void> {
       resetBtn.classList.toggle("hidden", !isFiltered);
       emptyOverlay?.classList.toggle("hidden", res.total > 0);
       renderCompanyTable(stats, activeCompany, setCompany);
+      if (hydroSummary) {
+        renderReceptorCard(hydroSummary, activeReceptor, setReceptor);
+      }
+    };
+
+    const setReceptor = (rc: string) => {
+      activeReceptor = rc;
+      receptorSelect.value = rc;
+      update(false);
     };
 
     const setCompany = (company: string) => {
@@ -1357,12 +1598,14 @@ async function boot(): Promise<void> {
 
     const resetAll = () => {
       activeCompany = "all";
+      activeReceptor = "all";
       activeStatuses = new Set(ALL_STATUSES);
       activeQuery = "";
       dryDayOnly = false;
       coastalProtectedOnly = false;
       highSpillerOnly = false;
       select.value = "all";
+      receptorSelect.value = "all";
       searchInput.value = "";
       syncStatusChips();
       ["toggle-dry-day", "toggle-coastal", "toggle-high-spiller"].forEach((id) => {
@@ -1377,6 +1620,10 @@ async function boot(): Promise<void> {
     select.addEventListener("change", () => {
       activeCompany = select.value;
       update(true);
+    });
+    receptorSelect.addEventListener("change", () => {
+      activeReceptor = receptorSelect.value;
+      update(false);
     });
     document.querySelectorAll<HTMLButtonElement>("#status-pills .chip[data-status]").forEach((pill) => {
       pill.addEventListener("click", () => {
@@ -1414,6 +1661,30 @@ async function boot(): Promise<void> {
     wireChip("toggle-dry-day", () => dryDayOnly, (v) => (dryDayOnly = v));
     wireChip("toggle-coastal", () => coastalProtectedOnly, (v) => (coastalProtectedOnly = v));
     wireChip("toggle-high-spiller", () => highSpillerOnly, (v) => (highSpillerOnly = v));
+
+    const syncTransport = () => {
+      map.setTransportState({
+        showRivers,
+        showPlumes,
+        showPuffRings,
+        tracerMode: currentTracerMode,
+        cumulative: cumulativeMode,
+        frameIdx: currentFrameIdx,
+      });
+    };
+    const wireLayerChip = (id: string, get: () => boolean, set: (v: boolean) => void) => {
+      const btn = document.getElementById(id);
+      btn?.addEventListener("click", () => {
+        const next = !get();
+        set(next);
+        btn.classList.toggle("active", next);
+        btn.setAttribute("aria-pressed", String(next));
+        syncTransport();
+      });
+    };
+    wireLayerChip("toggle-rivers", () => showRivers, (v) => (showRivers = v));
+    wireLayerChip("toggle-plumes", () => showPlumes, (v) => (showPlumes = v));
+    wireLayerChip("toggle-puff-rings", () => showPuffRings, (v) => (showPuffRings = v));
 
     searchInput.addEventListener("input", () => {
       activeQuery = searchInput.value;
@@ -1457,6 +1728,190 @@ async function boot(): Promise<void> {
     if (initialRoute.outfall) {
       map.focusOutfall(initialRoute.outfall);
     }
+
+    // Wire minimizable Key dock state
+    const legendEl = document.getElementById("map-legend");
+    const legendToggleBtn = document.getElementById("toggle-legend");
+    const applyLegendMinimized = (min: boolean) => {
+      legendEl?.classList.toggle("is-minimized", min);
+      legendToggleBtn?.setAttribute("aria-expanded", String(!min));
+      const caret = legendToggleBtn?.querySelector(".dock-caret");
+      if (caret) caret.textContent = min ? "+" : "−";
+      try {
+        localStorage.setItem("csodata-legend-min", min ? "1" : "0");
+      } catch {
+        // ignore storage restrictions
+      }
+    };
+    let legendMin = false;
+    try {
+      legendMin = localStorage.getItem("csodata-legend-min") === "1";
+    } catch {
+      legendMin = false;
+    }
+    applyLegendMinimized(legendMin);
+    legendToggleBtn?.addEventListener("click", () => {
+      legendMin = !legendMin;
+      applyLegendMinimized(legendMin);
+    });
+
+    // Load hydrological receptor summary, river network, and transport timeline asynchronously
+    Promise.all([
+      fetch("./data/hydro_receptors.json").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetch("./data/river_network_impacted.geojson").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetch("./data/transport_timeline.json").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ]).then(([hydro, rivers, timeline]: [HydroReceptorsSummary | null, RiverNetworkGeoJSON | null, TransportTimeline | null]) => {
+      if (hydro) {
+        hydroSummary = hydro;
+        renderReceptorCard(hydro, activeReceptor, setReceptor);
+      }
+      if (rivers && timeline) {
+        loadedRivers = rivers;
+        loadedTimeline = timeline;
+        currentFrameIdx = Math.max(0, timeline.timestamps.length - 1);
+        map.setTransportData(rivers, timeline);
+        renderBasinsCard(timeline, (lon, lat) => map.flyToPoint(lon, lat, 10.2));
+
+        const mapDock = document.getElementById("map-dock");
+        const scrubber = document.getElementById("time-scrubber");
+        const scrubberToggleBtn = document.getElementById("toggle-scrubber");
+        const slider = document.getElementById("scrub-slider") as HTMLInputElement | null;
+        const timeEl = document.getElementById("scrub-time");
+        const timeMiniEl = document.getElementById("scrub-time-mini");
+        const playBtn = document.getElementById("scrub-play");
+        const speedSel = document.getElementById("scrub-speed") as HTMLSelectElement | null;
+        let playTimer: number | null = null;
+
+        if (scrubber && slider && timeEl) {
+          scrubber.classList.remove("hidden");
+          mapDock?.classList.add("has-scrubber");
+
+          const applyScrubberMinimized = (min: boolean) => {
+            scrubber.classList.toggle("is-minimized", min);
+            scrubberToggleBtn?.setAttribute("aria-expanded", String(!min));
+            const caret = scrubberToggleBtn?.querySelector(".dock-caret");
+            if (caret) caret.textContent = min ? "+" : "−";
+            try {
+              localStorage.setItem("csodata-scrubber-min", min ? "1" : "0");
+            } catch {
+              // ignore storage restrictions
+            }
+          };
+          let scrubberMin = false;
+          try {
+            scrubberMin = localStorage.getItem("csodata-scrubber-min") === "1";
+          } catch {
+            scrubberMin = false;
+          }
+          applyScrubberMinimized(scrubberMin);
+          scrubberToggleBtn?.addEventListener("click", () => {
+            scrubberMin = !scrubberMin;
+            applyScrubberMinimized(scrubberMin);
+          });
+
+          slider.max = String(Math.max(0, timeline.timestamps.length - 1));
+          slider.value = String(currentFrameIdx);
+
+          const syncScrubber = () => {
+            slider.value = String(currentFrameIdx);
+            const tsText =
+              currentTracerMode === "annual_2025"
+                ? "2025 Full Year"
+                : formatUkDateTime(timeline.timestamps[currentFrameIdx]);
+            timeEl.textContent = tsText;
+            if (timeMiniEl) timeMiniEl.textContent = tsText;
+            map.setTransportState({
+              showRivers,
+              showPlumes,
+              showPuffRings,
+              tracerMode: currentTracerMode,
+              cumulative: cumulativeMode,
+              frameIdx: currentFrameIdx,
+            });
+          };
+
+          const stopPlay = () => {
+            if (playTimer !== null) {
+              window.clearInterval(playTimer);
+              playTimer = null;
+            }
+            if (playBtn) {
+              playBtn.textContent = "Play";
+              playBtn.setAttribute("aria-pressed", "false");
+            }
+          };
+
+          playBtn?.addEventListener("click", () => {
+            if (playTimer !== null) {
+              stopPlay();
+              return;
+            }
+            if (currentTracerMode === "annual_2025") {
+              currentTracerMode = "persistent";
+              document.querySelectorAll<HTMLButtonElement>("#tracer-mode-pills .seg-btn").forEach((b) => {
+                const act = b.dataset.tracer === "persistent";
+                b.classList.toggle("active", act);
+                b.setAttribute("aria-checked", String(act));
+              });
+            }
+            playBtn.textContent = "Pause";
+            playBtn.setAttribute("aria-pressed", "true");
+            const ms = Number(speedSel?.value ?? 180);
+            playTimer = window.setInterval(() => {
+              currentFrameIdx = (currentFrameIdx + 1) % timeline.timestamps.length;
+              syncScrubber();
+            }, ms);
+          });
+
+          speedSel?.addEventListener("change", () => {
+            if (playTimer !== null) {
+              stopPlay();
+              playBtn?.click();
+            }
+          });
+
+          slider.addEventListener("input", () => {
+            stopPlay();
+            currentFrameIdx = Number(slider.value);
+            syncScrubber();
+          });
+
+          document.getElementById("scrub-prev")?.addEventListener("click", () => {
+            stopPlay();
+            currentFrameIdx = Math.max(0, currentFrameIdx - 1);
+            syncScrubber();
+          });
+          document.getElementById("scrub-next")?.addEventListener("click", () => {
+            stopPlay();
+            currentFrameIdx = Math.min(timeline.timestamps.length - 1, currentFrameIdx + 1);
+            syncScrubber();
+          });
+
+          document.querySelectorAll<HTMLButtonElement>("#tracer-mode-pills .seg-btn").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              currentTracerMode = btn.dataset.tracer as TracerMode;
+              if (currentTracerMode === "annual_2025") stopPlay();
+              document.querySelectorAll<HTMLButtonElement>("#tracer-mode-pills .seg-btn").forEach((b) => {
+                const act = b === btn;
+                b.classList.toggle("active", act);
+                b.setAttribute("aria-checked", String(act));
+              });
+              syncScrubber();
+            });
+          });
+
+          const cumBtn = document.getElementById("toggle-cumulative");
+          cumBtn?.addEventListener("click", () => {
+            cumulativeMode = !cumulativeMode;
+            cumBtn.classList.toggle("active", cumulativeMode);
+            cumBtn.setAttribute("aria-pressed", String(cumulativeMode));
+            syncScrubber();
+          });
+
+          syncScrubber();
+        }
+      }
+    });
   } catch (err) {
     console.error("Failed to load live bundles:", err);
     if (loadingOverlay) {

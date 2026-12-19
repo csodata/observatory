@@ -219,6 +219,44 @@ export const GLOSSARY = {
       "Normalizing by % puts Dry-Day (n=379) and Storm (n=14,599) on the same scale so the 20× volume difference does not hide the shape.",
     methodAnchor: "method-dry-day",
   },
+  hydro_receptors: {
+    title: "Hydrological Receptor Taxonomy",
+    summary:
+      "Not all inland CSOs spill into rivers: ~85–90% discharge to rivers/streams or drainage channels, while others go to groundwater/soakaways, impounded canals, lakes/reservoirs, estuaries, or directly to sea.",
+    formula:
+      "Classified from WFD Waterbody IDs (GB1=River, GB2=Drain, GB3=Lake, GB4=Groundwater, GB5=Estuary, GB6=Coastal, GB7=Canal) + receiving-water rules.",
+    caveat:
+      "Groundwater soakaways, canals, and lakes are excluded from 1D gravity river routing.",
+    methodAnchor: "method-transport",
+  },
+  river_transport_model: {
+    title: "1D River Advection-Dispersion-Decay",
+    summary:
+      "Routes active spills down the OS Open Rivers DAG using EA river-flow gauges (m³/s) and Leopold–Maddock velocity, summing overlapping upstream CSOs by linear superposition.",
+    formula:
+      "C(r,t) = Σ s_i · min(1, Q_src/Q_r) · exp(−k·T) · P_erf(t − T − lag, σ_t), with v = clip(0.35·Q^0.34, 0.15, 1.60) m/s.",
+    caveat:
+      "EDMs record binary on/off duration—not flow volume (m³/s) or concentration. Outputs are relative CSO-hour indices, not calibrated mg/L or CFU/100ml.",
+    methodAnchor: "method-transport",
+  },
+  tracer_modes: {
+    title: "Tracer Modes (Decay vs. Persistent)",
+    summary:
+      "Switch between faecal bacteria die-off (E. coli T90=24h in rivers, 8h day/30h night at sea), conservative persistent chemicals (k=0, dilution only), active upstream spill count, and 2025 annual cumulative hours.",
+    formula:
+      "E. coli: k = ln(10)/24 h⁻¹ · Persistent: k = 0 · Upstream Spills: count of overlapping waves with P ≥ 0.05.",
+    methodAnchor: "method-transport",
+  },
+  coastal_plume_model: {
+    title: "Unified 2D Coastal & River-Mouth Plumes",
+    summary:
+      "Treats both direct coastal/estuarine CSOs and inland river-mouth fluxes identically in a 2D Lagrangian Gaussian-puff model driven by M2+S2 tides, Open-Meteo marine currents, 3% wind drift, and Okubo diffusion.",
+    formula:
+      "σ(τ) = √(σ₀² + 2·K_h·τ) with K_h = 12 m²/s and 2 km GB land-mask coastal sliding.",
+    caveat:
+      "Screening-level 2D dispersion model—not a 3D bathymetric solver (e.g. TELEMAC-3D) for complex double-high-water basins like the Solent.",
+    methodAnchor: "method-transport",
+  },
 } as const satisfies Record<string, GlossaryEntry>;
 
 export type GlossaryKey = keyof typeof GLOSSARY;

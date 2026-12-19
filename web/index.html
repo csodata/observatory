@@ -129,6 +129,17 @@
             <select id="company-filter">
               <option value="all">All 11 UK Water Companies</option>
             </select>
+            <label class="sr-only" for="receptor-filter">Receiving receptor</label>
+            <select id="receptor-filter">
+              <option value="all">All Receptors</option>
+              <option value="river">Rivers &amp; Streams</option>
+              <option value="drainage_channel">Drainage Channels / SWS</option>
+              <option value="estuary_tidal">Estuaries &amp; Harbours</option>
+              <option value="coastal_sea">Coastal / Open Sea</option>
+              <option value="canal">Canals (Impounded)</option>
+              <option value="lake_reservoir">Lakes &amp; Reservoirs</option>
+              <option value="groundwater_land">Groundwater / Soakaways</option>
+            </select>
             <label class="sr-only" for="search-box">Search outfalls</label>
             <input
               id="search-box"
@@ -255,6 +266,41 @@
             </div>
           </div>
 
+          <div class="filter-group">
+            <span class="filter-label">Layers</span>
+            <div class="chip-group" id="transport-layer-pills">
+              <span class="chip-wrap">
+                <button type="button" class="chip active" id="toggle-rivers" aria-pressed="true">
+                  <span>Rivers</span>
+                </button>
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="river_transport_model"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain River Transport Model"
+                >i</button>
+              </span>
+              <span class="chip-wrap">
+                <button type="button" class="chip active" id="toggle-plumes" aria-pressed="true">
+                  <span>Coastal Plumes</span>
+                </button>
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="coastal_plume_model"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain Coastal Plume Model"
+                >i</button>
+              </span>
+              <button type="button" class="chip" id="toggle-puff-rings" aria-pressed="false">
+                <span>Puff Contours</span>
+              </button>
+            </div>
+          </div>
+
           <div class="filter-meta">
             <span id="filter-count" class="filter-count">Loading monitors&hellip;</span>
             <button type="button" id="reset-filters" class="btn-ghost hidden">Reset filters</button>
@@ -267,6 +313,22 @@
             <span class="card-hint">Click any row to filter and zoom the map</span>
           </div>
           <div id="company-table"></div>
+        </div>
+
+        <div class="table-card" id="receptor-card" hidden>
+          <div class="card-head">
+            <h2>Where Do UK CSOs Spill? <button type="button" class="explain-btn" data-explain-key="hydro_receptors" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain Hydrological Receptors">i</button></h2>
+            <span class="card-hint" id="receptor-card-sub">Click a receptor to filter</span>
+          </div>
+          <div id="receptor-breakdown"></div>
+        </div>
+
+        <div class="table-card" id="basins-card" hidden>
+          <div class="card-head">
+            <h2>Top River Basins &amp; Coastal Receptors</h2>
+            <span class="card-hint">Click any basin or beach to inspect</span>
+          </div>
+          <div id="basins-table"></div>
         </div>
       </div>
 
@@ -284,38 +346,106 @@
             </div>
           </div>
 
-          <div class="map-legend" aria-label="Map legend">
-            <div class="legend-row">
-              <span class="legend-dot" style="background:var(--red);border:1.5px solid #fee2e2"></span>
-              <span>Active Discharge</span>
-            </div>
-            <div class="legend-row">
-              <span class="legend-dot" style="background:var(--amber)"></span>
-              <span>Recent &le;48h</span>
-            </div>
-            <div class="legend-row">
-              <span class="legend-dot" style="background:var(--teal)"></span>
-              <span>Not Discharging</span>
-            </div>
-            <div class="legend-row">
-              <span class="legend-dot legend-dot-ring" style="border-color:var(--purple)"></span>
-              <span>Offline / No Data</span>
-            </div>
-            <div class="legend-row">
-              <span class="legend-dot legend-cluster-dot"></span>
-              <span>Clustered Monitors</span>
-              <button
-                type="button"
-                class="explain-btn"
-                data-explain-key="map_clusters"
-                aria-haspopup="dialog"
-                aria-expanded="false"
-                aria-label="Explain Clustered Monitors"
-              >i</button>
-            </div>
-          </div>
-
           <aside id="drawer" class="drawer hidden" role="region" aria-label="Outfall details"></aside>
+
+          <div id="map-dock" class="map-dock" aria-label="Map key and timeline controls">
+            <section id="map-legend" class="map-legend" aria-label="Map key">
+              <div class="dock-head">
+                <button
+                  type="button"
+                  id="toggle-legend"
+                  class="dock-toggle"
+                  aria-expanded="true"
+                  aria-controls="legend-body"
+                  title="Minimize or expand map key"
+                >
+                  <span class="dock-title">Key</span>
+                  <span class="dock-caret" aria-hidden="true">&minus;</span>
+                </button>
+              </div>
+              <div id="legend-body" class="legend-body">
+                <div class="legend-row">
+                  <span class="legend-dot" style="background:var(--red);border:1.5px solid #fee2e2"></span>
+                  <span>Active Discharge</span>
+                </div>
+                <div class="legend-row">
+                  <span class="legend-dot" style="background:var(--amber)"></span>
+                  <span>Recent &le;48h</span>
+                </div>
+                <div class="legend-row">
+                  <span class="legend-dot" style="background:var(--teal)"></span>
+                  <span>Not Discharging</span>
+                </div>
+                <div class="legend-row">
+                  <span class="legend-dot legend-dot-ring" style="border-color:var(--purple)"></span>
+                  <span>Offline / No Data</span>
+                </div>
+                <div class="legend-row">
+                  <span class="legend-dot legend-cluster-dot"></span>
+                  <span>Clustered Monitors</span>
+                  <button
+                    type="button"
+                    class="explain-btn"
+                    data-explain-key="map_clusters"
+                    aria-haspopup="dialog"
+                    aria-expanded="false"
+                    aria-label="Explain Clustered Monitors"
+                  >i</button>
+                </div>
+                <div class="legend-row">
+                  <span class="legend-line" style="background:linear-gradient(90deg,#38bdf8,#f59e0b,#ef4444,#e879f9)"></span>
+                  <span>River Load</span>
+                </div>
+                <div class="legend-row">
+                  <span class="legend-dot" style="background:radial-gradient(circle,#ef4444 20%,rgba(56,189,248,0.45) 75%,transparent 100%)"></span>
+                  <span>Coastal Plume</span>
+                </div>
+              </div>
+            </section>
+
+            <section id="time-scrubber" class="time-scrubber hidden" role="region" aria-label="Pollution transport timeline">
+              <div class="scrubber-head">
+                <button
+                  type="button"
+                  id="toggle-scrubber"
+                  class="dock-toggle"
+                  aria-expanded="true"
+                  aria-controls="scrubber-body"
+                  title="Minimize or expand timeline to key"
+                >
+                  <span class="dock-title">Timeline</span>
+                  <span id="scrub-time-mini" class="scrubber-time-mini">&mdash;</span>
+                  <span class="dock-caret" aria-hidden="true">&minus;</span>
+                </button>
+              </div>
+              <div id="scrubber-body" class="scrubber-body">
+                <div class="scrubber-top">
+                  <div class="scrubber-transport">
+                    <button type="button" class="btn-ghost btn-xs" id="scrub-prev" title="Step back 1 hour">&minus;1h</button>
+                    <button type="button" class="btn-primary btn-xs" id="scrub-play" aria-pressed="false">Play</button>
+                    <button type="button" class="btn-ghost btn-xs" id="scrub-next" title="Step forward 1 hour">+1h</button>
+                    <select id="scrub-speed" aria-label="Playback speed" class="scrubber-select">
+                      <option value="500">1&times;</option>
+                      <option value="180" selected>4&times;</option>
+                      <option value="70">12&times;</option>
+                    </select>
+                    <span id="scrub-time" class="scrubber-time">&mdash;</span>
+                  </div>
+                  <div class="scrubber-modes">
+                    <div class="segmented" id="tracer-mode-pills" role="radiogroup" aria-label="Tracer mode">
+                      <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tracer="bacteria">E. coli (24h)</button>
+                      <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-tracer="persistent">Persistent</button>
+                      <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tracer="spill_count">Spill Count</button>
+                      <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tracer="annual_2025">2025 Annual</button>
+                    </div>
+                    <button type="button" class="chip" id="toggle-cumulative" aria-pressed="false" title="Accumulate dose over window">Cumulative</button>
+                    <button type="button" class="explain-btn" data-explain-key="tracer_modes" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain Tracer Modes">i</button>
+                  </div>
+                </div>
+                <input id="scrub-slider" type="range" min="0" max="72" value="72" step="1" aria-label="Timeline hour" />
+              </div>
+            </section>
+          </div>
         </div>
         </div>
       </section>
@@ -433,6 +563,19 @@
                 expanded 273 &rarr; 1,287 assets in 2025). Always use Per-Monitor normalization for multi-year comparisons.
               </p>
             </article>
+            <article class="info-card" id="method-transport">
+              <h3>7. Source-to-Sea River Routing &amp; Coastal Dispersion</h3>
+              <p>
+                Outfalls are classified by WFD/receiving-water receptor so soakaways, canals, and
+                lakes are never falsely routed. River-eligible outfalls snap to the OS Open Rivers
+                DAG and propagate via 1D advection&ndash;dispersion&ndash;decay anchored to EA
+                flow gauges (<code>m&sup3;/s</code>) and Leopold&ndash;Maddock velocities. River-mouth
+                fluxes and direct coastal outfalls feed a unified 2D Lagrangian Gaussian-puff
+                model (M2+S2 tides, Open-Meteo marine currents, 3% wind drift, Okubo diffusion).
+                Because EDMs report binary duration rather than volumetric flow, outputs are
+                relative CSO-hour indices and screening-level 2D plumes.
+              </p>
+            </article>
           </div>
 
           <h3>Query Locally with DuckDB &amp; Direct Downloads</h3>
@@ -444,7 +587,10 @@
             <a href="./data/coastal_study.json" download>coastal_study.json</a> &middot;
             <a href="./data/ea_trends.json" download>ea_trends.json</a> &middot;
             <a href="./data/anomaly_report.json" download>anomaly_report.json</a> &middot;
-            <a href="./data/legacy_reaudit.json" download>legacy_reaudit.json</a>
+            <a href="./data/legacy_reaudit.json" download>legacy_reaudit.json</a> &middot;
+            <a href="./data/hydro_receptors.json" download>hydro_receptors.json</a> &middot;
+            <a href="./data/river_network_impacted.geojson" download>river_network_impacted.geojson</a> &middot;
+            <a href="./data/transport_timeline.json" download>transport_timeline.json</a>
           </p>
           <pre class="code-block"><code>uv run csodata poll
 uv run csodata sync-ea --year 2025

@@ -41,6 +41,28 @@ export const SECTOR_LABELS: Record<string, string> = {
   north_kent: "North Kent",
 };
 
+export const RECEPTOR_LABELS: Record<string, string> = {
+  river: "River / Stream",
+  drainage_channel: "Drainage Channel / SWS",
+  estuary_tidal: "Estuary / Tidal Harbour",
+  coastal_sea: "Coastal / Open Sea",
+  canal: "Canal (Impounded)",
+  lake_reservoir: "Lake / Reservoir",
+  groundwater_land: "Groundwater / Soakaway",
+  unknown: "Unclassified",
+};
+
+export const RECEPTOR_COLORS: Record<string, string> = {
+  river: "#38bdf8",
+  drainage_channel: "#60a5fa",
+  estuary_tidal: "#14b8a6",
+  coastal_sea: "#0ea5e9",
+  canal: "#a855f7",
+  lake_reservoir: "#818cf8",
+  groundwater_land: "#f59e0b",
+  unknown: "#64748b",
+};
+
 export function escapeHtml(value: unknown): string {
   const s = value === null || value === undefined ? "" : String(value);
   return s

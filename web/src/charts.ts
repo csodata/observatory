@@ -324,3 +324,80 @@ export function wireChartInteractivity(container: HTMLElement): void {
     bar.addEventListener("blur", clear);
   });
 }
+
+export interface TimeSeriesOptions {
+  timestamps: string[];
+  values: number[];
+  activeIdx: number;
+  color: string;
+  title: string;
+  yUnit: string;
+}
+
+export function renderTimeSeriesSvg(opts: TimeSeriesOptions): string {
+  const { timestamps, values, activeIdx, color, title, yUnit } = opts;
+  const width = 340;
+  const height = 148;
+  const padL = 42;
+  const padR = 10;
+  const padT = 24;
+  const padB = 24;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const n = Math.max(1, values.length);
+  const maxVal = Math.max(0.01, ...values);
+  const { top, ticks } = niceTicks(maxVal, 3);
+
+  const pts = values.map((v, i) => {
+    const x = padL + (n > 1 ? (i / (n - 1)) * plotW : plotW / 2);
+    const y = padT + plotH - (v / top) * plotH;
+    return [x, y] as const;
+  });
+
+  const linePath = pts.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const areaPath =
+    pts.length > 0
+      ? `${linePath} L${pts[pts.length - 1][0].toFixed(1)},${(padT + plotH).toFixed(1)} L${pts[0][0].toFixed(1)},${(padT + plotH).toFixed(1)} Z`
+      : "";
+
+  const grid = ticks
+    .map((t) => {
+      const y = padT + plotH - (t / top) * plotH;
+      return `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}"
+              stroke="var(--border)" stroke-dasharray="${t === 0 ? "none" : "3 3"}" />
+        <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" fill="var(--muted)" font-size="9.5" text-anchor="end">${escapeHtml(t < 10 && !Number.isInteger(t) ? t.toFixed(2) : formatCompact(t))}</text>
+      `;
+    })
+    .join("");
+
+  const curIdx = Math.max(0, Math.min(n - 1, activeIdx));
+  const curPt = pts[curIdx];
+  const curVal = values[curIdx] ?? 0;
+  const curTs = timestamps[curIdx] ? timestamps[curIdx].slice(11, 16) + "Z" : "";
+
+  const startLbl = timestamps[0] ? timestamps[0].slice(5, 10) : "";
+  const endLbl = timestamps[n - 1] ? timestamps[n - 1].slice(5, 10) : "";
+
+  return `
+    <div class="chart-wrap">
+      <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeHtml(title)}">
+        <text x="${padL}" y="14" fill="var(--text)" font-size="11" font-weight="600">${escapeHtml(title)}</text>
+        <text x="2" y="${padT - 8}" fill="var(--muted)" font-size="9" text-anchor="start">${escapeHtml(yUnit)}</text>
+        ${grid}
+        ${areaPath ? `<path d="${areaPath}" fill="${color}" fill-opacity="0.18" />` : ""}
+        ${linePath ? `<path d="${linePath}" fill="none" stroke="${color}" stroke-width="2" />` : ""}
+        ${
+          curPt
+            ? `<line x1="${curPt[0].toFixed(1)}" y1="${padT}" x2="${curPt[0].toFixed(1)}" y2="${padT + plotH}" stroke="var(--text)" stroke-width="1" stroke-dasharray="2 2" />
+               <circle cx="${curPt[0].toFixed(1)}" cy="${curPt[1].toFixed(1)}" r="3.5" fill="${color}" stroke="var(--bg)" stroke-width="1.2" />
+               <text x="${Math.min(width - 4, Math.max(padL + 24, curPt[0])).toFixed(1)}" y="${padT + 10}" fill="var(--text)" font-size="9.5" font-weight="600" text-anchor="middle">${escapeHtml(curTs)}: ${curVal.toFixed(2)}</text>`
+            : ""
+        }
+        <text x="${padL}" y="${height - 6}" fill="var(--muted)" font-size="9.5" text-anchor="start">${escapeHtml(startLbl)}</text>
+        <text x="${width - padR}" y="${height - 6}" fill="var(--muted)" font-size="9.5" text-anchor="end">${escapeHtml(endLbl)}</text>
+      </svg>
+    </div>
+  `;
+}

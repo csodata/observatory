@@ -6,25 +6,50 @@ import type {
   OutfallGeoJSON,
   OutfallProps,
   ResolvedTheme,
+  RiverNetworkGeoJSON,
+  RiverReachFeature,
+  RiverReachProps,
+  TracerMode,
+  TransportTimeline,
 } from "./types";
 
 const CLUSTER_SRC = "outfalls-clustered";
 const ACTIVE_SRC = "outfalls-active";
 const SELECTED_SRC = "outfalls-selected";
+const RIVER_SRC = "river-network";
+const PATH_SRC = "selected-path-to-sea";
+const PLUME_SRC = "coastal-plumes";
+
 const CLUSTER_CIRCLES = "clusters";
 const CLUSTER_COUNT = "cluster-count";
 const UNCLUSTERED_POINTS = "unclustered-point";
 const OFFLINE_POINTS = "offline-point";
 const ACTIVE_POINTS = "active-discharging";
 const SELECTED_RING = "selected-outfall-ring";
+const RIVER_BASE = "river-base";
+const RIVER_ACTIVE = "river-active";
+const PATH_LINE = "path-to-sea-line";
+const PATH_MOUTH = "path-to-sea-mouth";
+const PLUME_HEAT = "coastal-plumes-heat";
+const PLUME_PUFFS = "coastal-plumes-puffs";
 
 export interface FilterCriteria {
   company: string;
+  receptorClass: string;
   statuses: Set<DisplayState>;
   query: string;
   dryDayOnly: boolean;
   coastalProtectedOnly: boolean;
   highSpillerOnly: boolean;
+}
+
+export interface TransportRenderState {
+  showRivers: boolean;
+  showPlumes: boolean;
+  showPuffRings: boolean;
+  tracerMode: TracerMode;
+  cumulative: boolean;
+  frameIdx: number;
 }
 
 export interface FilterResult {
@@ -82,6 +107,7 @@ export class ObservatoryMap {
   private byUid = new Map<string, OutfallFeature>();
   private selectedFeature: OutfallFeature | null = null;
   private onSelect: (props: OutfallProps) => void;
+  private onSelectReach?: (props: RiverReachProps) => void;
   private hasGlyphs = true;
   private listenersBound = false;
   private fallbackApplied = false;
@@ -89,13 +115,29 @@ export class ObservatoryMap {
   private clusterRadius = 42;
   private clusterMaxZoom = 9;
 
+  private riverData: RiverNetworkGeoJSON | null = null;
+  private riverByLid = new Map<string, RiverReachFeature>();
+  private timelineData: TransportTimeline | null = null;
+  private pathToSeaFC: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
+  private transportState: TransportRenderState = {
+    showRivers: true,
+    showPlumes: true,
+    showPuffRings: false,
+    tracerMode: "persistent",
+    cumulative: false,
+    frameIdx: 0,
+  };
+  private activeFeatureIds: number[] = [];
+
   constructor(
     containerId: string,
     onSelect: (props: OutfallProps) => void,
     initialTheme: ResolvedTheme = "dark",
-    initialCooperativeGestures = false
+    initialCooperativeGestures = false,
+    onSelectReach?: (props: RiverReachProps) => void
   ) {
     this.onSelect = onSelect;
+    this.onSelectReach = onSelectReach;
     this.theme = initialTheme;
 
     this.map = new maplibregl.Map({
@@ -249,6 +291,28 @@ export class ObservatoryMap {
     this.map.on("mouseleave", CLUSTER_CIRCLES, () => {
       this.map.getCanvas().style.cursor = "";
     });
+
+    for (const rLayer of [RIVER_ACTIVE, RIVER_BASE]) {
+      this.map.on("click", rLayer, (e) => {
+        // Avoid firing if an outfall point was clicked directly on top
+        const outfallHits = this.map.queryRenderedFeatures(e.point, {
+          layers: [UNCLUSTERED_POINTS, OFFLINE_POINTS, ACTIVE_POINTS].filter((id) =>
+            Boolean(this.map.getLayer(id))
+          ),
+        });
+        if (outfallHits.length > 0) return;
+        const feat = e.features?.[0];
+        if (feat?.properties && this.onSelectReach) {
+          this.onSelectReach(feat.properties as unknown as RiverReachProps);
+        }
+      });
+      this.map.on("mouseenter", rLayer, () => {
+        this.map.getCanvas().style.cursor = "pointer";
+      });
+      this.map.on("mouseleave", rLayer, () => {
+        this.map.getCanvas().style.cursor = "";
+      });
+    }
   }
 
   private renderLayers(): void {
@@ -285,6 +349,151 @@ export class ObservatoryMap {
       data: (this.selectedFeature
         ? { type: "FeatureCollection", features: [this.selectedFeature] }
         : EMPTY_FC) as unknown as GeoJSON.GeoJSON,
+    });
+
+    // River & coastal plume sources (rendered underneath outfall markers)
+    this.map.addSource(RIVER_SRC, {
+      type: "geojson",
+      data: (this.riverData ?? EMPTY_FC) as unknown as GeoJSON.GeoJSON,
+    });
+    this.map.addSource(PATH_SRC, {
+      type: "geojson",
+      data: this.pathToSeaFC as unknown as GeoJSON.GeoJSON,
+    });
+    this.map.addSource(PLUME_SRC, {
+      type: "geojson",
+      data: EMPTY_FC as unknown as GeoJSON.GeoJSON,
+    });
+
+    this.map.addLayer({
+      id: PLUME_HEAT,
+      type: "heatmap",
+      source: PLUME_SRC,
+      layout: { visibility: this.transportState.showPlumes ? "visible" : "none" },
+      paint: {
+        "heatmap-weight": ["interpolate", ["linear"], ["get", "w"], 0, 0, 0.5, 0.45, 3, 1],
+        "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 5, 0.9, 11, 2.2],
+        "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 5, 14, 9, 28, 12, 46],
+        "heatmap-opacity": 0.72,
+        "heatmap-color": [
+          "interpolate",
+          ["linear"],
+          ["heatmap-density"],
+          0,
+          "rgba(14,165,233,0)",
+          0.18,
+          "rgba(56,189,248,0.45)",
+          0.42,
+          "rgba(245,158,11,0.68)",
+          0.72,
+          "rgba(239,68,68,0.82)",
+          1.0,
+          "rgba(217,70,239,0.92)",
+        ],
+      },
+    });
+
+    this.map.addLayer({
+      id: PLUME_PUFFS,
+      type: "circle",
+      source: PLUME_SRC,
+      layout: { visibility: this.transportState.showPuffRings ? "visible" : "none" },
+      paint: {
+        "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 3, 10, 10, 13, 18],
+        "circle-color": "transparent",
+        "circle-stroke-width": 1.4,
+        "circle-stroke-opacity": 0.75,
+        "circle-stroke-color": ["match", ["get", "rm"], 1, "#38bdf8", "#f59e0b"],
+      },
+    });
+
+    this.map.addLayer({
+      id: RIVER_BASE,
+      type: "line",
+      source: RIVER_SRC,
+      layout: {
+        visibility: this.transportState.showRivers ? "visible" : "none",
+        "line-cap": "round",
+        "line-join": "round",
+      },
+      paint: {
+        "line-color": this.theme === "dark" ? "#38bdf8" : "#0284c7",
+        "line-opacity": 0.28,
+        "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.9, 10, 2.0],
+      },
+    });
+
+    this.map.addLayer({
+      id: RIVER_ACTIVE,
+      type: "line",
+      source: RIVER_SRC,
+      layout: {
+        visibility: this.transportState.showRivers ? "visible" : "none",
+        "line-cap": "round",
+        "line-join": "round",
+      },
+      paint: {
+        "line-color": [
+          "interpolate",
+          ["linear"],
+          ["coalesce", ["feature-state", "norm"], 0],
+          0.0,
+          "rgba(56,189,248,0)",
+          0.05,
+          "#38bdf8",
+          0.25,
+          "#f59e0b",
+          0.6,
+          "#ef4444",
+          1.0,
+          "#e879f9",
+        ],
+        "line-opacity": [
+          "case",
+          [">", ["coalesce", ["feature-state", "norm"], 0], 0.01],
+          0.9,
+          0.0,
+        ],
+        "line-width": [
+          "interpolate",
+          ["linear"],
+          ["coalesce", ["feature-state", "norm"], 0],
+          0.0,
+          1.0,
+          0.2,
+          2.6,
+          0.6,
+          4.2,
+          1.0,
+          6.0,
+        ],
+      },
+    });
+
+    this.map.addLayer({
+      id: PATH_LINE,
+      type: "line",
+      source: PATH_SRC,
+      filter: ["==", ["geometry-type"], "LineString"],
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": "#22d3ee",
+        "line-width": 4.5,
+        "line-opacity": 0.95,
+      },
+    });
+
+    this.map.addLayer({
+      id: PATH_MOUTH,
+      type: "circle",
+      source: PATH_SRC,
+      filter: ["==", ["geometry-type"], "Point"],
+      paint: {
+        "circle-radius": 7,
+        "circle-color": "#22d3ee",
+        "circle-stroke-width": 2,
+        "circle-stroke-color": "#ffffff",
+      },
     });
 
     this.map.addLayer({
@@ -379,6 +588,7 @@ export class ObservatoryMap {
     });
 
     this.bindListenersOnce();
+    this.applyTransportToMap();
   }
 
   private syncSelectionSource(): void {
@@ -398,6 +608,176 @@ export class ObservatoryMap {
 
   clearSelection(): void {
     this.setSelection(null);
+    this.clearPathToSea();
+  }
+
+  setTransportData(rivers: RiverNetworkGeoJSON, timeline: TransportTimeline): void {
+    this.riverData = rivers;
+    this.timelineData = timeline;
+    this.riverByLid.clear();
+    for (const f of rivers.features) {
+      this.riverByLid.set(f.properties.lid, f);
+    }
+    const rSrc = this.map.getSource(RIVER_SRC) as maplibregl.GeoJSONSource | undefined;
+    if (rSrc) {
+      rSrc.setData(rivers as unknown as GeoJSON.GeoJSON);
+      this.applyTransportToMap();
+    }
+  }
+
+  setTransportState(next: Partial<TransportRenderState>): void {
+    this.transportState = { ...this.transportState, ...next };
+    this.applyTransportToMap();
+  }
+
+  private applyTransportToMap(): void {
+    if (!this.map.isStyleLoaded() || !this.map.getSource(RIVER_SRC)) return;
+    const { showRivers, showPlumes, showPuffRings, tracerMode, cumulative, frameIdx } =
+      this.transportState;
+
+    if (this.map.getLayer(RIVER_BASE)) {
+      this.map.setLayoutProperty(RIVER_BASE, "visibility", showRivers ? "visible" : "none");
+    }
+    if (this.map.getLayer(RIVER_ACTIVE)) {
+      this.map.setLayoutProperty(RIVER_ACTIVE, "visibility", showRivers ? "visible" : "none");
+    }
+    if (this.map.getLayer(PLUME_HEAT)) {
+      this.map.setLayoutProperty(PLUME_HEAT, "visibility", showPlumes ? "visible" : "none");
+    }
+    if (this.map.getLayer(PLUME_PUFFS)) {
+      this.map.setLayoutProperty(
+        PLUME_PUFFS,
+        "visibility",
+        showPlumes && showPuffRings ? "visible" : "none"
+      );
+    }
+
+    // Clear previous active river feature states
+    for (const fid of this.activeFeatureIds) {
+      this.map.setFeatureState({ source: RIVER_SRC, id: fid }, { norm: 0 });
+    }
+    this.activeFeatureIds = [];
+
+    if (showRivers && this.riverData) {
+      if (tracerMode === "annual_2025") {
+        const nextIds: number[] = [];
+        for (const f of this.riverData.features) {
+          const ah = f.properties.ah ?? 0;
+          if (ah > 0) {
+            const norm = Math.min(1, Math.log10(1 + ah) / 4.2);
+            this.map.setFeatureState({ source: RIVER_SRC, id: f.id }, { norm });
+            nextIds.push(f.id);
+          }
+        }
+        this.activeFeatureIds = nextIds;
+      } else if (this.timelineData) {
+        const frames = this.timelineData.reach_frames;
+        const idx = Math.max(0, Math.min(frames.length - 1, frameIdx));
+        const frame = frames[idx] ?? [];
+        const nextIds: number[] = [];
+        for (const [fid, bact, pers, nSpillers, cumPers] of frame) {
+          let raw = 0;
+          let scale = 1;
+          if (tracerMode === "spill_count") {
+            raw = nSpillers;
+            scale = 5;
+          } else if (tracerMode === "bacteria") {
+            raw = cumulative ? cumPers * 0.6 : bact;
+            scale = cumulative ? 18 : 2.5;
+          } else {
+            raw = cumulative ? cumPers : pers;
+            scale = cumulative ? 25 : 3.0;
+          }
+          const norm = Math.min(1, raw / scale);
+          if (norm > 0.01) {
+            this.map.setFeatureState({ source: RIVER_SRC, id: fid }, { norm });
+            nextIds.push(fid);
+          }
+        }
+        this.activeFeatureIds = nextIds;
+      }
+    }
+
+    // Update coastal plume GeoJSON for active frame
+    const pSrc = this.map.getSource(PLUME_SRC) as maplibregl.GeoJSONSource | undefined;
+    if (pSrc && this.timelineData && showPlumes) {
+      const pFrames = this.timelineData.puff_frames;
+      const idx = Math.max(0, Math.min(pFrames.length - 1, frameIdx));
+      const puffs = pFrames[idx] ?? [];
+      const features: GeoJSON.Feature[] = [];
+      for (const [lon, lat, _sigma, bact, pers, isRm] of puffs) {
+        const w = tracerMode === "bacteria" ? bact : pers;
+        if (w < 0.01) continue;
+        features.push({
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [lon, lat] },
+          properties: { w, rm: isRm },
+        });
+      }
+      pSrc.setData({ type: "FeatureCollection", features } as GeoJSON.GeoJSON);
+    }
+  }
+
+  traceOutfallToSea(startLinkId: string | null | undefined, fly = true): number {
+    if (!startLinkId || this.riverByLid.size === 0) {
+      this.clearPathToSea();
+      return 0;
+    }
+    const coords: [number, number][] = [];
+    const seen = new Set<string>();
+    let curLid: string | null | undefined = startLinkId;
+    let steps = 0;
+
+    while (curLid && !seen.has(curLid) && steps < 4000) {
+      seen.add(curLid);
+      steps++;
+      const feat = this.riverByLid.get(curLid);
+      if (!feat) break;
+      const pts = feat.geometry.coordinates;
+      for (let i = 0; i < pts.length; i++) {
+        if (coords.length > 0 && i === 0) {
+          const prev = coords[coords.length - 1];
+          if (prev[0] === pts[0][0] && prev[1] === pts[0][1]) continue;
+        }
+        coords.push(pts[i]);
+      }
+      curLid = feat.properties.nxt;
+    }
+
+    const features: GeoJSON.Feature[] = [];
+    if (coords.length >= 2) {
+      features.push({
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: coords },
+        properties: {},
+      });
+      const mouth = coords[coords.length - 1];
+      features.push({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: mouth },
+        properties: {},
+      });
+    }
+    this.pathToSeaFC = { type: "FeatureCollection", features };
+    const src = this.map.getSource(PATH_SRC) as maplibregl.GeoJSONSource | undefined;
+    src?.setData(this.pathToSeaFC as unknown as GeoJSON.GeoJSON);
+
+    if (fly && coords.length >= 2) {
+      const bounds = new maplibregl.LngLatBounds();
+      for (const pt of coords) bounds.extend(pt);
+      this.map.fitBounds(bounds, { padding: 64, maxZoom: 11.5, duration: 650 });
+    }
+    return coords.length;
+  }
+
+  clearPathToSea(): void {
+    this.pathToSeaFC = { type: "FeatureCollection", features: [] };
+    const src = this.map.getSource(PATH_SRC) as maplibregl.GeoJSONSource | undefined;
+    src?.setData(this.pathToSeaFC as unknown as GeoJSON.GeoJSON);
+  }
+
+  flyToPoint(lon: number, lat: number, zoom = 10.2): void {
+    this.map.flyTo({ center: [lon, lat], zoom, duration: 600 });
   }
 
   focusOutfall(uid: string): OutfallFeature | null {
@@ -447,6 +827,12 @@ export class ObservatoryMap {
     const matched = this.fullData.features.filter((f) => {
       const p = f.properties;
       if (criteria.company !== "all" && p.c !== criteria.company) return false;
+      if (
+        criteria.receptorClass !== "all" &&
+        (p.rc ?? "unknown") !== criteria.receptorClass
+      ) {
+        return false;
+      }
       if (!criteria.statuses.has(p.s)) return false;
       if (criteria.dryDayOnly && p.wc !== "dry_day") return false;
       if (criteria.coastalProtectedOnly && !p.bw && !p.sf) return false;

@@ -26,6 +26,13 @@ jobs:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: web/package-lock.json
+      - name: Cache OS Open Rivers GeoPackage
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/cache/oprvrs_gpkg_gb.zip
+            data/cache/oprvrs_gb.gpkg
+          key: os-open-rivers-gb-v1
       - name: Populate live, archived, EA cross-walk & legacy data
         env:
           GH_TOKEN: ${{ github.token }}
@@ -35,9 +42,11 @@ jobs:
           uv run csodata pull-snapshots --backend gh-release --repo ${{ github.repository }} --days 14 || true
           uv run csodata poll
           uv run csodata sync-ea --year all
+          uv run csodata sync-rivers || true
           uv run csodata backfill-thames --since-days 90
           uv run csodata reconstruct
           uv run csodata analyze --days 7 || true
+          uv run csodata model-transport --hours 72 || true
           uv run csodata coastal-study || true
           uv run csodata train-anomaly --company thames_water --days 90 || true
           uv run csodata export-web
