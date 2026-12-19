@@ -76,3 +76,8 @@ def test_build_ea_trends(tmp_path: Path) -> None:
         assert len(trends["by_year"]) == 2
         assert trends["top_constituencies_2025"][0]["constituency"] == "Ashford"
         assert trends["top_outfalls_2025"][0]["hours"] == 50.0
+        assert trends["top_outfalls_by_company_2025"]["Southern Water"][0]["hours"] == 50.0
+        assert (
+            trends["top_constituencies_by_company_2025"]["Southern Water"][0]["constituency"]
+            == "Ashford"
+        )

@@ -86,11 +86,93 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         """
     ).to_dicts()
 
+    outfalls_by_co_rows = store.query_df(
+        """
+        WITH ranked AS (
+            SELECT
+                unique_id,
+                COALESCE(site_name_ea, site_name_wasc, unique_id) AS site_name,
+                water_company_name AS company,
+                constituency,
+                counted_spills_12_24hr AS spills,
+                ROUND(total_duration_hrs, 1) AS hours,
+                bathing_water,
+                shellfish_water,
+                ROW_NUMBER() OVER (
+                    PARTITION BY water_company_name
+                    ORDER BY total_duration_hrs DESC
+                ) AS rn
+            FROM ea_annual_returns
+            WHERE annual_return_year = 2025
+              AND water_company_name IS NOT NULL
+              AND total_duration_hrs IS NOT NULL
+        )
+        SELECT
+            unique_id,
+            site_name,
+            company,
+            constituency,
+            spills,
+            hours,
+            bathing_water,
+            shellfish_water
+        FROM ranked
+        WHERE rn <= 10
+        ORDER BY company, hours DESC
+        """
+    ).to_dicts()
+
+    top_outfalls_by_company_2025: dict[str, list[dict[str, Any]]] = {}
+    for row in outfalls_by_co_rows:
+        top_outfalls_by_company_2025.setdefault(row["company"], []).append(row)
+
+    constituencies_by_co_rows = store.query_df(
+        """
+        WITH agg AS (
+            SELECT
+                water_company_name AS company,
+                constituency,
+                COUNT(*) AS assets,
+                COALESCE(SUM(counted_spills_12_24hr), 0) AS total_spills,
+                ROUND(COALESCE(SUM(total_duration_hrs), 0.0), 1) AS total_hours
+            FROM ea_annual_returns
+            WHERE annual_return_year = 2025
+              AND water_company_name IS NOT NULL
+              AND constituency IS NOT NULL
+            GROUP BY water_company_name, constituency
+        ),
+        ranked AS (
+            SELECT
+                company,
+                constituency,
+                assets,
+                total_spills,
+                total_hours,
+                ROW_NUMBER() OVER (
+                    PARTITION BY company
+                    ORDER BY total_hours DESC
+                ) AS rn
+            FROM agg
+        )
+        SELECT company, constituency, assets, total_spills, total_hours
+        FROM ranked
+        WHERE rn <= 10
+        ORDER BY company, total_hours DESC
+        """
+    ).to_dicts()
+
+    top_constituencies_by_company_2025: dict[str, list[dict[str, Any]]] = {}
+    for row in constituencies_by_co_rows:
+        comp = row.pop("company")
+        top_constituencies_by_company_2025.setdefault(comp, []).append(row)
+
     return {
         "by_year": by_year,
         "by_company_year": by_company_year,
         "top_constituencies_2025": top_constituencies_2025,
         "top_outfalls_2025": top_outfalls_2025,
+        "top_constituencies_by_company_2025": top_constituencies_by_company_2025,
+        "top_outfalls_by_company_2025": top_outfalls_by_company_2025,
     }
 
 

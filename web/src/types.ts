@@ -1,4 +1,6 @@
 export type DisplayState = "discharging" | "recent_48h" | "not_discharging" | "offline";
+export type ThemePreference = "system" | "light" | "dark";
+export type ResolvedTheme = "light" | "dark";
 
 export interface OutfallProps {
   u: string; // asset_uid
@@ -89,8 +91,19 @@ export interface LegacyReaudit {
   hundred_pct_false_alarm_outfalls_count: number;
   hundred_pct_false_alarm_outfalls: Array<{
     outfall_name: string;
+    total_events?: number;
+    genuine_events?: number;
     not_genuine_events: number;
     not_genuine_minutes: number;
+    total_minutes?: number;
+  }>;
+  top_false_alarm_outfalls?: Array<{
+    outfall_name: string;
+    total_events: number;
+    genuine_events?: number;
+    not_genuine_events: number;
+    not_genuine_minutes: number;
+    total_minutes?: number;
   }>;
   status_summary: Array<{
     status_current: string;
@@ -117,6 +130,7 @@ export interface CoastalStudy {
   non_impacting_ge_1_tidal_cycle_pct: number;
   non_impacting_ge_2_tidal_cycles: number;
   non_impacting_ge_1_cycle_hours: number;
+  non_impacting_ge_2_cycle_hours?: number | null;
   dry_day_genuine_u24_peak_hour_uk: string;
   storm_genuine_u24_peak_hour_uk: string;
   diurnal_dry_day_u24: DiurnalBin[];
@@ -174,6 +188,28 @@ export interface EATrends {
     bathing_water: string | null;
     shellfish_water: string | null;
   }>;
+  top_constituencies_by_company_2025?: Record<
+    string,
+    Array<{
+      constituency: string;
+      assets: number;
+      total_spills: number;
+      total_hours: number;
+    }>
+  >;
+  top_outfalls_by_company_2025?: Record<
+    string,
+    Array<{
+      unique_id: string;
+      site_name: string;
+      company: string;
+      constituency: string | null;
+      spills: number | null;
+      hours: number;
+      bathing_water: string | null;
+      shellfish_water: string | null;
+    }>
+  >;
 }
 
 export interface AnomalyReport {

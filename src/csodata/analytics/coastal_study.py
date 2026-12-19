@@ -419,6 +419,7 @@ def run_coastal_deep_dive(
     non_impacting_ge_1_cycle = 0
     non_impacting_ge_2_cycles = 0
     non_impacting_ge_1_hours = 0.0
+    non_impacting_ge_2_hours = 0.0
 
     impacting_total = 0
     impacting_ge_1_cycle = 0
@@ -504,6 +505,7 @@ def run_coastal_deep_dive(
                     non_impacting_ge_1_hours += dur_h
                 if t_res.tidal_cycles_spanned >= 2.0:
                     non_impacting_ge_2_cycles += 1
+                    non_impacting_ge_2_hours += dur_h
 
     store.conn.executemany(
         """
@@ -558,6 +560,7 @@ def run_coastal_deep_dive(
         "non_impacting_ge_1_tidal_cycle_pct": non_imp_pct,
         "non_impacting_ge_2_tidal_cycles": non_impacting_ge_2_cycles,
         "non_impacting_ge_1_cycle_hours": round(non_impacting_ge_1_hours, 1),
+        "non_impacting_ge_2_cycle_hours": round(non_impacting_ge_2_hours, 1),
         "impacting_total": impacting_total,
         "impacting_ge_1_tidal_cycle": impacting_ge_1_cycle,
         "dry_day_genuine_u24_peak_hour_uk": dry_peak,

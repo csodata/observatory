@@ -4,107 +4,342 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>csodata v2 — UK Forensic &amp; Coastal CSO Observatory</title>
+    <script>
+      (function () {
+        try {
+          var p = localStorage.getItem("csodata-theme");
+          if (p === "light" || p === "dark") {
+            document.documentElement.dataset.theme = p;
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <header class="topbar">
-      <div class="brand">
-        <span class="brand-dot"></span>
-        <div>
-          <h1>csodata v2</h1>
-          <p class="subtitle">UK Forensic &amp; Coastal Storm Overflow Observatory</p>
+      <div class="topbar-row">
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <div>
+            <h1>csodata v2</h1>
+            <p class="subtitle">UK Forensic &amp; Coastal Storm Overflow Observatory</p>
+          </div>
+        </div>
+        <div class="topbar-utils">
+          <button
+            type="button"
+            id="freshness-btn"
+            class="freshness-pill"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            title="View per-company observation timestamps"
+          >
+            Snapshot: loading&hellip;
+          </button>
+          <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch color theme">
+            <span class="theme-icon" aria-hidden="true">&#9680;</span>
+            <span>Auto</span>
+          </button>
         </div>
       </div>
-      <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="live">Live UK Map (11 WaSCs)</button>
-        <button class="tab" data-tab="reaudit">Forensic Re-Audit (2020–2023)</button>
-        <button class="tab" data-tab="coastal">Coastal &amp; Solent Deep-Dive</button>
-        <button class="tab" data-tab="trends">5-Year UK Trends (2021–2025)</button>
-        <button class="tab" data-tab="methods">Open Data &amp; Methods</button>
+      <nav class="tabs" role="tablist" aria-label="Observatory sections">
+        <button
+          type="button"
+          class="tab active"
+          role="tab"
+          id="tabbtn-live"
+          data-tab="live"
+          aria-selected="true"
+          aria-controls="tab-live"
+        >
+          Live UK Map
+        </button>
+        <button
+          type="button"
+          class="tab"
+          role="tab"
+          id="tabbtn-forensics"
+          data-tab="forensics"
+          aria-selected="false"
+          aria-controls="tab-forensics"
+        >
+          Forensics &amp; ML
+        </button>
+        <button
+          type="button"
+          class="tab"
+          role="tab"
+          id="tabbtn-trends"
+          data-tab="trends"
+          aria-selected="false"
+          aria-controls="tab-trends"
+        >
+          5-Year UK Trends
+        </button>
+        <button
+          type="button"
+          class="tab"
+          role="tab"
+          id="tabbtn-reaudit"
+          data-tab="reaudit"
+          aria-selected="false"
+          aria-controls="tab-reaudit"
+        >
+          2020&ndash;23 Re-Audit
+        </button>
+        <button
+          type="button"
+          class="tab"
+          role="tab"
+          id="tabbtn-coastal"
+          data-tab="coastal"
+          aria-selected="false"
+          aria-controls="tab-coastal"
+        >
+          Coastal &amp; Solent
+        </button>
+        <button
+          type="button"
+          class="tab"
+          role="tab"
+          id="tabbtn-methods"
+          data-tab="methods"
+          aria-selected="false"
+          aria-controls="tab-methods"
+        >
+          Data &amp; Methods
+        </button>
       </nav>
     </header>
 
     <main>
-      <section id="tab-live" class="panel active">
+      <section
+        id="tab-live"
+        class="panel active"
+        role="tabpanel"
+        aria-labelledby="tabbtn-live"
+      >
         <div id="kpi-strip" class="kpi-strip"></div>
-        <div class="filter-bar">
-          <select id="company-filter">
-            <option value="all">All 11 UK Water Companies</option>
-          </select>
-          <div class="status-pills" id="status-pills">
-            <button class="pill active" data-status="all">All</button>
-            <button class="pill" data-status="discharging">Discharging</button>
-            <button class="pill" data-status="recent_48h">Recent ≤48h</button>
-            <button class="pill" data-status="not_discharging">Not Discharging</button>
-            <button class="pill" data-status="offline">Offline</button>
+
+        <div class="filter-bar" aria-label="Map filters">
+          <div class="filter-scope">
+            <label class="sr-only" for="company-filter">Water company</label>
+            <select id="company-filter">
+              <option value="all">All 11 UK Water Companies</option>
+            </select>
+            <label class="sr-only" for="search-box">Search outfalls</label>
+            <input
+              id="search-box"
+              type="search"
+              placeholder="Search outfall ID, name, permit, constituency, or water..."
+            />
           </div>
-          <div class="status-pills" id="forensic-pills">
-            <button class="pill" id="toggle-dry-day">Dry-Day Spills</button>
-            <button class="pill" id="toggle-coastal">Bathing / Shellfish</button>
-            <button class="pill" id="toggle-high-spiller">EA ≥40 Spills/yr</button>
+
+          <div class="filter-group">
+            <span class="filter-label">Status</span>
+            <div
+              class="segmented"
+              id="status-pills"
+              role="radiogroup"
+              aria-label="Filter by monitor status"
+            >
+              <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-status="all">
+                All
+              </button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" data-status="discharging">
+                <span class="status-dot" style="background:var(--red)"></span>Discharging
+              </button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" data-status="recent_48h">
+                <span class="status-dot" style="background:var(--amber)"></span>Recent &le;48h
+              </button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" data-status="not_discharging">
+                <span class="status-dot" style="background:var(--teal)"></span>Not Discharging
+              </button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" data-status="offline">
+                <span class="status-dot status-dot-ring" style="border-color:var(--purple)"></span>Offline
+              </button>
+            </div>
           </div>
-          <input
-            id="search-box"
-            type="search"
-            placeholder="Search outfall ID, name, permit, constituency, or water..."
-          />
+
+          <div class="filter-group">
+            <span class="filter-label">Flags (AND)</span>
+            <div class="chip-group" id="forensic-pills">
+              <span class="chip-wrap">
+                <button type="button" class="chip" id="toggle-dry-day" aria-pressed="false">
+                  <span class="chip-check" aria-hidden="true"></span>
+                  <span>Dry-Day</span>
+                </button>
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="flag_dry_day"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain Dry-Day Spill Flag"
+                  title="Explain Dry-Day Spill Flag"
+                >i</button>
+              </span>
+              <span class="chip-wrap">
+                <button type="button" class="chip" id="toggle-coastal" aria-pressed="false">
+                  <span class="chip-check" aria-hidden="true"></span>
+                  <span>Bathing / Shellfish</span>
+                </button>
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="flag_coastal"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain Bathing / Shellfish Receptor"
+                  title="Explain Bathing / Shellfish Receptor"
+                >i</button>
+              </span>
+              <span class="chip-wrap">
+                <button type="button" class="chip" id="toggle-high-spiller" aria-pressed="false">
+                  <span class="chip-check" aria-hidden="true"></span>
+                  <span>&ge;40 Spills/yr</span>
+                </button>
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="flag_high_spiller"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain High-Spilling Outfall"
+                  title="Explain High-Spilling Outfall"
+                >i</button>
+              </span>
+            </div>
+          </div>
+
+          <div class="filter-meta">
+            <span id="filter-count" class="filter-count">Loading monitors&hellip;</span>
+            <button type="button" id="reset-filters" class="btn-ghost hidden">Reset filters</button>
+          </div>
         </div>
+
         <div class="map-layout">
           <div id="map" class="map-container"></div>
+
+          <div id="map-loading" class="map-overlay">
+            <div class="map-overlay-card">Loading UK monitor telemetry&hellip;</div>
+          </div>
+
+          <div id="map-empty" class="map-overlay hidden">
+            <div class="map-overlay-card">
+              <p style="margin:0 0 0.6rem">No monitors match the current filters.</p>
+              <button type="button" id="map-empty-reset" class="btn-primary">Reset filters</button>
+            </div>
+          </div>
+
           <div class="map-legend" aria-label="Map legend">
             <div class="legend-row">
-              <span class="legend-dot" style="background:#ef4444;border:1.5px solid #fee2e2"></span>
+              <span class="legend-dot" style="background:var(--red);border:1.5px solid #fee2e2"></span>
               <span>Active Discharge</span>
             </div>
             <div class="legend-row">
-              <span class="legend-dot" style="background:#f59e0b"></span>
+              <span class="legend-dot" style="background:var(--amber)"></span>
               <span>Recent &le;48h</span>
             </div>
             <div class="legend-row">
-              <span class="legend-dot" style="background:#14b8a6"></span>
+              <span class="legend-dot" style="background:var(--teal)"></span>
               <span>Not Discharging</span>
             </div>
             <div class="legend-row">
-              <span class="legend-dot" style="background:#a855f7"></span>
+              <span class="legend-dot legend-dot-ring" style="border-color:var(--purple)"></span>
               <span>Offline / No Data</span>
             </div>
             <div class="legend-row">
-              <span class="legend-dot" style="background:#1e3a5f;border:1.5px solid #38bdf8"></span>
+              <span class="legend-dot legend-cluster-dot"></span>
               <span>Clustered Monitors</span>
+              <button
+                type="button"
+                class="explain-btn"
+                data-explain-key="map_clusters"
+                aria-haspopup="dialog"
+                aria-expanded="false"
+                aria-label="Explain Clustered Monitors"
+              >i</button>
             </div>
           </div>
-          <aside id="drawer" class="drawer hidden"></aside>
+
+          <aside id="drawer" class="drawer hidden" role="region" aria-label="Outfall details"></aside>
         </div>
-        <div id="forensic-card" class="table-card" style="display:none"></div>
-        <div id="anomaly-card" class="table-card" style="display:none"></div>
+
         <div class="table-card">
-          <h2>Live Coverage Across All 11 UK Water &amp; Sewerage Companies</h2>
+          <div class="card-head">
+            <h2>Live Coverage Across All 11 UK Water &amp; Sewerage Companies</h2>
+            <span class="card-hint">Click any row to filter and zoom the map</span>
+          </div>
           <div id="company-table"></div>
         </div>
       </section>
 
-      <section id="tab-reaudit" class="panel">
-        <div id="reaudit-content" class="reaudit-content"></div>
+      <section
+        id="tab-forensics"
+        class="panel"
+        role="tabpanel"
+        aria-labelledby="tabbtn-forensics"
+        hidden
+      >
+        <div id="forensics-content" class="reaudit-content">
+          <div class="info-card">Loading forensic audit &amp; ML scorecard&hellip;</div>
+        </div>
       </section>
 
-      <section id="tab-coastal" class="panel">
-        <div id="coastal-content" class="reaudit-content"></div>
+      <section
+        id="tab-trends"
+        class="panel"
+        role="tabpanel"
+        aria-labelledby="tabbtn-trends"
+        hidden
+      >
+        <div id="trends-content" class="reaudit-content">
+          <div class="info-card">Loading 5-year UK trends&hellip;</div>
+        </div>
       </section>
 
-      <section id="tab-trends" class="panel">
-        <div id="trends-content" class="reaudit-content"></div>
+      <section
+        id="tab-reaudit"
+        class="panel"
+        role="tabpanel"
+        aria-labelledby="tabbtn-reaudit"
+        hidden
+      >
+        <div id="reaudit-content" class="reaudit-content">
+          <div class="info-card">Loading 2020&ndash;2023 Beachbuoy re-audit&hellip;</div>
+        </div>
       </section>
 
-      <section id="tab-methods" class="panel">
+      <section
+        id="tab-coastal"
+        class="panel"
+        role="tabpanel"
+        aria-labelledby="tabbtn-coastal"
+        hidden
+      >
+        <div id="coastal-content" class="reaudit-content">
+          <div class="info-card">Loading coastal &amp; Solent study&hellip;</div>
+        </div>
+      </section>
+
+      <section
+        id="tab-methods"
+        class="panel"
+        role="tabpanel"
+        aria-labelledby="tabbtn-methods"
+        hidden
+      >
         <div class="methods-content">
           <h2>Open Architecture &amp; Forensic Methodology</h2>
           <p>
             <code>csodata v2</code> replaces the 2023 single-company scraper with an immutable,
             bitemporal Python + DuckDB + Parquet lakehouse covering all 11 UK water companies,
             environmental telemetry (EA 15-min rainfall, NTSLF tide gauges, EA Bathing Water Quality,
-            Open-Meteo), and automated sensor-fault auditing.
+            Open-Meteo ERA5), and automated sensor-fault auditing.
           </p>
           <div class="card-grid">
-            <article class="info-card">
+            <article class="info-card" id="method-bitemporal">
               <h3>1. Bitemporal Audit Ledger</h3>
               <p>
                 Most UK water companies now expose only current status and the single latest event.
@@ -112,7 +347,7 @@
                 between polls, offline blackouts, and retrospective timestamp mutations.
               </p>
             </article>
-            <article class="info-card">
+            <article class="info-card" id="method-12-24h">
               <h3>2. EA 12/24h vs. Raw Duration</h3>
               <p>
                 Regulatory compliance compresses raw discharges into 12h + 24h counting blocks.
@@ -120,20 +355,37 @@
                 normalized event table (Giakoumis &amp; Voulvoulis, 2023).
               </p>
             </article>
-            <article class="info-card">
-              <h3>3. Dry-Day Spilling</h3>
+            <article class="info-card" id="method-dry-day">
+              <h3>3. Dry-Day Spilling &amp; API-5</h3>
               <p>
                 Cross-referencing spill onsets against 24h/48h antecedent rainfall and 5-day
-                Antecedent Precipitation Index (API-5) isolates dry-weather spills and enables
-                rainfall-normalized performance scoring (Hammond et al., 2021).
+                Antecedent Precipitation Index (API-5, 0.85 daily decay) isolates dry-weather spills
+                (<code>rain_24h &lt; 0.25 mm</code>, <code>rain_48h &lt; 0.5 mm</code>, <code>API-5 &lt; 10</code>)
+                and infiltration tails (<code>API-5 &ge; 10</code>) (Hammond et al., 2021).
               </p>
             </article>
-            <article class="info-card">
+            <article class="info-card" id="method-tidal">
               <h3>4. Coastal &amp; Tidal Persistence</h3>
               <p>
                 For coastal and harbour outfalls (e.g. Solent, Chichester &amp; Langstone Harbours),
                 spills are scored by M2 tidal cycles spanned (~12.42h) and ebb/flood phase, testing
-                water-company "non-impacting" claims (Ford et al., 2025).
+                water-company &ldquo;non-impacting&rdquo; claims (Ford et al., 2025).
+              </p>
+            </article>
+            <article class="info-card" id="method-ml">
+              <h3>5. ML Sensor-Health Auditing</h3>
+              <p>
+                Temporal gradient-boosted models trained on hourly rainfall, season, and neighbour
+                spill rates flag suspected false positives (dry-weather discharge when P(spill) &lt; 0.15)
+                and false negatives (silent while neighbours spill and P(spill) &gt; 0.80, or offline in &ge;5mm rain).
+              </p>
+            </article>
+            <article class="info-card" id="method-coverage">
+              <h3>6. UK Regulatory Coverage (EA / NRW / SEPA)</h3>
+              <p>
+                Annual returns are harmonized across England (EA), Wales (NRW / D&#373;r Cymru,
+                expanded 124 &rarr; 2,177 assets in 2023), and Scotland (SEPA / Scottish Water,
+                expanded 273 &rarr; 1,287 assets in 2025). Always use Per-Monitor normalization for multi-year comparisons.
               </p>
             </article>
           </div>
@@ -141,12 +393,12 @@
           <h3>Query Locally with DuckDB &amp; Direct Downloads</h3>
           <p>
             Static exports from this build:
-            <a href="./data/uk_outfalls.geojson" download>uk_outfalls.geojson</a> ·
-            <a href="./data/summary_stats.json" download>summary_stats.json</a> ·
-            <a href="./data/forensic_audit.json" download>forensic_audit.json</a> ·
-            <a href="./data/coastal_study.json" download>coastal_study.json</a> ·
-            <a href="./data/ea_trends.json" download>ea_trends.json</a> ·
-            <a href="./data/anomaly_report.json" download>anomaly_report.json</a> ·
+            <a href="./data/uk_outfalls.geojson" download>uk_outfalls.geojson</a> &middot;
+            <a href="./data/summary_stats.json" download>summary_stats.json</a> &middot;
+            <a href="./data/forensic_audit.json" download>forensic_audit.json</a> &middot;
+            <a href="./data/coastal_study.json" download>coastal_study.json</a> &middot;
+            <a href="./data/ea_trends.json" download>ea_trends.json</a> &middot;
+            <a href="./data/anomaly_report.json" download>anomaly_report.json</a> &middot;
             <a href="./data/legacy_reaudit.json" download>legacy_reaudit.json</a>
           </p>
           <pre class="code-block"><code>uv run csodata poll
@@ -168,37 +420,37 @@ duckdb data/csodata.duckdb -c "
             <li>
               Ford, A. T., Boakes, R., Richardson, J., &amp; Owens, M. (2025).
               <em>A comprehensive analysis of combined stormwater overflow (CSO) discharges to coastal waters and data communications by a UK water company between 2021 and 2023.</em>
-              Env. Sci.: Water Res. &amp; Tech. —
+              Env. Sci.: Water Res. &amp; Tech. &mdash;
               <a href="https://doi.org/10.1039/D4EW00693C" target="_blank" rel="noreferrer">10.1039/D4EW00693C</a>
             </li>
             <li>
               Ford, A. T., Singer, A. C., Hammond, P., &amp; Woodward, J. (2025).
               <em>Water industry strategies to manufacture doubt and deflect blame for sewage pollution in England.</em>
-              Nature Water —
+              Nature Water &mdash;
               <a href="https://doi.org/10.1038/s44221-024-00370-y" target="_blank" rel="noreferrer">10.1038/s44221-024-00370-y</a>
             </li>
             <li>
               Giakoumis, T., &amp; Voulvoulis, N. (2023).
               <em>Combined sewer overflows: relating event duration monitoring data to wastewater systems' capacity in England.</em>
-              Env. Sci.: Water Res. &amp; Tech. —
+              Env. Sci.: Water Res. &amp; Tech. &mdash;
               <a href="https://doi.org/10.1039/D2EW00637E" target="_blank" rel="noreferrer">10.1039/D2EW00637E</a>
             </li>
             <li>
               Hammond, P. et al. (2021).
               <em>Detection of untreated sewage discharges to watercourses using machine learning.</em>
-              npj Clean Water —
+              npj Clean Water &mdash;
               <a href="https://doi.org/10.1038/s41545-021-00108-3" target="_blank" rel="noreferrer">10.1038/s41545-021-00108-3</a>
             </li>
             <li>
               Uhlhorn, J., Ng, K. T., Barron, L. P., Ford, A. T., &amp; Miller, T. H. (2025).
               <em>Chemical profiling of surface water and biota in protected marine harbours impacted by combined sewer overflows.</em>
-              Environment International —
+              Environment International &mdash;
               <a href="https://doi.org/10.1016/j.envint.2025.109417" target="_blank" rel="noreferrer">10.1016/j.envint.2025.109417</a>
             </li>
             <li>
               Lipp, A. G., Dawe, J., &amp; Balaji, S.
               <em>www.SewageMap.co.uk and POOPy: Open-source tools for understanding and communicating the environmental impacts of combined sewer overflows in real-time.</em>
-              EarthArXiv —
+              EarthArXiv &mdash;
               <a href="https://doi.org/10.31223/X5XF1N" target="_blank" rel="noreferrer">10.31223/X5XF1N</a>
             </li>
           </ul>

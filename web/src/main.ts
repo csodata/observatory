@@ -1,9 +1,30 @@
 import "./style.css";
-import { renderDiurnalSvg } from "./charts";
-import { ObservatoryMap } from "./map";
+import {
+  renderBarChartSvg,
+  renderDiurnalChartSvg,
+  renderDiurnalComparisonSvg,
+  wireChartInteractivity,
+} from "./charts";
+import {
+  COMPANY_LABELS,
+  SECTOR_LABELS,
+  STATUS_META,
+  WEATHER_LABELS,
+  companyRegulator,
+  escapeHtml,
+  formatCompact,
+  formatElapsedBetween,
+  formatRelativeAge,
+  formatUkDateTime,
+} from "./format";
+import { ObservatoryMap, type FilterResult } from "./map";
+import { closePopover, explainBtn, initPopovers, openCustomPopover } from "./popover";
+import { renderSortableTable } from "./table";
+import { initTheme, onThemeChange } from "./theme";
 import type {
   AnomalyReport,
   CoastalStudy,
+  CompanySummary,
   DisplayState,
   EATrends,
   ForensicAuditSummary,
@@ -13,325 +34,739 @@ import type {
   SummaryStats,
 } from "./types";
 
-const COMPANY_LABELS: Record<string, string> = {
-  southern_water: "Southern Water",
-  thames_water: "Thames Water",
-  wessex_water: "Wessex Water",
-  southwest_water: "South West Water",
-  anglian_water: "Anglian Water",
-  united_utilities: "United Utilities",
-  severn_trent: "Severn Trent",
-  yorkshire_water: "Yorkshire Water",
-  northumbrian_water: "Northumbrian Water",
-  welsh_water: "Welsh Water (Dŵr Cymru)",
-  scottish_water: "Scottish Water",
-};
+type TabId = "live" | "forensics" | "trends" | "reaudit" | "coastal" | "methods";
+const VALID_TABS = new Set<TabId>(["live", "forensics", "trends", "reaudit", "coastal", "methods"]);
 
-function setupTabs(): void {
-  const buttons = document.querySelectorAll<HTMLButtonElement>(".tab");
-  const panels = document.querySelectorAll<HTMLElement>(".panel");
-  buttons.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const target = btn.dataset.tab;
-      buttons.forEach((b) => b.classList.toggle("active", b === btn));
-      panels.forEach((p) => p.classList.toggle("active", p.id === `tab-${target}`));
-    });
+let activeTab: TabId = "live";
+let mapInstance: ObservatoryMap | null = null;
+
+function parseRoute(): { tab: TabId; company?: string; outfall?: string } {
+  const raw = window.location.hash.replace(/^#/, "");
+  const [tabPart, queryPart] = raw.split("?");
+  const tab = VALID_TABS.has(tabPart as TabId) ? (tabPart as TabId) : "live";
+  const params = new URLSearchParams(queryPart ?? "");
+  return {
+    tab,
+    company: params.get("company") ?? undefined,
+    outfall: params.get("outfall") ?? undefined,
+  };
+}
+
+function updateHash(tab: TabId, params?: Record<string, string | undefined>): void {
+  const qs = new URLSearchParams();
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      if (v && v !== "all") qs.set(k, v);
+    }
+  }
+  const str = qs.toString();
+  const nextHash = `#${tab}${str ? `?${str}` : ""}`;
+  if (window.location.hash !== nextHash) {
+    history.replaceState(null, "", nextHash);
+  }
+}
+
+function activateTab(tab: TabId, syncHash = true): void {
+  activeTab = tab;
+  closePopover(false);
+  document.querySelectorAll<HTMLButtonElement>(".tab").forEach((btn) => {
+    const isTarget = btn.dataset.tab === tab;
+    btn.classList.toggle("active", isTarget);
+    btn.setAttribute("aria-selected", String(isTarget));
   });
+  document.querySelectorAll<HTMLElement>(".panel").forEach((panel) => {
+    const isTarget = panel.id === `tab-${tab}`;
+    panel.classList.toggle("active", isTarget);
+    panel.hidden = !isTarget;
+  });
+  if (tab === "live") {
+    requestAnimationFrame(() => mapInstance?.resize());
+  }
+  if (syncHash) {
+    updateHash(tab);
+  }
+}
+
+function jumpToMethod(anchorId: string): void {
+  activateTab("methods", true);
+  requestAnimationFrame(() => {
+    const target = document.getElementById(anchorId);
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    target.classList.remove("highlight-pulse");
+    void target.offsetWidth;
+    target.classList.add("highlight-pulse");
+  });
+}
+
+function closeDrawer(): void {
+  const drawer = document.getElementById("drawer");
+  if (!drawer) return;
+  drawer.classList.add("hidden");
+  mapInstance?.clearSelection();
 }
 
 function renderDrawer(props: OutfallProps): void {
   const drawer = document.getElementById("drawer")!;
   drawer.classList.remove("hidden");
+
+  const statusInfo = STATUS_META[props.s];
+  const reg = companyRegulator(props.c);
   const eaBlock =
     props.ey !== undefined && props.ey !== null
-      ? `<tr><th>EA ${props.ey} Return</th><td>${props.es ?? "—"} spills (${props.eh ?? "—"} hrs, ${props.eu ?? "—"}% uptime)</td></tr>`
+      ? `<tr>
+          <th>${reg} ${escapeHtml(props.ey)} Return ${explainBtn("spills_12_24h")}</th>
+          <td>${props.es !== null && props.es !== undefined ? escapeHtml(props.es.toLocaleString()) : "&mdash;"} spills (${props.eh ?? "&mdash;"} hrs, ${props.eu ?? "&mdash;"}% uptime)</td>
+        </tr>`
       : "";
+
+  const weatherLabel = props.wc ? WEATHER_LABELS[props.wc] ?? props.wc : null;
+  const elapsed =
+    props.s === "discharging"
+      ? formatElapsedBetween(props.ls)
+      : formatElapsedBetween(props.ls, props.le);
+
   const receptorRows = [
-    props.bw ? `<tr><th>Bathing Water</th><td>${props.bw}</td></tr>` : "",
-    props.sf ? `<tr><th>Shellfish Water</th><td>${props.sf}</td></tr>` : "",
-    props.wc ? `<tr><th>Weather Attribution</th><td><code>${props.wc}</code></td></tr>` : "",
+    props.bw ? `<tr><th>Bathing Water</th><td>${escapeHtml(props.bw)}</td></tr>` : "",
+    props.sf ? `<tr><th>Shellfish Water</th><td>${escapeHtml(props.sf)}</td></tr>` : "",
+    weatherLabel
+      ? `<tr><th>Weather Class ${explainBtn("weather_attribution")}</th><td><span class="weather-pill weather-${escapeHtml(props.wc)}">${escapeHtml(weatherLabel)}</span></td></tr>`
+      : "",
     props.tc !== undefined && props.tc !== null
-      ? `<tr><th>M2 Tidal Cycles</th><td>${props.tc} cycles (~12.42h ea)</td></tr>`
+      ? `<tr><th>M2 Tidal Cycles ${explainBtn("m2_tidal_cycle")}</th><td>${escapeHtml(props.tc)} cycles (~12.42h ea)</td></tr>`
       : "",
   ].join("");
 
+  const startTxt = props.ls
+    ? `${escapeHtml(formatUkDateTime(props.ls))}${props.s === "discharging" && elapsed ? ` <span class="muted-inline">(ongoing ${escapeHtml(elapsed)})</span>` : ""}`
+    : "&mdash;";
+  const stopTxt = props.le
+    ? `${escapeHtml(formatUkDateTime(props.le))}${props.s !== "discharging" && elapsed ? ` <span class="muted-inline">(${escapeHtml(elapsed)} duration)</span>` : ""}`
+    : "&mdash;";
+
   drawer.innerHTML = `
-    <button class="drawer-close" id="drawer-close" aria-label="Close">&times;</button>
-    <span class="badge ${props.s}">${props.s.replace("_", " ")}</span>
-    <h3 style="margin:0.5rem 0 0.25rem">${props.n}</h3>
-    <p style="margin:0 0 0.75rem;color:#93a4bf;font-size:0.85rem">
-      ${COMPANY_LABELS[props.c] ?? props.c} · ID: <code>${props.id}</code>
+    <div class="drawer-head">
+      <span class="badge ${escapeHtml(props.s)}">${escapeHtml(statusInfo.label)}</span>
+      <button type="button" class="drawer-close" id="drawer-close" aria-label="Close outfall details">&times;</button>
+    </div>
+    <h3 class="drawer-title">${escapeHtml(props.n)}</h3>
+    <p class="drawer-sub">
+      ${escapeHtml(COMPANY_LABELS[props.c] ?? props.c)} &middot; ID: <code>${escapeHtml(props.id)}</code>
     </p>
-    <table>
-      <tr><th>Receiving Water</th><td>${props.w}</td></tr>
-      <tr><th>Permit</th><td>${props.p ?? "Not matched"}</td></tr>
-      ${props.at ? `<tr><th>Asset Type</th><td>${props.at}</td></tr>` : ""}
-      ${props.co ? `<tr><th>Constituency</th><td>${props.co}</td></tr>` : ""}
+    <div class="drawer-actions">
+      <button type="button" class="btn-ghost btn-sm" id="drawer-zoom">Zoom in</button>
+      <button type="button" class="btn-ghost btn-sm" id="drawer-copy-link">Copy link</button>
+    </div>
+    <table class="drawer-table">
+      <tr><th>Receiving Water</th><td>${escapeHtml(props.w)}</td></tr>
+      <tr><th>Permit</th><td>${escapeHtml(props.p ?? "Not matched")}</td></tr>
+      ${props.at ? `<tr><th>Asset Type</th><td>${escapeHtml(props.at)}</td></tr>` : ""}
+      ${props.co ? `<tr><th>Constituency</th><td>${escapeHtml(props.co)}</td></tr>` : ""}
       ${eaBlock}
       ${receptorRows}
-      <tr><th>Latest Start (UTC)</th><td>${props.ls ?? "—"}</td></tr>
-      <tr><th>Latest Stop (UTC)</th><td>${props.le ?? "—"}</td></tr>
-      <tr><th>Status Since (UTC)</th><td>${props.ss ?? "—"}</td></tr>
+      <tr><th>Latest Start</th><td>${startTxt}</td></tr>
+      <tr><th>Latest Stop</th><td>${stopTxt}</td></tr>
+      <tr><th>Status Since</th><td>${escapeHtml(formatUkDateTime(props.ss))}</td></tr>
     </table>
   `;
-  document.getElementById("drawer-close")?.addEventListener("click", () => {
-    drawer.classList.add("hidden");
+
+  document.getElementById("drawer-close")?.addEventListener("click", closeDrawer);
+  document.getElementById("drawer-zoom")?.addEventListener("click", () => {
+    mapInstance?.zoomToOutfall(props.u);
+  });
+  document.getElementById("drawer-copy-link")?.addEventListener("click", (e) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    const url = new URL(window.location.href);
+    url.hash = `#live?outfall=${encodeURIComponent(props.u)}`;
+    navigator.clipboard?.writeText(url.toString()).catch(() => {});
+    btn.textContent = "Link copied";
+    setTimeout(() => {
+      btn.textContent = "Copy link";
+    }, 1500);
   });
 }
 
-function renderForensicHighlights(fa: ForensicAuditSummary): void {
-  const card = document.getElementById("forensic-card")!;
-  card.style.display = "block";
-  const dry = fa.weather_breakdown["dry_day"] ?? 0;
-  const storm = fa.weather_breakdown["storm"] ?? 0;
-  const lowRain = fa.weather_breakdown["low_rain"] ?? 0;
-  const infTail = fa.weather_breakdown["infiltration_tail"] ?? 0;
-  card.innerHTML = `
-    <h2>Live Forensic Audit &amp; UK Annual Return Cross-Walk</h2>
-    <div class="kpi-strip" style="margin-bottom:0">
-      <div class="kpi"><div class="kpi-label">UK Cross-Walk Matched</div><div class="kpi-value">${fa.ea_crosswalk_matched.toLocaleString()} (${fa.ea_crosswalk_pct}%)</div></div>
-      <div class="kpi"><div class="kpi-label">Bathing / Shellfish Assets</div><div class="kpi-value">${fa.coastal_protected_assets.toLocaleString()}</div></div>
-      <div class="kpi"><div class="kpi-label">Dry-Day Spills</div><div class="kpi-value" style="color:var(--red)">${dry.toLocaleString()}</div></div>
-      <div class="kpi"><div class="kpi-label">Storm / Low-Rain / Infil.</div><div class="kpi-value" style="color:var(--accent)">${storm} / ${lowRain} / ${infTail}</div></div>
-      <div class="kpi"><div class="kpi-label">Coastal &ge;1 Tidal Cycle</div><div class="kpi-value" style="color:var(--amber)">${fa.coastal_events_spanning_full_tidal_cycle.toLocaleString()} / ${fa.coastal_events_analyzed.toLocaleString()}</div></div>
-      <div class="kpi"><div class="kpi-label">Storm Blackouts (-1 in Rain)</div><div class="kpi-value" style="color:var(--purple)">${fa.storm_blackouts_detected.toLocaleString()}</div></div>
-    </div>
-  `;
+function renderFreshnessPill(stats: SummaryStats): void {
+  const btn = document.getElementById("freshness-btn");
+  if (!btn) return;
+  const age = formatRelativeAge(stats.generated_at_utc);
+  btn.innerHTML = `Snapshot: ${escapeHtml(formatUkDateTime(stats.generated_at_utc))}${age ? ` <span class="muted-inline">(${escapeHtml(age)})</span>` : ""}`;
+
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const rows = stats.companies
+      .map(
+        (c) =>
+          `<tr><td>${escapeHtml(COMPANY_LABELS[c.company] ?? c.company)}</td><td>${escapeHtml(
+            formatUkDateTime(c.last_observed_utc)
+          )}</td></tr>`
+      )
+      .join("");
+    openCustomPopover(
+      btn,
+      "Snapshot & Poll Freshness",
+      `<p class="popover-summary">Static build generated <strong>${escapeHtml(
+        formatUkDateTime(stats.generated_at_utc)
+      )}</strong>. Scheduled rebuilds run every 6 hours from 15-minute poll archives.</p>
+      <div class="table-scroll" style="max-height:220px;overflow-y:auto">
+        <table class="mini-table">
+          <thead><tr><th>Company</th><th>Latest Observation</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`
+    );
+  });
 }
 
-function renderAnomalyScorecard(report: AnomalyReport): void {
-  const card = document.getElementById("anomaly-card")!;
-  card.style.display = "block";
-  const roc = report.validation_metrics?.roc_auc;
-  const brier = report.validation_metrics?.brier;
-  const titleCo = COMPANY_LABELS[report.company] ?? report.company;
-
-  const renderOutfallRows = (
-    rows: Array<{ site_name: string; flagged_hours: number }>,
-    emptyMsg: string
-  ) =>
-    rows.length > 0
-      ? rows
-          .map(
-            (r) =>
-              `<tr><td>${r.site_name}</td><td class="num">${r.flagged_hours.toLocaleString()} h</td></tr>`
-          )
-          .join("")
-      : `<tr><td colspan="2" style="color:var(--muted)">${emptyMsg}</td></tr>`;
-
-  card.innerHTML = `
-    <h2>ML Sensor-Health Scorecard (${titleCo} ${report.days}-Day Temporal Validation)</h2>
-    <div class="kpi-strip">
-      <div class="kpi"><div class="kpi-label">Held-Out ROC-AUC</div><div class="kpi-value" style="color:var(--teal)">${roc !== undefined ? roc.toFixed(4) : "—"}</div></div>
-      <div class="kpi"><div class="kpi-label">Brier Score</div><div class="kpi-value">${brier !== undefined ? brier.toFixed(4) : "—"}</div></div>
-      <div class="kpi"><div class="kpi-label">Assets Modeled</div><div class="kpi-value">${report.assets_modeled.toLocaleString()}</div></div>
-      <div class="kpi"><div class="kpi-label">Hourly Panel Rows</div><div class="kpi-value">${report.panel_rows.toLocaleString()}</div></div>
-      <div class="kpi"><div class="kpi-label">Suspected False-Positive Hrs</div><div class="kpi-value" style="color:var(--amber)">${report.suspected_false_positive_hours.toLocaleString()}</div></div>
-      <div class="kpi"><div class="kpi-label">Suspected False-Negative Hrs</div><div class="kpi-value" style="color:var(--red)">${report.suspected_false_negative_hours.toLocaleString()}</div></div>
-    </div>
-    <div class="card-grid" style="margin:0">
-      <div class="info-card" style="margin-bottom:0">
-        <h3 style="margin-top:0">Top Suspected False-Positive Outfalls</h3>
-        <p class="footnote" style="margin:0 0 0.5rem">Reported discharging in dry weather (&lt;0.25mm/24h) when model P(spill) &lt; 0.15.</p>
-        <table>
-          <thead><tr><th>Outfall</th><th class="num">Flagged Hrs</th></tr></thead>
-          <tbody>${renderOutfallRows(report.top_suspected_false_positives, "No dry-weather false-positive hours flagged.")}</tbody>
-        </table>
-      </div>
-      <div class="info-card" style="margin-bottom:0">
-        <h3 style="margin-top:0">Top Suspected False-Negative Outfalls</h3>
-        <p class="footnote" style="margin:0 0 0.5rem">Silent when &ge;50% of neighbours spill and model P(spill) &gt; 0.80 (or offline in &ge;5mm/24h rain).</p>
-        <table>
-          <thead><tr><th>Outfall</th><th class="num">Flagged Hrs</th></tr></thead>
-          <tbody>${renderOutfallRows(report.top_suspected_false_negatives, "No storm false-negative hours flagged.")}</tbody>
-        </table>
-      </div>
-    </div>
-  `;
-}
-
-function renderLiveSummary(stats: SummaryStats): void {
+function renderLiveKpis(stats: SummaryStats, filtered?: FilterResult, isFiltered = false): void {
   const kpi = document.getElementById("kpi-strip")!;
+  const total = filtered ? filtered.total : stats.total_monitors;
+  const discharging = filtered ? filtered.discharging : stats.total_discharging;
+  const recent = filtered ? filtered.recent_48h : stats.total_recent_48h;
+  const offline = filtered ? filtered.offline : stats.total_offline;
+  const sub = (ukVal: number) =>
+    isFiltered ? `<div class="kpi-sub">of ${ukVal.toLocaleString()} UK</div>` : "";
+
   kpi.innerHTML = `
-    <div class="kpi"><div class="kpi-label">UK Monitors</div><div class="kpi-value">${stats.total_monitors.toLocaleString()}</div></div>
-    <div class="kpi"><div class="kpi-label">Active Discharges</div><div class="kpi-value" style="color:var(--red)">${stats.total_discharging.toLocaleString()}</div></div>
-    <div class="kpi"><div class="kpi-label">Recent ≤48h</div><div class="kpi-value" style="color:var(--amber)">${stats.total_recent_48h.toLocaleString()}</div></div>
-    <div class="kpi"><div class="kpi-label">Offline / No Data</div><div class="kpi-value" style="color:var(--purple)">${stats.total_offline.toLocaleString()}</div></div>
-    <div class="kpi"><div class="kpi-label">Companies Reporting</div><div class="kpi-value">${stats.companies.length} / 11</div></div>
+    <div class="kpi">
+      <div class="kpi-label">${isFiltered ? "Matching Monitors" : "UK Monitors"}</div>
+      <div class="kpi-value">${total.toLocaleString()}</div>
+      ${sub(stats.total_monitors)}
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Active Discharges ${explainBtn("status_discharging")}</div>
+      <div class="kpi-value" style="color:var(--red)">${discharging.toLocaleString()}</div>
+      ${sub(stats.total_discharging)}
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Recent &le;48h ${explainBtn("status_recent_48h")}</div>
+      <div class="kpi-value" style="color:var(--amber)">${recent.toLocaleString()}</div>
+      ${sub(stats.total_recent_48h)}
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Offline / No Data ${explainBtn("status_offline")}</div>
+      <div class="kpi-value" style="color:var(--purple)">${offline.toLocaleString()}</div>
+      ${sub(stats.total_offline)}
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Companies Reporting ${explainBtn("data_freshness")}</div>
+      <div class="kpi-value">${stats.companies.length} / 11</div>
+    </div>
   `;
+}
 
-  const select = document.getElementById("company-filter") as HTMLSelectElement;
-  stats.companies.forEach((c) => {
-    const opt = document.createElement("option");
-    opt.value = c.company;
-    opt.textContent = `${COMPANY_LABELS[c.company] ?? c.company} (${c.total.toLocaleString()})`;
-    select.appendChild(opt);
-  });
-
+function renderCompanyTable(
+  stats: SummaryStats,
+  activeCompany: string,
+  onSelectCompany: (company: string) => void
+): void {
   const tbl = document.getElementById("company-table")!;
-  tbl.innerHTML = `
-    <table>
-      <thead>
-        <tr>
-          <th>Water Company</th>
-          <th class="num">Monitors</th>
-          <th class="num">Discharging</th>
-          <th class="num">Recent ≤48h</th>
-          <th class="num">Offline</th>
-          <th class="num">Offline %</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${stats.companies
-          .map(
-            (c) => `
-          <tr>
-            <td>${COMPANY_LABELS[c.company] ?? c.company}</td>
-            <td class="num">${c.total.toLocaleString()}</td>
-            <td class="num" style="color:var(--red)">${c.discharging.toLocaleString()}</td>
-            <td class="num" style="color:var(--amber)">${c.recent_48h.toLocaleString()}</td>
-            <td class="num" style="color:var(--purple)">${c.offline.toLocaleString()}</td>
-            <td class="num">${((c.offline / Math.max(1, c.total)) * 100).toFixed(1)}%</td>
-          </tr>`
-          )
-          .join("")}
-      </tbody>
-    </table>
-  `;
+  renderSortableTable<CompanySummary>(tbl, {
+    rows: stats.companies,
+    initialSort: { key: "total", dir: "desc" },
+    isRowActive: (c) => activeCompany === c.company,
+    rowTitle: (c) =>
+      activeCompany === c.company
+        ? "Click to clear company filter"
+        : `Click to filter and zoom to ${COMPANY_LABELS[c.company] ?? c.company}`,
+    onRowClick: (c) => {
+      onSelectCompany(activeCompany === c.company ? "all" : c.company);
+    },
+    columns: [
+      {
+        key: "company",
+        label: "Water Company",
+        sortValue: (c) => COMPANY_LABELS[c.company] ?? c.company,
+        render: (c) =>
+          `<span class="row-link">${escapeHtml(COMPANY_LABELS[c.company] ?? c.company)}</span>`,
+      },
+      {
+        key: "total",
+        label: "Monitors",
+        align: "right",
+        sortValue: (c) => c.total,
+        render: (c) => c.total.toLocaleString(),
+      },
+      {
+        key: "discharging",
+        label: "Discharging",
+        align: "right",
+        sortValue: (c) => c.discharging,
+        render: (c) => `<span style="color:var(--red)">${c.discharging.toLocaleString()}</span>`,
+      },
+      {
+        key: "active_pct",
+        label: "Active %",
+        align: "right",
+        sortValue: (c) => (c.discharging / Math.max(1, c.total)) * 100,
+        render: (c) => `${((c.discharging / Math.max(1, c.total)) * 100).toFixed(1)}%`,
+      },
+      {
+        key: "recent_48h",
+        label: "Recent ≤48h",
+        align: "right",
+        sortValue: (c) => c.recent_48h,
+        render: (c) => `<span style="color:var(--amber)">${c.recent_48h.toLocaleString()}</span>`,
+      },
+      {
+        key: "not_discharging",
+        label: "Not Discharging",
+        align: "right",
+        sortValue: (c) => c.not_discharging,
+        render: (c) => `<span style="color:var(--teal)">${c.not_discharging.toLocaleString()}</span>`,
+      },
+      {
+        key: "offline",
+        label: "Offline",
+        align: "right",
+        sortValue: (c) => c.offline,
+        render: (c) => `<span style="color:var(--purple)">${c.offline.toLocaleString()}</span>`,
+      },
+      {
+        key: "offline_pct",
+        label: "Offline %",
+        align: "right",
+        sortValue: (c) => (c.offline / Math.max(1, c.total)) * 100,
+        render: (c) => `${((c.offline / Math.max(1, c.total)) * 100).toFixed(1)}%`,
+      },
+    ],
+  });
+}
+
+function renderForensicsTab(
+  fa: ForensicAuditSummary | null,
+  anomaly: AnomalyReport | null,
+  onInspectOutfall: (uid: string) => void
+): void {
+  const root = document.getElementById("forensics-content")!;
+  if (!fa && !anomaly) {
+    root.innerHTML = `<div class="info-card">Forensic audit and ML anomaly bundles could not be loaded.</div>`;
+    return;
+  }
+
+  let faHtml = "";
+  if (fa) {
+    const dry = fa.weather_breakdown["dry_day"] ?? 0;
+    const storm = fa.weather_breakdown["storm"] ?? 0;
+    const lowRain = fa.weather_breakdown["low_rain"] ?? 0;
+    const infTail = fa.weather_breakdown["infiltration_tail"] ?? 0;
+    const unknown = fa.weather_breakdown["unknown"] ?? 0;
+    const totalEv = Math.max(1, fa.live_events_analyzed);
+    const matched = totalEv - unknown;
+    const matchedPct = ((matched / totalEv) * 100).toFixed(1);
+    const unknownPct = ((unknown / totalEv) * 100).toFixed(1);
+
+    const segPct = (n: number) => `${((n / totalEv) * 100).toFixed(2)}%`;
+
+    faHtml = `
+      <div class="table-card">
+        <div class="card-head">
+          <h2>Live Forensic Audit &amp; UK Annual Return Cross-Walk</h2>
+          <span class="scope-badge">All 11 WaSCs &middot; ${fa.live_events_analyzed.toLocaleString()} reconstructed events</span>
+        </div>
+        <div class="kpi-strip">
+          <div class="kpi">
+            <div class="kpi-label">UK Cross-Walk Matched ${explainBtn("ea_crosswalk")}</div>
+            <div class="kpi-value">${fa.ea_crosswalk_matched.toLocaleString()} (${fa.ea_crosswalk_pct}%)</div>
+            <div class="kpi-sub">of ${fa.total_live_assets.toLocaleString()} live assets</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Weather Matched ${explainBtn("weather_attribution")}</div>
+            <div class="kpi-value" style="color:var(--teal)">${matched.toLocaleString()} (${matchedPct}%)</div>
+            <div class="kpi-sub">${unknown.toLocaleString()} unmatched (${unknownPct}%)</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Dry-Day Events ${explainBtn("flag_dry_day")}</div>
+            <div class="kpi-value" style="color:var(--red)">${dry.toLocaleString()}</div>
+            <div class="kpi-sub">${((dry / Math.max(1, matched)) * 100).toFixed(1)}% of weather-matched</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Storm / Low-Rain / Infil. ${explainBtn("weather_attribution")}</div>
+            <div class="kpi-value" style="color:var(--accent)">${storm.toLocaleString()} / ${lowRain.toLocaleString()} / ${infTail.toLocaleString()}</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Coastal &ge;1 Tidal Cycle ${explainBtn("m2_tidal_cycle")}</div>
+            <div class="kpi-value" style="color:var(--amber)">${fa.coastal_events_spanning_full_tidal_cycle.toLocaleString()} / ${fa.coastal_events_analyzed.toLocaleString()}</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Storm Blackouts (-1 in Rain) ${explainBtn("storm_blackout")}</div>
+            <div class="kpi-value" style="color:var(--purple)">${fa.storm_blackouts_detected.toLocaleString()}</div>
+          </div>
+        </div>
+
+        <div class="breakdown-wrap">
+          <div class="breakdown-head">
+            <span>Event Weather Denominator (${fa.live_events_analyzed.toLocaleString()} events)</span>
+            <span>Unmatched share ${explainBtn("weather_unknown")}</span>
+          </div>
+          <div class="stacked-bar" role="img" aria-label="Weather breakdown: ${storm} storm, ${lowRain} low rain, ${dry} dry day, ${infTail} infiltration tail, ${unknown} unmatched">
+            <span style="width:${segPct(storm)};background:var(--accent)" title="Storm: ${storm.toLocaleString()}"></span>
+            <span style="width:${segPct(lowRain)};background:var(--amber)" title="Low Rain: ${lowRain.toLocaleString()}"></span>
+            <span style="width:${segPct(dry)};background:var(--red)" title="Dry-Day: ${dry.toLocaleString()}"></span>
+            <span style="width:${segPct(infTail)};background:var(--teal)" title="Infiltration Tail: ${infTail.toLocaleString()}"></span>
+            <span style="width:${segPct(unknown)};background:var(--border)" title="Unmatched: ${unknown.toLocaleString()}"></span>
+          </div>
+          <div class="stacked-legend">
+            <span><i class="legend-swatch" style="background:var(--accent)"></i>Storm (${storm.toLocaleString()})</span>
+            <span><i class="legend-swatch" style="background:var(--amber)"></i>Low Rain (${lowRain.toLocaleString()})</span>
+            <span><i class="legend-swatch" style="background:var(--red)"></i>Dry-Day (${dry.toLocaleString()})</span>
+            <span><i class="legend-swatch" style="background:var(--teal)"></i>Infil. Tail (${infTail.toLocaleString()})</span>
+            <span><i class="legend-swatch" style="background:var(--border)"></i>Unmatched (${unknown.toLocaleString()} &middot; ${unknownPct}%)</span>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  let mlHtml = "";
+  if (anomaly) {
+    const roc = anomaly.validation_metrics?.roc_auc;
+    const brier = anomaly.validation_metrics?.brier;
+    const titleCo = COMPANY_LABELS[anomaly.company] ?? anomaly.company;
+    mlHtml = `
+      <div class="table-card">
+        <div class="card-head">
+          <h2>ML Sensor-Health Scorecard (${escapeHtml(titleCo)})</h2>
+          <span class="scope-badge">Pilot Scope: ${escapeHtml(titleCo)} &middot; ${anomaly.assets_modeled.toLocaleString()} assets &middot; ${anomaly.days}-day temporal split</span>
+        </div>
+        <div class="kpi-strip">
+          <div class="kpi">
+            <div class="kpi-label">Held-Out ROC-AUC ${explainBtn("ml_roc_auc")}</div>
+            <div class="kpi-value" style="color:var(--teal)">${roc !== undefined ? roc.toFixed(4) : "&mdash;"}</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Brier Score ${explainBtn("ml_brier")}</div>
+            <div class="kpi-value">${brier !== undefined ? brier.toFixed(4) : "&mdash;"}</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Assets Modeled</div>
+            <div class="kpi-value">${anomaly.assets_modeled.toLocaleString()}</div>
+            <div class="kpi-sub">${anomaly.panel_rows.toLocaleString()} hourly rows</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">False-Positive Hrs ${explainBtn("ml_false_positive")}</div>
+            <div class="kpi-value" style="color:var(--amber)">${anomaly.suspected_false_positive_hours.toLocaleString()}</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">False-Negative Hrs ${explainBtn("ml_false_negative")}</div>
+            <div class="kpi-value" style="color:var(--red)">${anomaly.suspected_false_negative_hours.toLocaleString()}</div>
+          </div>
+        </div>
+        <div class="card-grid" style="margin:0">
+          <div class="info-card" style="margin-bottom:0">
+            <h3 style="margin-top:0">Top Suspected False-Positive Outfalls ${explainBtn("ml_false_positive")}</h3>
+            <div id="ml-fp-table"></div>
+          </div>
+          <div class="info-card" style="margin-bottom:0">
+            <h3 style="margin-top:0">Top Suspected False-Negative Outfalls ${explainBtn("ml_false_negative")}</h3>
+            <div id="ml-fn-table"></div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  root.innerHTML = faHtml + mlHtml;
+
+  if (anomaly) {
+    const formatSite = (r: { asset_uid: string; site_name: string }) => {
+      const clean = (r.site_name ?? "").trim();
+      const shortId = r.asset_uid.split(":")[1] ?? r.asset_uid;
+      if (!clean || clean.toUpperCase() === "N/A") {
+        return `<span class="muted-inline">Unlabelled outfall</span> <code>${escapeHtml(shortId)}</code>`;
+      }
+      return `${escapeHtml(clean)} <span class="muted-inline">(${escapeHtml(shortId)})</span>`;
+    };
+
+    const renderMlTable = (
+      elId: string,
+      rows: Array<{ asset_uid: string; site_name: string; flagged_hours: number }>,
+      emptyMsg: string
+    ) => {
+      renderSortableTable(document.getElementById(elId)!, {
+        rows,
+        initialSort: { key: "flagged_hours", dir: "desc" },
+        emptyMessage: emptyMsg,
+        columns: [
+          {
+            key: "site",
+            label: "Outfall",
+            sortValue: (r) => r.site_name || r.asset_uid,
+            render: (r) => formatSite(r),
+          },
+          {
+            key: "flagged_hours",
+            label: "Flagged Hrs",
+            align: "right",
+            sortValue: (r) => r.flagged_hours,
+            render: (r) => `${r.flagged_hours.toLocaleString()} h`,
+          },
+          {
+            key: "action",
+            label: "Map",
+            align: "right",
+            render: (r) =>
+              `<button type="button" class="btn-ghost btn-xs inspect-outfall-btn" data-uid="${escapeHtml(r.asset_uid)}">Inspect &rarr;</button>`,
+          },
+        ],
+      });
+    };
+
+    renderMlTable(
+      "ml-fp-table",
+      anomaly.top_suspected_false_positives,
+      "No dry-weather false-positive hours flagged."
+    );
+    renderMlTable(
+      "ml-fn-table",
+      anomaly.top_suspected_false_negatives,
+      "No storm false-negative hours flagged."
+    );
+
+    root.querySelectorAll<HTMLButtonElement>(".inspect-outfall-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const uid = btn.dataset.uid;
+        if (uid) onInspectOutfall(uid);
+      });
+    });
+  }
 }
 
 function renderReaudit(data: LegacyReaudit): void {
   const root = document.getElementById("reaudit-content")!;
   let currentMode: "onset" | "active_under24" | "not_genuine" = "onset";
 
-  const drawChart = () => {
-    const container = document.getElementById("diurnal-chart-box")!;
-    if (currentMode === "onset") {
-      container.innerHTML = renderDiurnalSvg(
-        data.diurnal["Genuine"]["under_24h"],
-        "onset_count",
-        "#38bdf8",
-        "Genuine Spills (<24h) — Onset Count by UK Local Hour (Europe/London)"
-      );
-    } else if (currentMode === "active_under24") {
-      container.innerHTML = renderDiurnalSvg(
-        data.diurnal["Genuine"]["under_24h"],
-        "active_minutes",
-        "#14b8a6",
-        "Genuine Spills (<24h) — Active Minutes by UK Local Hour (Europe/London)"
-      );
-    } else {
-      container.innerHTML = renderDiurnalSvg(
-        data.diurnal["Not Genuine"]["all_durations"],
-        "onset_count",
-        "#ef4444",
-        "Not Genuine (False Alarms) — Onset Count by UK Local Hour"
-      );
-    }
-  };
-
   root.innerHTML = `
+    <div class="card-head" style="margin-bottom:0.75rem">
+      <h2 style="margin:0">2020&ndash;2023 Southern Water Beachbuoy Forensic Re-Audit</h2>
+      <span class="scope-badge">${data.unique_events.toLocaleString()} deduplicated events &middot; ${data.receptor_rows.toLocaleString()} receptor rows</span>
+    </div>
+
     <div class="kpi-strip">
-      <div class="kpi"><div class="kpi-label">Original CSO-all-meta.json</div><div class="kpi-value">${data.original_cso_all_meta_minutes.toLocaleString()} min</div></div>
-      <div class="kpi"><div class="kpi-label">True Genuine Outfall Mins</div><div class="kpi-value" style="color:var(--teal)">${Math.round(data.corrected_genuine_outfall_minutes).toLocaleString()} min</div></div>
-      <div class="kpi"><div class="kpi-label">historicSpillsList Inflation</div><div class="kpi-value" style="color:var(--amber)">+${data.historic_spills_inflation_pct}%</div></div>
-      <div class="kpi"><div class="kpi-label">100% False-Alarm Outfalls</div><div class="kpi-value" style="color:var(--red)">${data.hundred_pct_false_alarm_outfalls_count}</div></div>
+      <div class="kpi">
+        <div class="kpi-label">Original CSO-all-meta.json</div>
+        <div class="kpi-value">${data.original_cso_all_meta_minutes.toLocaleString()} min</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">True Genuine Outfall Mins</div>
+        <div class="kpi-value" style="color:var(--teal)">${Math.round(data.corrected_genuine_outfall_minutes).toLocaleString()} min</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">historicSpillsList Inflation ${explainBtn("cso_meta_inflation")}</div>
+        <div class="kpi-value" style="color:var(--amber)">+${data.historic_spills_inflation_pct}%</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">100% False-Alarm Outfalls ${explainBtn("false_alarm_outfalls")}</div>
+        <div class="kpi-value" style="color:var(--red)">${data.hundred_pct_false_alarm_outfalls_count}</div>
+      </div>
     </div>
 
     <div class="chart-card">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.75rem">
-        <h2 style="margin:0">Corrected BST/GMT-Safe Diurnal Profiles</h2>
-        <div class="status-pills" id="diurnal-mode">
-          <button class="pill active" data-mode="onset">Genuine Onsets (&lt;24h)</button>
-          <button class="pill" data-mode="active_under24">Genuine Active Mins (&lt;24h)</button>
-          <button class="pill" data-mode="not_genuine">Not Genuine Onsets</button>
+      <div class="card-head">
+        <h2>Corrected BST/GMT-Safe Diurnal Profiles</h2>
+        <div class="segmented" id="diurnal-mode" role="radiogroup" aria-label="Select diurnal profile">
+          <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-mode="onset">Genuine Onsets (&lt;24h)</button>
+          <button type="button" class="seg-btn" role="radio" aria-checked="false" data-mode="active_under24">Genuine Active Mins (&lt;24h)</button>
+          <button type="button" class="seg-btn" role="radio" aria-checked="false" data-mode="not_genuine">Not Genuine Onsets</button>
         </div>
       </div>
       <div id="diurnal-chart-box"></div>
     </div>
 
     <div class="table-card">
-      <h2>Status Breakdown (Deduplicated ${data.unique_events.toLocaleString()} Events; ${data.receptor_rows.toLocaleString()} Receptor Rows Normalized)</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Status</th>
-            <th class="num">Events</th>
-            <th class="num">Outfall Minutes</th>
-            <th class="num">Mean (min)</th>
-            <th class="num">Max (min)</th>
-            <th class="num">Ongoing Truncated</th>
-            <th class="num">Year-End Clipped</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${data.status_summary
-            .map(
-              (s) => `
-            <tr>
-              <td>${s.status_current}</td>
-              <td class="num">${s.event_count.toLocaleString()}</td>
-              <td class="num">${Math.round(s.total_minutes).toLocaleString()}</td>
-              <td class="num">${s.mean_minutes.toFixed(1)}</td>
-              <td class="num">${Math.round(s.max_minutes).toLocaleString()}</td>
-              <td class="num">${s.ongoing_truncated}</td>
-              <td class="num">${s.year_end_truncated}</td>
-            </tr>`
-            )
-            .join("")}
-        </tbody>
-      </table>
+      <h2>Status Breakdown (Deduplicated ${data.unique_events.toLocaleString()} Events)</h2>
+      <div id="reaudit-status-table"></div>
+    </div>
+
+    <div class="table-card">
+      <div class="card-head">
+        <h2>100% False-Alarm Outfalls (${data.hundred_pct_false_alarm_outfalls.length}) ${explainBtn("false_alarm_outfalls")}</h2>
+        <span class="card-hint">Outfalls where 100% of reported events were reclassified Not Genuine</span>
+      </div>
+      <div id="reaudit-false-alarms-table"></div>
     </div>
   `;
 
+  const drawChart = () => {
+    const container = document.getElementById("diurnal-chart-box")!;
+    if (currentMode === "onset") {
+      container.innerHTML = renderDiurnalChartSvg({
+        bins: data.diurnal["Genuine"]["under_24h"],
+        metric: "onset_count",
+        color: "var(--accent)",
+        title: "Genuine Spills (<24h) — Onset Count by UK Local Hour (Europe/London)",
+        yUnit: "Onsets",
+      });
+    } else if (currentMode === "active_under24") {
+      container.innerHTML = renderDiurnalChartSvg({
+        bins: data.diurnal["Genuine"]["under_24h"],
+        metric: "active_minutes",
+        color: "var(--teal)",
+        title: "Genuine Spills (<24h) — Active Minutes by UK Local Hour (Europe/London)",
+        yUnit: "Minutes",
+      });
+    } else {
+      container.innerHTML = renderDiurnalChartSvg({
+        bins: data.diurnal["Not Genuine"]["all_durations"],
+        metric: "onset_count",
+        color: "var(--red)",
+        title: "Not Genuine (False Alarms) — Onset Count by UK Local Hour",
+        yUnit: "Onsets",
+      });
+    }
+    wireChartInteractivity(container);
+  };
+
   drawChart();
-  document.querySelectorAll<HTMLButtonElement>("#diurnal-mode .pill").forEach((btn) => {
+  document.querySelectorAll<HTMLButtonElement>("#diurnal-mode .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       currentMode = btn.dataset.mode as typeof currentMode;
-      document
-        .querySelectorAll("#diurnal-mode .pill")
-        .forEach((b) => b.classList.toggle("active", b === btn));
+      document.querySelectorAll("#diurnal-mode .seg-btn").forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-checked", String(active));
+      });
       drawChart();
     });
+  });
+
+  renderSortableTable(document.getElementById("reaudit-status-table")!, {
+    rows: data.status_summary,
+    initialSort: { key: "event_count", dir: "desc" },
+    columns: [
+      {
+        key: "status_current",
+        label: "Status",
+        sortValue: (s) => s.status_current,
+        render: (s) => escapeHtml(s.status_current),
+      },
+      {
+        key: "event_count",
+        label: "Events",
+        align: "right",
+        sortValue: (s) => s.event_count,
+        render: (s) => s.event_count.toLocaleString(),
+      },
+      {
+        key: "total_minutes",
+        label: "Outfall Minutes",
+        align: "right",
+        sortValue: (s) => s.total_minutes,
+        render: (s) => Math.round(s.total_minutes).toLocaleString(),
+      },
+      {
+        key: "mean_minutes",
+        label: "Mean (min)",
+        align: "right",
+        sortValue: (s) => s.mean_minutes,
+        render: (s) => s.mean_minutes.toFixed(1),
+      },
+      {
+        key: "max_minutes",
+        label: "Max (min)",
+        align: "right",
+        sortValue: (s) => s.max_minutes,
+        render: (s) => Math.round(s.max_minutes).toLocaleString(),
+      },
+      {
+        key: "ongoing_truncated",
+        label: "Ongoing Truncated",
+        align: "right",
+        explainKey: "ongoing_truncated",
+        sortValue: (s) => s.ongoing_truncated,
+        render: (s) => s.ongoing_truncated.toLocaleString(),
+      },
+      {
+        key: "year_end_truncated",
+        label: "Year-End Clipped",
+        align: "right",
+        explainKey: "year_end_clipped",
+        sortValue: (s) => s.year_end_truncated,
+        render: (s) => s.year_end_truncated.toLocaleString(),
+      },
+    ],
+  });
+
+  renderSortableTable(document.getElementById("reaudit-false-alarms-table")!, {
+    rows: data.hundred_pct_false_alarm_outfalls,
+    initialSort: { key: "not_genuine_minutes", dir: "desc" },
+    columns: [
+      {
+        key: "outfall_name",
+        label: "Outfall Name",
+        sortValue: (r) => r.outfall_name,
+        render: (r) => escapeHtml(r.outfall_name),
+      },
+      {
+        key: "not_genuine_events",
+        label: "False-Alarm Events",
+        align: "right",
+        sortValue: (r) => r.not_genuine_events,
+        render: (r) => r.not_genuine_events.toLocaleString(),
+      },
+      {
+        key: "not_genuine_minutes",
+        label: "Reported Minutes (Reclassified)",
+        align: "right",
+        sortValue: (r) => r.not_genuine_minutes,
+        render: (r) => `${Math.round(r.not_genuine_minutes).toLocaleString()} min`,
+      },
+    ],
   });
 }
 
 function renderCoastalStudy(data: CoastalStudy): void {
   const root = document.getElementById("coastal-content")!;
-  let mode: "dry" | "storm" = "dry";
-  const draw = () => {
-    const box = document.getElementById("coastal-diurnal-box")!;
-    box.innerHTML =
-      mode === "dry"
-        ? renderDiurnalSvg(
-            data.diurnal_dry_day_u24,
-            "onset_count",
-            "#ef4444",
-            `Dry-Day Genuine Spills (<24h) — Onset Peak at ${data.dry_day_genuine_u24_peak_hour_uk} UK`
-          )
-        : renderDiurnalSvg(
-            data.diurnal_storm_u24,
-            "onset_count",
-            "#38bdf8",
-            `Storm Genuine Spills (<24h) — Onset Peak at ${data.storm_genuine_u24_peak_hour_uk} UK`
-          );
-  };
+  let mode: "compare" | "dry" | "storm" = "compare";
 
   const bwq = data.solent_bwq_linkage;
+  const hasBwq = bwq.total_samples_2021_2023 > 0;
+  const ge2Sub =
+    data.non_impacting_ge_2_cycle_hours !== null && data.non_impacting_ge_2_cycle_hours !== undefined
+      ? `${Math.round(data.non_impacting_ge_2_cycle_hours).toLocaleString()} hrs total`
+      : "Each &ge;24.8 hrs duration";
+
+  const bwqValueHtml = hasBwq
+    ? `<div class="kpi-value" style="color:var(--teal)">${bwq.post_spill_median_ecoli ?? "&mdash;"} vs ${bwq.baseline_median_ecoli ?? "&mdash;"} <span class="kpi-unit">cfu/100ml</span></div>
+       <div class="kpi-sub">n = ${bwq.post_spill_48h_samples} post-spill / ${bwq.baseline_samples} baseline</div>`
+    : `<div class="kpi-value kpi-muted">No EA samples cached</div>
+       <div class="kpi-sub">n = 0 samples (2021&ndash;2023)</div>`;
+
   root.innerHTML = `
+    <div class="card-head" style="margin-bottom:0.75rem">
+      <h2 style="margin:0">Coastal &amp; Solent Deep-Dive (ERA5 Rainfall + M2 Tides)</h2>
+      <span class="scope-badge">Southern Water Coastal Sectors &middot; 2020&ndash;2023 &middot; ${data.total_events_analyzed.toLocaleString()} events</span>
+    </div>
+
     <div class="kpi-strip">
-      <div class="kpi"><div class="kpi-label">Dry-Day Genuine Spills</div><div class="kpi-value" style="color:var(--red)">${data.genuine_dry_day_count.toLocaleString()} (${data.genuine_dry_day_pct}%)</div></div>
-      <div class="kpi"><div class="kpi-label">"Non-Impacting" &ge;1 Tidal Cycle</div><div class="kpi-value" style="color:var(--amber)">${data.non_impacting_ge_1_tidal_cycle.toLocaleString()} / ${data.non_impacting_total.toLocaleString()} (${data.non_impacting_ge_1_tidal_cycle_pct}%)</div></div>
-      <div class="kpi"><div class="kpi-label">"Non-Impacting" &ge;2 Cycles</div><div class="kpi-value">${data.non_impacting_ge_2_tidal_cycles.toLocaleString()} (${Math.round(data.non_impacting_ge_1_cycle_hours).toLocaleString()} hrs)</div></div>
-      <div class="kpi"><div class="kpi-label">Solent E. coli (&le;48h Post-Spill vs Base)</div><div class="kpi-value" style="color:var(--teal)">${bwq.post_spill_median_ecoli ?? "—"} vs ${bwq.baseline_median_ecoli ?? "—"}</div></div>
+      <div class="kpi">
+        <div class="kpi-label">Dry-Day Genuine Spills ${explainBtn("flag_dry_day")}</div>
+        <div class="kpi-value" style="color:var(--red)">${data.genuine_dry_day_count.toLocaleString()} (${data.genuine_dry_day_pct}%)</div>
+        <div class="kpi-sub">of ${data.genuine_events.toLocaleString()} genuine spills</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">&ldquo;Non-Impacting&rdquo; &ge;1 Tidal Cycle ${explainBtn("non_impacting_claim")}</div>
+        <div class="kpi-value" style="color:var(--amber)">${data.non_impacting_ge_1_tidal_cycle.toLocaleString()} / ${data.non_impacting_total.toLocaleString()} (${data.non_impacting_ge_1_tidal_cycle_pct}%)</div>
+        <div class="kpi-sub">${Math.round(data.non_impacting_ge_1_cycle_hours).toLocaleString()} hrs total (&ge;12.42h ea)</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">&ldquo;Non-Impacting&rdquo; &ge;2 Cycles ${explainBtn("m2_tidal_cycle")}</div>
+        <div class="kpi-value">${data.non_impacting_ge_2_tidal_cycles.toLocaleString()} events</div>
+        <div class="kpi-sub">${ge2Sub}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Solent E. coli (&le;48h vs Base) ${explainBtn("solent_bwq")}</div>
+        ${bwqValueHtml}
+      </div>
     </div>
 
     <div class="chart-card">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.75rem">
-        <h2 style="margin:0">Morning Behavioral Peak: Dry-Day vs. Storm Onsets (2020–2023 ERA5)</h2>
-        <div class="status-pills" id="coastal-mode">
-          <button class="pill active" data-cmode="dry">Dry-Day Genuine (&lt;24h)</button>
-          <button class="pill" data-cmode="storm">Storm Genuine (&lt;24h)</button>
+      <div class="card-head">
+        <h2>Morning Behavioral Peak: Dry-Day vs. Storm Onsets ${explainBtn("morning_peak")}</h2>
+        <div class="segmented" id="coastal-mode" role="radiogroup" aria-label="Coastal diurnal view">
+          <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-cmode="compare">Compare (% of day)</button>
+          <button type="button" class="seg-btn" role="radio" aria-checked="false" data-cmode="dry">Dry-Day (count)</button>
+          <button type="button" class="seg-btn" role="radio" aria-checked="false" data-cmode="storm">Storm (count)</button>
         </div>
       </div>
       <div id="coastal-diurnal-box"></div>
@@ -339,44 +774,110 @@ function renderCoastalStudy(data: CoastalStudy): void {
 
     <div class="table-card">
       <h2>Southern Water Coastal Sectors (ERA5 Hourly Rainfall + M2 Tidal Persistence)</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Coastal Sector</th>
-            <th class="num">Genuine Events</th>
-            <th class="num">Genuine Hours</th>
-            <th class="num">Dry-Day</th>
-            <th class="num">Storm</th>
-            <th class="num">&ge;1 Tidal Cycle</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${data.sectors
-            .map(
-              (s) => `
-            <tr>
-              <td><code>${s.sector}</code></td>
-              <td class="num">${s.genuine_events.toLocaleString()}</td>
-              <td class="num">${s.genuine_hours.toLocaleString()}</td>
-              <td class="num" style="color:var(--red)">${s.dry_day_events.toLocaleString()}</td>
-              <td class="num">${s.storm_events.toLocaleString()}</td>
-              <td class="num" style="color:var(--amber)">${s.ge_1_tidal_cycle.toLocaleString()}</td>
-            </tr>`
-            )
-            .join("")}
-        </tbody>
-      </table>
+      <div id="coastal-sectors-table"></div>
     </div>
   `;
+
+  const draw = () => {
+    const box = document.getElementById("coastal-diurnal-box")!;
+    if (mode === "compare") {
+      box.innerHTML = renderDiurnalComparisonSvg({
+        binsA: data.diurnal_dry_day_u24,
+        labelA: `Dry-Day (n=${data.genuine_dry_day_count.toLocaleString()})`,
+        colorA: "var(--red)",
+        binsB: data.diurnal_storm_u24,
+        labelB: "Storm (<24h)",
+        colorB: "var(--accent)",
+        title: `Dry-Day vs. Storm Onsets (% of daily total) — Both peak at ${data.dry_day_genuine_u24_peak_hour_uk.slice(0, 2)}:00 UK`,
+      });
+    } else if (mode === "dry") {
+      box.innerHTML = renderDiurnalChartSvg({
+        bins: data.diurnal_dry_day_u24,
+        metric: "onset_count",
+        color: "var(--red)",
+        title: `Dry-Day Genuine Spills (<24h) — Onset Peak at ${data.dry_day_genuine_u24_peak_hour_uk.slice(0, 2)}:00 UK`,
+        yUnit: "Onsets",
+      });
+    } else {
+      box.innerHTML = renderDiurnalChartSvg({
+        bins: data.diurnal_storm_u24,
+        metric: "onset_count",
+        color: "var(--accent)",
+        title: `Storm Genuine Spills (<24h) — Onset Peak at ${data.storm_genuine_u24_peak_hour_uk.slice(0, 2)}:00 UK`,
+        yUnit: "Onsets",
+      });
+    }
+    wireChartInteractivity(box);
+  };
+
   draw();
-  document.querySelectorAll<HTMLButtonElement>("#coastal-mode .pill").forEach((btn) => {
+  document.querySelectorAll<HTMLButtonElement>("#coastal-mode .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       mode = btn.dataset.cmode as typeof mode;
-      document
-        .querySelectorAll("#coastal-mode .pill")
-        .forEach((b) => b.classList.toggle("active", b === btn));
+      document.querySelectorAll("#coastal-mode .seg-btn").forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-checked", String(active));
+      });
       draw();
     });
+  });
+
+  renderSortableTable(document.getElementById("coastal-sectors-table")!, {
+    rows: data.sectors,
+    initialSort: { key: "genuine_events", dir: "desc" },
+    columns: [
+      {
+        key: "sector",
+        label: "Coastal Sector",
+        sortValue: (s) => SECTOR_LABELS[s.sector] ?? s.sector,
+        render: (s) => escapeHtml(SECTOR_LABELS[s.sector] ?? s.sector),
+      },
+      {
+        key: "genuine_events",
+        label: "Genuine Events",
+        align: "right",
+        sortValue: (s) => s.genuine_events,
+        render: (s) => s.genuine_events.toLocaleString(),
+      },
+      {
+        key: "genuine_hours",
+        label: "Genuine Hours",
+        align: "right",
+        sortValue: (s) => s.genuine_hours,
+        render: (s) => s.genuine_hours.toLocaleString(),
+      },
+      {
+        key: "dry_day_events",
+        label: "Dry-Day",
+        align: "right",
+        sortValue: (s) => s.dry_day_events,
+        render: (s) => `<span style="color:var(--red)">${s.dry_day_events.toLocaleString()}</span>`,
+      },
+      {
+        key: "dry_pct",
+        label: "Dry-Day %",
+        align: "right",
+        sortValue: (s) => (s.dry_day_events / Math.max(1, s.genuine_events)) * 100,
+        render: (s) => `${((s.dry_day_events / Math.max(1, s.genuine_events)) * 100).toFixed(1)}%`,
+      },
+      {
+        key: "storm_events",
+        label: "Storm",
+        align: "right",
+        sortValue: (s) => s.storm_events,
+        render: (s) => s.storm_events.toLocaleString(),
+      },
+      {
+        key: "ge_1_tidal_cycle",
+        label: "≥1 Tidal Cycle",
+        align: "right",
+        explainKey: "m2_tidal_cycle",
+        sortValue: (s) => s.ge_1_tidal_cycle,
+        render: (s) =>
+          `<span style="color:var(--amber)">${s.ge_1_tidal_cycle.toLocaleString()}</span> <span class="muted-inline">(${((s.ge_1_tidal_cycle / Math.max(1, s.genuine_events)) * 100).toFixed(1)}%)</span>`,
+      },
+    ],
   });
 }
 
@@ -387,69 +888,56 @@ function renderEATrends(data: EATrends): void {
   ).sort((a, b) => a.localeCompare(b));
 
   let selectedCompany = "all";
-  let selectedMetric: "active_minutes" | "onset_count" = "active_minutes";
+  let selectedNorm: "totals" | "per_monitor" = "totals";
+  let selectedMetric: "hours" | "spills" = "hours";
 
   root.innerHTML = `
     <div class="chart-card">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:0.75rem">
-        <h2 style="margin:0" id="trend-chart-heading">UK Annual Audited Storm Overflow Hours (2021–2025)</h2>
-        <div class="filter-bar" style="margin-bottom:0">
+      <div class="card-head">
+        <div>
+          <h2 style="margin:0" id="trend-chart-heading">UK Annual Audited Storm Overflow Hours (2021&ndash;2025)</h2>
+          <p class="footnote" style="margin:0.25rem 0 0">
+            England EA (2021&ndash;2025), Scotland SEPA (2021&ndash;2025), Wales NRW (2023&ndash;2025).
+            ${explainBtn("coverage_shift_2023")}
+          </p>
+        </div>
+        <div class="trends-controls">
           <select id="trend-company-select" aria-label="Select water company for 5-year trend">
             <option value="all">All UK (England + Wales + Scotland)</option>
-            ${companies.map((c) => `<option value="${c}">${c}</option>`).join("")}
+            ${companies.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("")}
           </select>
-          <div class="status-pills" id="trend-metric-pills">
-            <button class="pill active" data-tmetric="active_minutes">Spill Hours</button>
-            <button class="pill" data-tmetric="onset_count">12/24h Spill Counts</button>
+          <div class="segmented" id="trend-norm-pills" role="radiogroup" aria-label="Normalization mode">
+            <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-tnorm="totals">Totals</button>
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tnorm="per_monitor">Per Monitor</button>
+          </div>
+          <div class="segmented" id="trend-metric-pills" role="radiogroup" aria-label="Metric">
+            <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-tmetric="hours">Spill Hours</button>
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tmetric="spills">12/24h Spills</button>
           </div>
         </div>
       </div>
       <div id="trend-chart-box"></div>
-      <p class="footnote">
-        Coverage: England EA (2021–2025), Scottish Water / SEPA &amp; Rivers Trust (2021–2025), Wales NRW / Rivers Trust (2023–2025).
-      </p>
     </div>
 
     <div class="table-card">
-      <h2 id="trend-year-heading">Year-by-Year Breakdown — All UK</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Year</th>
-            <th class="num">Assets</th>
-            <th class="num">12/24h Spills</th>
-            <th class="num">Total Hours</th>
-            <th class="num">Mean EDM Uptime %</th>
-          </tr>
-        </thead>
-        <tbody id="trend-year-tbody"></tbody>
-      </table>
+      <h2 id="trend-year-heading">Year-by-Year Breakdown &mdash; All UK</h2>
+      <div id="trend-year-table"></div>
     </div>
 
     <div class="table-card">
-      <h2>Top 20 Westminster Constituencies by Audited Spill Hours (2025)</h2>
-      <table>
-        <thead>
-          <tr><th>Constituency</th><th class="num">Assets</th><th class="num">12/24h Spills</th><th class="num">Total Hours</th></tr>
-        </thead>
-        <tbody>
-          ${data.top_constituencies_2025
-            .map(
-              (c) => `<tr><td>${c.constituency}</td><td class="num">${c.assets}</td><td class="num">${c.total_spills.toLocaleString()}</td><td class="num">${c.total_hours.toLocaleString()}</td></tr>`
-            )
-            .join("")}
-        </tbody>
-      </table>
+      <div class="card-head">
+        <h2 id="trend-const-heading">Top Westminster Constituencies by Audited Spill Hours (2025)</h2>
+        <span id="trend-const-scope" class="scope-badge">National Top-20</span>
+      </div>
+      <div id="trend-const-table"></div>
     </div>
 
     <div class="table-card">
-      <h2 id="trend-outfalls-heading">Top 20 Highest-Spilling Outfalls in UK (2025 Return)</h2>
-      <table>
-        <thead>
-          <tr><th>Outfall</th><th>Company</th><th>Constituency</th><th class="num">Spills</th><th class="num">Hours</th></tr>
-        </thead>
-        <tbody id="trend-outfalls-tbody"></tbody>
-      </table>
+      <div class="card-head">
+        <h2 id="trend-outfalls-heading">Top Highest-Spilling Outfalls (2025 Return)</h2>
+        <span id="trend-outfalls-scope" class="scope-badge">National Top-20</span>
+      </div>
+      <div id="trend-outfalls-table"></div>
     </div>
   `;
 
@@ -463,55 +951,222 @@ function renderEATrends(data: EATrends): void {
             .filter((r) => r.company === selectedCompany)
             .sort((a, b) => a.year - b.year);
 
-    const bins = rows.map((r) => ({
-      label: String(r.year),
-      onset_count: r.total_spills,
-      active_minutes: r.total_hours,
-    }));
+    const isHours = selectedMetric === "hours";
+    const isPerMon = selectedNorm === "per_monitor";
+    const yUnit = isHours
+      ? isPerMon
+        ? "Hrs / Monitor"
+        : "Total Hours"
+      : isPerMon
+        ? "Spills / Monitor"
+        : "12/24h Spills";
+    const metricLabel = isHours
+      ? isPerMon
+        ? "Hours per Monitor"
+        : "Audited Spill Hours"
+      : isPerMon
+        ? "12/24h Spills per Monitor"
+        : "Audited 12/24h Spills";
+    const color = isHours ? "var(--amber)" : "var(--accent)";
 
-    const isHours = selectedMetric === "active_minutes";
-    const metricLabel = isHours ? "Audited Spill Hours" : "Audited 12/24h Spill Counts";
-    const color = isHours ? "#f59e0b" : "#38bdf8";
+    // Detect major (>25%) YoY reporting asset expansion
+    let breakBeforeIndex: number | undefined;
+    let breakLabel: string | undefined;
+    for (let i = 1; i < rows.length; i++) {
+      if (rows[i].assets > rows[i - 1].assets * 1.25) {
+        breakBeforeIndex = i;
+        breakLabel = `${rows[i].year} coverage expansion (+${Math.round(
+          ((rows[i].assets - rows[i - 1].assets) / Math.max(1, rows[i - 1].assets)) * 100
+        )}% assets)`;
+        break;
+      }
+    }
+
+    const chartData = rows.map((r) => {
+      const raw = isHours ? r.total_hours : r.total_spills;
+      const val = isPerMon ? Number((raw / Math.max(1, r.assets)).toFixed(1)) : raw;
+      const perMon = (raw / Math.max(1, r.assets)).toFixed(1);
+      const unitStr = isHours ? "hrs" : "spills";
+      return {
+        label: String(r.year),
+        value: val,
+        readout: `${r.year} · ${Math.round(raw).toLocaleString()} ${unitStr} across ${r.assets.toLocaleString()} monitors (${perMon} ${unitStr}/monitor)`,
+      };
+    });
 
     document.getElementById("trend-chart-heading")!.textContent = `${scopeLabel} — ${metricLabel}`;
-    document.getElementById("trend-chart-box")!.innerHTML = renderDiurnalSvg(
-      bins,
-      selectedMetric,
+    const chartBox = document.getElementById("trend-chart-box")!;
+    chartBox.innerHTML = renderBarChartSvg({
+      data: chartData,
       color,
-      `${scopeLabel} (${metricLabel}, 2021–2025)`
-    );
+      title: `${scopeLabel} (${metricLabel}, ${rows[0]?.year ?? 2021}–${rows[rows.length - 1]?.year ?? 2025})`,
+      yUnit,
+      breakBeforeIndex,
+      breakLabel,
+    });
+    wireChartInteractivity(chartBox);
 
     document.getElementById("trend-year-heading")!.textContent = `Year-by-Year Breakdown — ${scopeLabel}`;
-    document.getElementById("trend-year-tbody")!.innerHTML = rows
-      .map(
-        (r) => `
-        <tr>
-          <td>${r.year}</td>
-          <td class="num">${r.assets.toLocaleString()}</td>
-          <td class="num">${r.total_spills.toLocaleString()}</td>
-          <td class="num">${r.total_hours.toLocaleString()}</td>
-          <td class="num">${r.mean_edm_pct !== null && r.mean_edm_pct !== undefined ? `${r.mean_edm_pct}%` : "—"}</td>
-        </tr>`
-      )
-      .join("");
+    renderSortableTable(document.getElementById("trend-year-table")!, {
+      rows,
+      initialSort: { key: "year", dir: "asc" },
+      columns: [
+        { key: "year", label: "Year", sortValue: (r) => r.year, render: (r) => String(r.year) },
+        {
+          key: "assets",
+          label: "Assets",
+          align: "right",
+          sortValue: (r) => r.assets,
+          render: (r) => r.assets.toLocaleString(),
+        },
+        {
+          key: "total_spills",
+          label: "12/24h Spills",
+          align: "right",
+          explainKey: "spills_12_24h",
+          sortValue: (r) => r.total_spills,
+          render: (r) => r.total_spills.toLocaleString(),
+        },
+        {
+          key: "total_hours",
+          label: "Total Hours",
+          align: "right",
+          sortValue: (r) => r.total_hours,
+          render: (r) => r.total_hours.toLocaleString(),
+        },
+        {
+          key: "spills_per_mon",
+          label: "Spills / Monitor",
+          align: "right",
+          sortValue: (r) => r.total_spills / Math.max(1, r.assets),
+          render: (r) => (r.total_spills / Math.max(1, r.assets)).toFixed(1),
+        },
+        {
+          key: "hours_per_mon",
+          label: "Hrs / Monitor",
+          align: "right",
+          sortValue: (r) => r.total_hours / Math.max(1, r.assets),
+          render: (r) => (r.total_hours / Math.max(1, r.assets)).toFixed(1),
+        },
+        {
+          key: "mean_edm_pct",
+          label: "Mean EDM Uptime %",
+          align: "right",
+          explainKey: "edm_uptime",
+          sortValue: (r) => r.mean_edm_pct ?? -1,
+          render: (r) =>
+            r.mean_edm_pct !== null && r.mean_edm_pct !== undefined
+              ? `${r.mean_edm_pct}%`
+              : "&mdash;",
+        },
+      ],
+    });
 
-    const filteredOutfalls =
+    // Constituencies: use company-scoped map when available
+    const scopedConst =
+      selectedCompany !== "all" ? data.top_constituencies_by_company_2025?.[selectedCompany] : undefined;
+    const constRows = scopedConst ?? data.top_constituencies_2025;
+    document.getElementById("trend-const-heading")!.textContent =
+      selectedCompany !== "all" && scopedConst
+        ? `Top Constituencies in 2025 — ${selectedCompany}`
+        : "Top 20 Westminster Constituencies by Audited Spill Hours (2025)";
+    document.getElementById("trend-const-scope")!.textContent =
+      selectedCompany !== "all" && scopedConst
+        ? `${selectedCompany} Top-${constRows.length}`
+        : "National Top-20 (unfiltered)";
+
+    renderSortableTable(document.getElementById("trend-const-table")!, {
+      rows: constRows,
+      initialSort: { key: "total_hours", dir: "desc" },
+      columns: [
+        {
+          key: "constituency",
+          label: "Constituency",
+          sortValue: (c) => c.constituency,
+          render: (c) => escapeHtml(c.constituency),
+        },
+        {
+          key: "assets",
+          label: "Assets",
+          align: "right",
+          sortValue: (c) => c.assets,
+          render: (c) => c.assets.toLocaleString(),
+        },
+        {
+          key: "total_spills",
+          label: "12/24h Spills",
+          align: "right",
+          sortValue: (c) => c.total_spills,
+          render: (c) => c.total_spills.toLocaleString(),
+        },
+        {
+          key: "total_hours",
+          label: "Total Hours",
+          align: "right",
+          sortValue: (c) => c.total_hours,
+          render: (c) => c.total_hours.toLocaleString(),
+        },
+      ],
+    });
+
+    // Outfalls: use company-scoped map when available
+    const scopedOutfalls =
+      selectedCompany !== "all" ? data.top_outfalls_by_company_2025?.[selectedCompany] : undefined;
+    const outfallRows =
       selectedCompany === "all"
         ? data.top_outfalls_2025
-        : data.top_outfalls_2025.filter((o) => o.company === selectedCompany);
+        : scopedOutfalls ?? data.top_outfalls_2025.filter((o) => o.company === selectedCompany);
+
     document.getElementById("trend-outfalls-heading")!.textContent =
       selectedCompany === "all"
         ? "Top 20 Highest-Spilling Outfalls in UK (2025 Return)"
         : `Top Highest-Spilling Outfalls in 2025 — ${selectedCompany}`;
-    document.getElementById("trend-outfalls-tbody")!.innerHTML =
-      filteredOutfalls.length > 0
-        ? filteredOutfalls
-            .map(
-              (o) =>
-                `<tr><td>${o.site_name}</td><td>${o.company}</td><td>${o.constituency ?? "—"}</td><td class="num">${o.spills ?? "—"}</td><td class="num">${o.hours.toLocaleString()}</td></tr>`
-            )
-            .join("")
-        : `<tr><td colspan="5" style="color:var(--muted)">No outfalls from ${selectedCompany} in the national top-20 list.</td></tr>`;
+    document.getElementById("trend-outfalls-scope")!.textContent =
+      selectedCompany === "all"
+        ? "National Top-20"
+        : scopedOutfalls
+          ? `${selectedCompany} Top-${outfallRows.length}`
+          : "Filtered from National Top-20";
+
+    renderSortableTable(document.getElementById("trend-outfalls-table")!, {
+      rows: outfallRows,
+      initialSort: { key: "hours", dir: "desc" },
+      emptyMessage: `No outfalls from ${selectedCompany} in the national top-20 list.`,
+      columns: [
+        {
+          key: "site_name",
+          label: "Outfall",
+          sortValue: (o) => o.site_name,
+          render: (o) => escapeHtml(o.site_name),
+        },
+        {
+          key: "company",
+          label: "Company",
+          sortValue: (o) => o.company,
+          render: (o) => escapeHtml(o.company),
+        },
+        {
+          key: "constituency",
+          label: "Constituency",
+          sortValue: (o) => o.constituency ?? "",
+          render: (o) => escapeHtml(o.constituency ?? "—"),
+        },
+        {
+          key: "spills",
+          label: "Spills",
+          align: "right",
+          sortValue: (o) => o.spills ?? -1,
+          render: (o) => (o.spills !== null && o.spills !== undefined ? o.spills.toLocaleString() : "&mdash;"),
+        },
+        {
+          key: "hours",
+          label: "Hours",
+          align: "right",
+          sortValue: (o) => o.hours,
+          render: (o) => formatCompact(o.hours),
+        },
+      ],
+    });
   };
 
   redraw();
@@ -520,138 +1175,264 @@ function renderEATrends(data: EATrends): void {
     selectedCompany = (e.target as HTMLSelectElement).value;
     redraw();
   });
-  document.querySelectorAll<HTMLButtonElement>("#trend-metric-pills .pill").forEach((pill) => {
+  document.querySelectorAll<HTMLButtonElement>("#trend-norm-pills .seg-btn").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      selectedNorm = pill.dataset.tnorm as typeof selectedNorm;
+      document.querySelectorAll("#trend-norm-pills .seg-btn").forEach((p) => {
+        const active = p === pill;
+        p.classList.toggle("active", active);
+        p.setAttribute("aria-checked", String(active));
+      });
+      redraw();
+    });
+  });
+  document.querySelectorAll<HTMLButtonElement>("#trend-metric-pills .seg-btn").forEach((pill) => {
     pill.addEventListener("click", () => {
       selectedMetric = pill.dataset.tmetric as typeof selectedMetric;
-      document
-        .querySelectorAll("#trend-metric-pills .pill")
-        .forEach((p) => p.classList.toggle("active", p === pill));
+      document.querySelectorAll("#trend-metric-pills .seg-btn").forEach((p) => {
+        const active = p === pill;
+        p.classList.toggle("active", active);
+        p.setAttribute("aria-checked", String(active));
+      });
       redraw();
     });
   });
 }
 
 async function boot(): Promise<void> {
-  setupTabs();
-  const map = new ObservatoryMap("map", renderDrawer);
+  const initialTheme = initTheme();
+  initPopovers(jumpToMethod);
+
+  document.querySelectorAll<HTMLButtonElement>(".tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.tab as TabId;
+      if (target && VALID_TABS.has(target)) activateTab(target, true);
+    });
+  });
+
+  const initialRoute = parseRoute();
+  activateTab(initialRoute.tab, false);
+
+  window.addEventListener("hashchange", () => {
+    const nextRoute = parseRoute();
+    if (nextRoute.tab !== activeTab) {
+      activateTab(nextRoute.tab, false);
+    }
+    if (nextRoute.tab === "live" && nextRoute.outfall) {
+      mapInstance?.focusOutfall(nextRoute.outfall);
+    }
+  });
+
+  const map = new ObservatoryMap("map", renderDrawer, initialTheme);
+  mapInstance = map;
+  onThemeChange((resolved) => map.setTheme(resolved));
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeDrawer();
+    }
+  });
+
+  let activeCompany = initialRoute.company ?? "all";
+  let activeStatus: DisplayState | "all" = "all";
+  let activeQuery = "";
+  let dryDayOnly = false;
+  let coastalProtectedOnly = false;
+  let highSpillerOnly = false;
+  let resetAllFiltersFn: (() => void) | null = null;
+
+  const loadingOverlay = document.getElementById("map-loading");
+  const emptyOverlay = document.getElementById("map-empty");
 
   try {
     const [statsRes, geoRes] = await Promise.all([
       fetch("./data/summary_stats.json"),
       fetch("./data/uk_outfalls.geojson"),
     ]);
-    if (statsRes.ok && geoRes.ok) {
-      const stats: SummaryStats = await statsRes.json();
-      const geo: OutfallGeoJSON = await geoRes.json();
-      renderLiveSummary(stats);
-      map.setData(geo);
+    if (!statsRes.ok || !geoRes.ok) {
+      throw new Error(`HTTP ${statsRes.status} / ${geoRes.status}`);
+    }
+    const stats: SummaryStats = await statsRes.json();
+    const geo: OutfallGeoJSON = await geoRes.json();
 
-      let activeCompany = "all";
-      let activeStatus: DisplayState | "all" = "all";
-      let activeQuery = "";
-      let dryDayOnly = false;
-      let coastalProtectedOnly = false;
-      let highSpillerOnly = false;
+    renderFreshnessPill(stats);
+    map.setData(geo);
+    loadingOverlay?.classList.add("hidden");
 
-      const update = (fitCompany = false) =>
-        map.applyFilters(
-          {
-            company: activeCompany,
-            status: activeStatus,
-            query: activeQuery,
-            dryDayOnly,
-            coastalProtectedOnly,
-            highSpillerOnly,
-          },
-          fitCompany
-        );
+    const select = document.getElementById("company-filter") as HTMLSelectElement;
+    stats.companies.forEach((c) => {
+      const opt = document.createElement("option");
+      opt.value = c.company;
+      opt.textContent = `${COMPANY_LABELS[c.company] ?? c.company} (${c.total.toLocaleString()})`;
+      select.appendChild(opt);
+    });
+    if (activeCompany !== "all" && stats.companies.some((c) => c.company === activeCompany)) {
+      select.value = activeCompany;
+    } else {
+      activeCompany = "all";
+    }
 
-      document.getElementById("company-filter")?.addEventListener("change", (e) => {
-        activeCompany = (e.target as HTMLSelectElement).value;
-        update(true);
+    const filterCountEl = document.getElementById("filter-count")!;
+    const resetBtn = document.getElementById("reset-filters")!;
+    const searchInput = document.getElementById("search-box") as HTMLInputElement;
+
+    const update = (fitCompany = false) => {
+      const res = map.applyFilters(
+        {
+          company: activeCompany,
+          status: activeStatus,
+          query: activeQuery,
+          dryDayOnly,
+          coastalProtectedOnly,
+          highSpillerOnly,
+        },
+        fitCompany
+      );
+      const isFiltered =
+        activeCompany !== "all" ||
+        activeStatus !== "all" ||
+        activeQuery.trim().length > 0 ||
+        dryDayOnly ||
+        coastalProtectedOnly ||
+        highSpillerOnly;
+
+      renderLiveKpis(stats, res, isFiltered);
+      filterCountEl.textContent = `Showing ${res.total.toLocaleString()} of ${stats.total_monitors.toLocaleString()} monitors`;
+      resetBtn.classList.toggle("hidden", !isFiltered);
+      emptyOverlay?.classList.toggle("hidden", res.total > 0);
+      renderCompanyTable(stats, activeCompany, setCompany);
+    };
+
+    const setCompany = (company: string) => {
+      activeCompany = company;
+      select.value = company;
+      update(true);
+      document.getElementById("map")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    };
+
+    const resetAll = () => {
+      activeCompany = "all";
+      activeStatus = "all";
+      activeQuery = "";
+      dryDayOnly = false;
+      coastalProtectedOnly = false;
+      highSpillerOnly = false;
+      select.value = "all";
+      searchInput.value = "";
+      document.querySelectorAll<HTMLButtonElement>("#status-pills .seg-btn").forEach((p) => {
+        const isAll = p.dataset.status === "all";
+        p.classList.toggle("active", isAll);
+        p.setAttribute("aria-checked", String(isAll));
       });
-      document.querySelectorAll<HTMLButtonElement>("#status-pills .pill").forEach((pill) => {
-        pill.addEventListener("click", () => {
-          activeStatus = (pill.dataset.status as DisplayState | "all") ?? "all";
-          document
-            .querySelectorAll("#status-pills .pill")
-            .forEach((p) => p.classList.toggle("active", p === pill));
-          update();
+      ["toggle-dry-day", "toggle-coastal", "toggle-high-spiller"].forEach((id) => {
+        const el = document.getElementById(id);
+        el?.classList.remove("active");
+        el?.setAttribute("aria-pressed", "false");
+      });
+      update(true);
+    };
+    resetAllFiltersFn = resetAll;
+
+    select.addEventListener("change", () => {
+      activeCompany = select.value;
+      update(true);
+    });
+    document.querySelectorAll<HTMLButtonElement>("#status-pills .seg-btn").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        activeStatus = (pill.dataset.status as DisplayState | "all") ?? "all";
+        document.querySelectorAll("#status-pills .seg-btn").forEach((p) => {
+          const active = p === pill;
+          p.classList.toggle("active", active);
+          p.setAttribute("aria-checked", String(active));
         });
-      });
-      document.getElementById("toggle-dry-day")?.addEventListener("click", (e) => {
-        dryDayOnly = !dryDayOnly;
-        (e.currentTarget as HTMLElement).classList.toggle("active", dryDayOnly);
         update();
       });
-      document.getElementById("toggle-coastal")?.addEventListener("click", (e) => {
-        coastalProtectedOnly = !coastalProtectedOnly;
-        (e.currentTarget as HTMLElement).classList.toggle("active", coastalProtectedOnly);
+    });
+
+    const wireChip = (id: string, get: () => boolean, set: (v: boolean) => void) => {
+      const btn = document.getElementById(id);
+      btn?.addEventListener("click", () => {
+        const next = !get();
+        set(next);
+        btn.classList.toggle("active", next);
+        btn.setAttribute("aria-pressed", String(next));
         update();
       });
-      document.getElementById("toggle-high-spiller")?.addEventListener("click", (e) => {
-        highSpillerOnly = !highSpillerOnly;
-        (e.currentTarget as HTMLElement).classList.toggle("active", highSpillerOnly);
-        update();
-      });
-      document.getElementById("search-box")?.addEventListener("input", (e) => {
-        activeQuery = (e.target as HTMLInputElement).value;
-        update();
-      });
+    };
+    wireChip("toggle-dry-day", () => dryDayOnly, (v) => (dryDayOnly = v));
+    wireChip("toggle-coastal", () => coastalProtectedOnly, (v) => (coastalProtectedOnly = v));
+    wireChip("toggle-high-spiller", () => highSpillerOnly, (v) => (highSpillerOnly = v));
+
+    searchInput.addEventListener("input", () => {
+      activeQuery = searchInput.value;
+      update();
+    });
+    resetBtn.addEventListener("click", resetAll);
+    document.getElementById("map-empty-reset")?.addEventListener("click", resetAll);
+
+    update(activeCompany !== "all");
+
+    if (initialRoute.outfall) {
+      map.focusOutfall(initialRoute.outfall);
     }
   } catch (err) {
     console.error("Failed to load live bundles:", err);
+    if (loadingOverlay) {
+      loadingOverlay.innerHTML = `<div class="map-overlay-card">Unable to load live UK outfall telemetry. Please refresh or check <code>data/uk_outfalls.geojson</code>.</div>`;
+    }
   }
 
-  try {
-    const faRes = await fetch("./data/forensic_audit.json");
-    if (faRes.ok) {
-      const fa: ForensicAuditSummary = await faRes.json();
-      renderForensicHighlights(fa);
-    }
-  } catch (err) {
-    console.error("Failed to load forensic audit summary:", err);
-  }
+  const inspectOutfall = (uid: string) => {
+    activateTab("live", false);
+    if (resetAllFiltersFn) resetAllFiltersFn();
+    updateHash("live", { outfall: uid });
+    requestAnimationFrame(() => {
+      map.resize();
+      map.focusOutfall(uid);
+      document.getElementById("map")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  };
 
-  try {
-    const aRes = await fetch("./data/anomaly_report.json");
-    if (aRes.ok) {
-      const anomaly: AnomalyReport = await aRes.json();
-      renderAnomalyScorecard(anomaly);
-    }
-  } catch (err) {
-    console.error("Failed to load anomaly report:", err);
-  }
+  let faData: ForensicAuditSummary | null = null;
+  let anomalyData: AnomalyReport | null = null;
+  await Promise.all([
+    fetch("./data/forensic_audit.json")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => (faData = d))
+      .catch(() => null),
+    fetch("./data/anomaly_report.json")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => (anomalyData = d))
+      .catch(() => null),
+  ]);
+  renderForensicsTab(faData, anomalyData, inspectOutfall);
 
-  try {
-    const reRes = await fetch("./data/legacy_reaudit.json");
-    if (reRes.ok) {
-      const reaudit: LegacyReaudit = await reRes.json();
-      renderReaudit(reaudit);
-    }
-  } catch (err) {
-    console.error("Failed to load legacy reaudit bundle:", err);
-  }
+  fetch("./data/legacy_reaudit.json")
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .then((reaudit: LegacyReaudit) => renderReaudit(reaudit))
+    .catch((err) => {
+      console.error("Failed to load legacy reaudit bundle:", err);
+      document.getElementById("reaudit-content")!.innerHTML =
+        `<div class="info-card">Failed to load 2020&ndash;2023 re-audit data.</div>`;
+    });
 
-  try {
-    const cRes = await fetch("./data/coastal_study.json");
-    if (cRes.ok) {
-      const coastal: CoastalStudy = await cRes.json();
-      renderCoastalStudy(coastal);
-    }
-  } catch (err) {
-    console.error("Failed to load coastal study bundle:", err);
-  }
+  fetch("./data/coastal_study.json")
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .then((coastal: CoastalStudy) => renderCoastalStudy(coastal))
+    .catch((err) => {
+      console.error("Failed to load coastal study bundle:", err);
+      document.getElementById("coastal-content")!.innerHTML =
+        `<div class="info-card">Failed to load coastal &amp; Solent study data.</div>`;
+    });
 
-  try {
-    const tRes = await fetch("./data/ea_trends.json");
-    if (tRes.ok) {
-      const trends: EATrends = await tRes.json();
-      renderEATrends(trends);
-    }
-  } catch (err) {
-    console.error("Failed to load EA trends bundle:", err);
-  }
+  fetch("./data/ea_trends.json")
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .then((trends: EATrends) => renderEATrends(trends))
+    .catch((err) => {
+      console.error("Failed to load EA trends bundle:", err);
+      document.getElementById("trends-content")!.innerHTML =
+        `<div class="info-card">Failed to load 5-year UK trends data.</div>`;
+    });
 }
 
 boot();
