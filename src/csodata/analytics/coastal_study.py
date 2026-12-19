@@ -213,7 +213,10 @@ async def _fetch_solent_bwq_samples(
     headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
     samples: list[dict[str, Any]] = []
     async with httpx.AsyncClient(timeout=35.0, headers=headers, follow_redirects=True) as client:
-        bwqs = await fetch_ea_bathing_waters(client, page_size=500)
+        try:
+            bwqs = await fetch_ea_bathing_waters(client, page_size=500)
+        except Exception:  # noqa: BLE001 - graceful fallback on shared-IP 429
+            return []
         targets = [
             b
             for b in bwqs

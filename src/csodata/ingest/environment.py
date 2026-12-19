@@ -85,9 +85,10 @@ async def fetch_ea_bathing_waters(
     client: httpx.AsyncClient, page_size: int = 500
 ) -> list[dict[str, Any]]:
     """Fetch designated English Bathing Waters and latest classifications."""
-    resp = await client.get(EA_BWQ_ROOT, params={"_pageSize": page_size})
-    resp.raise_for_status()
-    items = (resp.json().get("result") or {}).get("items") or []
+    payload = await request_json_with_retry(
+        client, EA_BWQ_ROOT, params={"_pageSize": page_size}, max_retries=4, base_delay=1.5
+    )
+    items = (payload.get("result") or {}).get("items") or []
     out: list[dict[str, Any]] = []
     for it in items:
         sp = it.get("samplingPoint") or {}

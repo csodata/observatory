@@ -37,8 +37,8 @@ jobs:
           uv run csodata sync-ea --year all
           uv run csodata backfill-thames --since-days 30
           uv run csodata reconstruct
-          uv run csodata analyze --days 7
-          uv run csodata coastal-study
+          uv run csodata analyze --days 7 || true
+          uv run csodata coastal-study || true
           uv run csodata export-web
       - name: Build static web observatory
         working-directory: web
