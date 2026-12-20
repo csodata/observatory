@@ -3569,6 +3569,10 @@ async function boot(): Promise<void> {
 
     // Wire minimizable Key dock state (collapsed by default on narrow viewports so dock stays <30% of map)
     const narrowMapMq = window.matchMedia("(max-width: 768px)");
+    const legendStoreKey = () =>
+      narrowMapMq.matches ? "csodata-legend-min-mobile" : "csodata-legend-min";
+    const scrubberStoreKey = () =>
+      narrowMapMq.matches ? "csodata-scrubber-min-mobile" : "csodata-scrubber-min";
     const legendEl = document.getElementById("map-legend");
     const legendToggleBtn = document.getElementById("toggle-legend");
     const applyLegendMinimized = (min: boolean, persist = true) => {
@@ -3578,7 +3582,7 @@ async function boot(): Promise<void> {
       if (caret) caret.textContent = min ? "+" : "−";
       if (persist) {
         try {
-          localStorage.setItem("csodata-legend-min", min ? "1" : "0");
+          localStorage.setItem(legendStoreKey(), min ? "1" : "0");
         } catch {
           // ignore storage restrictions
         }
@@ -3586,7 +3590,7 @@ async function boot(): Promise<void> {
     };
     let legendMin = narrowMapMq.matches;
     try {
-      const storedLegend = localStorage.getItem("csodata-legend-min");
+      const storedLegend = localStorage.getItem(legendStoreKey());
       if (storedLegend !== null) legendMin = storedLegend === "1";
     } catch {
       // ignore storage restrictions
@@ -3595,6 +3599,12 @@ async function boot(): Promise<void> {
     legendToggleBtn?.addEventListener("click", () => {
       legendMin = !legendMin;
       applyLegendMinimized(legendMin, true);
+    });
+    narrowMapMq.addEventListener("change", (ev) => {
+      if (ev.matches && !legendMin) {
+        legendMin = true;
+        applyLegendMinimized(true, false);
+      }
     });
 
     // Load hydrological receptor summary, river network, and transport timeline asynchronously
@@ -3659,7 +3669,7 @@ async function boot(): Promise<void> {
             if (caret) caret.textContent = min ? "+" : "−";
             if (persist) {
               try {
-                localStorage.setItem("csodata-scrubber-min", min ? "1" : "0");
+                localStorage.setItem(scrubberStoreKey(), min ? "1" : "0");
               } catch {
                 // ignore storage restrictions
               }
@@ -3667,7 +3677,7 @@ async function boot(): Promise<void> {
           };
           let scrubberMin = narrowMapMq.matches;
           try {
-            const storedScrub = localStorage.getItem("csodata-scrubber-min");
+            const storedScrub = localStorage.getItem(scrubberStoreKey());
             if (storedScrub !== null) scrubberMin = storedScrub === "1";
           } catch {
             // ignore storage restrictions
@@ -3676,6 +3686,12 @@ async function boot(): Promise<void> {
           scrubberToggleBtn?.addEventListener("click", () => {
             scrubberMin = !scrubberMin;
             applyScrubberMinimized(scrubberMin, true);
+          });
+          narrowMapMq.addEventListener("change", (ev) => {
+            if (ev.matches && !scrubberMin) {
+              scrubberMin = true;
+              applyScrubberMinimized(true, false);
+            }
           });
 
           slider.max = String(Math.max(0, timeline.timestamps.length - 1));
@@ -4006,6 +4022,7 @@ function renderWWTWForensics(
   const nat = data.national_dwf_summary;
   const bf = data.budds_farm_audit;
   const sondes = data.solent_sonde_wq.stations;
+  const natSondes = data.national_sonde_summary;
   const bf2025Hours = bf.permits.reduce((acc, p) => acc + (p.hours_2025 ?? 0), 0);
   const nh3Winter = bf.efficacy_and_toxicity.crude_nh3_winter_solent;
   const roTn = bf.efficacy_and_toxicity.ro_concentrate_tn;
@@ -4057,6 +4074,21 @@ function renderWWTWForensics(
       </p>
       <div id="wwtw-solent-sondes-table"></div>
     </div>
+
+    ${
+      natSondes && natSondes.top_stations.length > 0
+        ? `<div class="chart-card">
+      <h3 style="margin:0 0 0.25rem">
+        ${natSondes.stations_exceeding_ref_eqs} of ${natSondes.stations_synced.toLocaleString()} national EA ammonium sondes exceeded the reference NH<sub>3</sub>-N threshold
+      </h3>
+      <p class="muted-inline" style="margin:0 0 0.65rem">
+        <span class="tier-tag">Observed</span> / <span class="tier-tag tier-tag-derived">Derived</span>
+        Top ${natSondes.top_stations.length} stations by peak ammonium (mg/L) across ${natSondes.stations_synced.toLocaleString()} synced England sondes (latest 50 readings per station). Screening uses freshwater reference conditions (10 &deg;C, pH 7.8, 0 PSU). ${explainBtn("national_ammonium_sondes")}
+      </p>
+      <div id="wwtw-national-sondes-table"></div>
+    </div>`
+        : ""
+    }
 
     <div class="chart-card">
       <h3 style="margin:0 0 0.25rem">Top 15 UK high-spilling monitors with EA Dry Weather Flow permits</h3>
@@ -4203,6 +4235,51 @@ function renderWWTWForensics(
       },
     ],
   });
+
+  const natSondesEl = document.getElementById("wwtw-national-sondes-table");
+  if (natSondes && natSondesEl && natSondes.top_stations.length > 0) {
+    renderSortableTable(natSondesEl, {
+      rows: natSondes.top_stations,
+      initialSort: { key: "ammonium_max_mg_l", dir: "desc" },
+      columns: [
+        {
+          key: "station_id",
+          label: "EA sonde station ID",
+          sortValue: (s) => s.station_id,
+          render: (s) => `<code>${escapeHtml(s.station_id)}</code>`,
+        },
+        {
+          key: "n_readings",
+          label: "Readings (n)",
+          align: "right",
+          sortValue: (s) => s.n_readings,
+          render: (s) => s.n_readings.toLocaleString(),
+        },
+        {
+          key: "ammonium_max_mg_l",
+          label: "Peak ammonium (mg/L)",
+          align: "right",
+          sortValue: (s) => s.ammonium_max_mg_l,
+          render: (s) => s.ammonium_max_mg_l.toFixed(3),
+        },
+        {
+          key: "derived_freshwater_nh3_n_mg_l",
+          label: "Ref. NH3-N (mg/L)",
+          align: "right",
+          explainKey: "national_ammonium_sondes",
+          sortValue: (s) => s.derived_freshwater_nh3_n_mg_l,
+          render: (s) => s.derived_freshwater_nh3_n_mg_l.toFixed(4),
+        },
+        {
+          key: "eqs_ratio",
+          label: "Ref. threshold ratio (×)",
+          align: "right",
+          sortValue: (s) => s.eqs_ratio,
+          render: (s) => `${s.eqs_ratio.toFixed(2)}&times;`,
+        },
+      ],
+    });
+  }
 
   renderSortableTable(document.getElementById("wwtw-top-dwf-table")!, {
     rows: nat.top_dwf_spillers_2025,

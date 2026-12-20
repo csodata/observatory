@@ -527,6 +527,16 @@ export const GLOSSARY = {
       "Applies before near-field marine dilution; stations lacking continuous pH or temperature use Solent reference conditions (pH 8.1, 10 degC, 33 PSU).",
     methodAnchor: "method-wwtw-forensics",
   },
+  national_ammonium_sondes: {
+    title: "National EA ammonium sondes",
+    summary:
+      "Peak ammonium readings from continuous Environment Agency Hydrology API sondes across England, screened against a reference un-ionized ammonia threshold.",
+    formula:
+      "Observed peak ammonium (mg/L) from the latest 50 readings per station, converted via Emerson et al. (1975) at freshwater reference conditions (10 °C, pH 7.8, 0 PSU) and divided by the 0.021 mg/L NH3-N reference threshold (Derived).",
+    caveat:
+      "Reference pH and temperature are applied uniformly because co-located continuous pH/temperature measures are not fetched in the national sample; actual un-ionized NH3-N varies with local conditions and probe calibration. Not a water-safety assessment.",
+    methodAnchor: "method-wwtw-forensics",
+  },
   ro_concentrate_factor: {
     title: "Reverse osmosis concentrate factor",
     summary:

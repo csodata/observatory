@@ -694,4 +694,16 @@ export interface WWTWForensicsBundle {
       used_reference_ph_temp: boolean;
     }>;
   };
+  national_sonde_summary?: {
+    tier: string;
+    stations_synced: number;
+    stations_exceeding_ref_eqs: number;
+    top_stations: Array<{
+      station_id: string;
+      n_readings: number;
+      ammonium_max_mg_l: number;
+      derived_freshwater_nh3_n_mg_l: number;
+      eqs_ratio: number;
+    }>;
+  };
 }
