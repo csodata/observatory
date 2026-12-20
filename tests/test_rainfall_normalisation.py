@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
+import httpx
 import pytest
+import respx
 
 from csodata.analytics.rainfall_normalisation import (
     cell_key,
     compute_rainfall_normalisation,
+    fetch_era5_annual_grid,
     fit_rainfall_ols,
     snap_to_grid,
 )
+from csodata.ingest.environment import OPEN_METEO_ARCHIVE
 
 
 def test_snap_to_grid_and_cell_key() -> None:
@@ -91,3 +98,35 @@ def test_compute_rainfall_normalisation_rankings_and_panel() -> None:
     assert out["balanced_panel_2021_2025"]["n_balanced_assets"] == 3
     assert len(out["balanced_panel_2021_2025"]["by_year"]) == 5
     assert out["basin_2025"]["all_basins_count"] == 3
+
+
+@respx.mock
+def test_fetch_era5_annual_grid_incremental_years(tmp_path: Path) -> None:
+    """Fetches only cells missing a required year and merges new years into the cache."""
+    cache = tmp_path / "era5.json"
+    cache.write_text(json.dumps({"51.50,0.00": {"2025": 610.0}}), encoding="utf-8")
+
+    route = respx.get(OPEN_METEO_ARCHIVE).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "daily": {
+                    "time": ["2025-06-01", "2026-01-01", "2026-01-02"],
+                    "precipitation_sum": [10.0, 2.5, 4.0],
+                }
+            },
+        )
+    )
+    # Already satisfied for 2025 only -> zero HTTP requests
+    got_2025 = fetch_era5_annual_grid(
+        [(51.5, 0.0)], start_year=2025, end_year=2025, cache_path=cache
+    )
+    assert route.call_count == 0
+    assert got_2025["51.50,0.00"]["2025"] == 610.0
+
+    # Requesting 2025-2026 fetches missing 2026 and merges into existing entry
+    got_2026 = fetch_era5_annual_grid(
+        [(51.5, 0.0)], start_year=2025, end_year=2026, cache_path=cache
+    )
+    assert route.call_count == 1
+    assert got_2026["51.50,0.00"]["2026"] == pytest.approx(6.5)

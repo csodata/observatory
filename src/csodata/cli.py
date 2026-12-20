@@ -802,5 +802,47 @@ def sync_solent_wq_cmd(
     )
 
 
+@app.command("rainfall-normalise")
+def rainfall_normalise(
+    start_year: int = typer.Option(2021, "--start-year", help="First annual return year."),
+    end_year: int = typer.Option(2025, "--end-year", help="Last annual return year."),
+    target_year: int | None = typer.Option(
+        None, "--target-year", help="Year for company/basin rankings (defaults to --end-year)."
+    ),
+    min_basin_assets: int = typer.Option(
+        20, "--min-basin-assets", help="Minimum matched assets per river basin."
+    ),
+    cache_path: Path = typer.Option(
+        Path("data/cache/era5_uk_grid_05deg_2021_2025.json"), "--cache-path"
+    ),
+    out_json: Path = typer.Option(
+        Path("data/exports/paper1_rainfall_normalisation.json"), "--out-json"
+    ),
+    force: bool = typer.Option(False, "--force", help="Re-fetch ERA5 grid ignoring cache."),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Normalise UK annual return spill hours by asset-weighted 0.5-deg ERA5 rainfall."""
+    from csodata.analytics.rainfall_normalisation import run_rainfall_normalisation
+
+    with LakehouseStore(data_dir) as store:
+        payload = run_rainfall_normalisation(
+            store,
+            start_year=start_year,
+            end_year=end_year,
+            target_year=target_year,
+            min_basin_assets=min_basin_assets,
+            cache_path=cache_path,
+            out_json=out_json,
+            force_fetch=force,
+        )
+    ols = payload["company_2025"]["ols"]
+    console.print(
+        f"[green]Rainfall normalisation complete -> {out_json}[/green] "
+        f"(cells={payload['n_grid_cells']}, target={payload['target_year']}, "
+        f"company R²={ols['r_squared']}, p={ols['p_value']}, "
+        f"basins={payload['basin_2025']['all_basins_count']})"
+    )
+
+
 if __name__ == "__main__":
     app()

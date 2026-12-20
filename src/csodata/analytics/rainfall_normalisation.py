@@ -88,7 +88,12 @@ def fetch_era5_annual_grid(
         except json.JSONDecodeError:
             cached = {}
 
-    missing = [c for c in cells if cell_key(c[0], c[1]) not in cached]
+    required_years = {str(y) for y in range(start_year, end_year + 1)}
+    missing = [
+        c
+        for c in cells
+        if not required_years.issubset(cached.get(cell_key(c[0], c[1]), {}).keys())
+    ]
     if not missing:
         return cached
 
@@ -131,7 +136,11 @@ def fetch_era5_annual_grid(
                     if mm is None:
                         continue
                     by_yr[str(dt_str)[:4]] += float(mm)
-                cached[cell_key(clat, clon)] = {yr: round(v, 1) for yr, v in sorted(by_yr.items())}
+                k = cell_key(clat, clon)
+                merged = dict(cached.get(k, {}))
+                for yr, v in by_yr.items():
+                    merged[yr] = round(v, 1)
+                cached[k] = dict(sorted(merged.items()))
 
             # Persist incrementally so a transient 429 never discards earlier batches
             cache_path.write_text(json.dumps(cached, separators=(",", ":")), encoding="utf-8")
@@ -146,8 +155,10 @@ def fetch_era5_annual_grid(
 def _load_annual_return_points(
     store: LakehouseStore,
     step_deg: float = 0.5,
+    start_year: int = 2021,
+    end_year: int = 2025,
 ) -> list[dict[str, Any]]:
-    """Load 2021–2025 annual returns joined to snapped basin IDs and WGS84 grid cells."""
+    """Load annual returns in `[start_year, end_year]` joined to basin IDs and WGS84 grid cells."""
     df = store.query_df(
         """
         WITH asset_loc AS (
@@ -183,9 +194,10 @@ def _load_annual_return_points(
             al.basin_name
         FROM ea_annual_returns e
         LEFT JOIN asset_loc al ON al.source_asset_id = e.unique_id
-        WHERE e.annual_return_year BETWEEN 2021 AND 2025
+        WHERE e.annual_return_year BETWEEN ? AND ?
           AND e.total_duration_hrs IS NOT NULL
-        """
+        """,
+        [start_year, end_year],
     )
     rows: list[dict[str, Any]] = []
     for r in df.to_dicts():
@@ -349,17 +361,31 @@ def compute_rainfall_normalisation(
 def run_rainfall_normalisation(
     store: LakehouseStore,
     *,
+    start_year: int = 2021,
+    end_year: int = 2025,
+    target_year: int | None = None,
+    min_basin_assets: int = 20,
     cache_path: Path = DEFAULT_CACHE_PATH,
     out_json: Path = DEFAULT_OUT_JSON,
     force_fetch: bool = False,
 ) -> dict[str, Any]:
     """End-to-end ERA5 gridded rainfall normalisation runner for Paper 1."""
-    rows = _load_annual_return_points(store, step_deg=0.5)
+    eff_target = end_year if target_year is None else target_year
+    rows = _load_annual_return_points(
+        store, step_deg=0.5, start_year=start_year, end_year=end_year
+    )
     unique_cells = sorted({(r["glat"], r["glon"]) for r in rows})
     era5_grid = fetch_era5_annual_grid(
-        unique_cells, batch_size=20, cache_path=cache_path, force=force_fetch
+        unique_cells,
+        start_year=start_year,
+        end_year=end_year,
+        batch_size=20,
+        cache_path=cache_path,
+        force=force_fetch,
     )
-    payload = compute_rainfall_normalisation(rows, era5_grid, target_year=2025, min_basin_assets=20)
+    payload = compute_rainfall_normalisation(
+        rows, era5_grid, target_year=eff_target, min_basin_assets=min_basin_assets
+    )
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return payload

@@ -1,0 +1,53 @@
+name: Annual ERA5 Rainfall Normalisation
+
+on:
+  schedule:
+    # Runs once a year on 15 April (after EA/NRW/SEPA publish prior-year annual returns)
+    - cron: "0 6 15 4 *"
+  workflow_dispatch:
+    inputs:
+      start_year:
+        description: "First annual return year"
+        required: false
+        default: "2021"
+      end_year:
+        description: "Last annual return year (defaults to previous calendar year)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  normalise:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Restore cached ERA5 rainfall grid
+        uses: actions/cache@v4
+        with:
+          path: data/cache/era5_uk_grid_05deg.json
+          key: era5-uk-grid-05deg-${{ github.run_id }}
+          restore-keys: |
+            era5-uk-grid-05deg-
+      - name: Sync annual returns and run ERA5 rainfall normalisation
+        run: |
+          uv sync
+          START_YEAR="${{ inputs.start_year || '2021' }}"
+          END_YEAR="${{ inputs.end_year }}"
+          if [ -z "$END_YEAR" ]; then
+            END_YEAR=$(( $(date -u +%Y) - 1 ))
+          fi
+          uv run csodata sync-ea --year all
+          uv run csodata rainfall-normalise \
+            --start-year "$START_YEAR" \
+            --end-year "$END_YEAR" \
+            --cache-path data/cache/era5_uk_grid_05deg.json \
+            --out-json data/exports/paper1_rainfall_normalisation.json
+      - name: Upload normalised rainfall report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: paper1-rainfall-normalisation
+          path: data/exports/paper1_rainfall_normalisation.json
+          retention-days: 90
