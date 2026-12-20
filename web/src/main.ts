@@ -1235,7 +1235,7 @@ function renderForensicsTab(
 ): void {
   const root = document.getElementById("forensics-content")!;
   if (!fa && !anomaly && !hw) {
-    root.innerHTML = `<div class="info-card">Forensic audit and ML anomaly bundles could not be loaded.</div>`;
+    root.innerHTML = `<div class="info-card">Data-quality audit and ML anomaly bundles could not be loaded.</div>`;
     return;
   }
 
@@ -1256,7 +1256,7 @@ function renderForensicsTab(
     faHtml = `
       <div class="table-card">
         <div class="card-head">
-          <h2>Live Forensic Audit &amp; UK Annual Return Cross-Walk</h2>
+          <h2>Live data-quality audit &amp; UK annual return cross-walk</h2>
           <span class="scope-badge">All 11 WaSCs &middot; ${fa.live_events_analyzed.toLocaleString()} reconstructed events</span>
         </div>
         <div class="kpi-strip">
@@ -1532,7 +1532,7 @@ function renderForensicsTab(
     ? `<div class="table-card" id="forensics-notable-card">
         <div class="card-head">
           <div>
-            <h2 style="margin:0">Notable forensic events ${explainBtn("notable_forensic_events")}</h2>
+            <h2 style="margin:0">Notable data-quality events ${explainBtn("notable_forensic_events")}</h2>
             <p class="footnote" style="margin:0.25rem 0 0">Select an incident to inspect the outfall on the live map and jump the 72 h timeline.</p>
           </div>
         </div>
@@ -1732,7 +1732,7 @@ function renderReaudit(
 
   root.innerHTML = `
     <div class="card-head" style="margin-bottom:0.75rem">
-      <h2 style="margin:0">2020&ndash;2023 Southern Water Beachbuoy Forensic Re-Audit</h2>
+      <h2 style="margin:0">2020&ndash;2023 Southern Water Beachbuoy re-audit</h2>
       <span class="scope-badge">${data.unique_events.toLocaleString()} deduplicated events &middot; ${data.receptor_rows.toLocaleString()} receptor rows</span>
     </div>
 
@@ -1742,7 +1742,7 @@ function renderReaudit(
         <div class="kpi-value">${data.original_cso_all_meta_minutes.toLocaleString()} min</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">True Genuine Outfall Mins</div>
+        <div class="kpi-label">Outfall minutes after de-duplication</div>
         <div class="kpi-value">${Math.round(data.corrected_genuine_outfall_minutes).toLocaleString()} min</div>
       </div>
       <div class="kpi">
@@ -1750,7 +1750,7 @@ function renderReaudit(
         <div class="kpi-value">+${data.historic_spills_inflation_pct}%</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">100% False-Alarm Outfalls ${explainBtn("false_alarm_outfalls")}</div>
+        <div class="kpi-label">Outfalls where every event was a telemetry artefact ${explainBtn("false_alarm_outfalls")}</div>
         <div class="kpi-value">${data.hundred_pct_false_alarm_outfalls_count}</div>
       </div>
     </div>
@@ -1774,7 +1774,7 @@ function renderReaudit(
 
     <div class="table-card">
       <div class="card-head">
-        <h2>100% False-Alarm Outfalls (${data.hundred_pct_false_alarm_outfalls.length}) ${explainBtn("false_alarm_outfalls")}</h2>
+        <h2>Outfalls where every recorded event was a telemetry artefact (${data.hundred_pct_false_alarm_outfalls.length}) ${explainBtn("false_alarm_outfalls")}</h2>
         <span class="card-hint">Outfalls where 100% of reported events were reclassified Not Genuine</span>
       </div>
       <div id="reaudit-false-alarms-table"></div>
@@ -1905,7 +1905,7 @@ function renderReaudit(
       },
       {
         key: "not_genuine_events",
-        label: "False-Alarm Events",
+        label: "Telemetry artefact events",
         align: "right",
         sortValue: (r) => r.not_genuine_events,
         render: (r) => r.not_genuine_events.toLocaleString(),
@@ -1955,12 +1955,12 @@ function renderCoastalStudy(
         <div class="kpi-sub">of ${data.genuine_events.toLocaleString()} genuine spills</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">&ldquo;Non-Impacting&rdquo; &ge;1 Tidal Cycle ${explainBtn("non_impacting_claim")}</div>
+        <div class="kpi-label">Classed &ldquo;non-impacting&rdquo; by company (&ge;1 tidal cycle) ${explainBtn("non_impacting_claim")}</div>
         <div class="kpi-value">${data.non_impacting_ge_1_tidal_cycle.toLocaleString()} / ${data.non_impacting_total.toLocaleString()} (${data.non_impacting_ge_1_tidal_cycle_pct}%)</div>
         <div class="kpi-sub">${Math.round(data.non_impacting_ge_1_cycle_hours).toLocaleString()} hrs total (&ge;12.42h ea)</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">&ldquo;Non-Impacting&rdquo; &ge;2 Cycles ${explainBtn("m2_tidal_cycle")}</div>
+        <div class="kpi-label">Classed &ldquo;non-impacting&rdquo; by company (&ge;2 tidal cycles) ${explainBtn("m2_tidal_cycle")}</div>
         <div class="kpi-value">${data.non_impacting_ge_2_tidal_cycles.toLocaleString()} events</div>
         <div class="kpi-sub">${ge2Sub}</div>
       </div>

@@ -104,9 +104,9 @@ interface MapPalette {
 
 const PALETTES: Record<ResolvedTheme, MapPalette> = {
   dark: {
-    clusterFill: "#1e3a5f",
-    clusterStroke: "#38bdf8",
-    clusterText: "#e6edf7",
+    clusterFill: "#334155",
+    clusterStroke: "#64748b",
+    clusterText: "#f1f5f9",
     pointStroke: "#0b1220",
     activeStroke: "#fee2e2",
     offlineFill: "#0b1220",
@@ -115,7 +115,7 @@ const PALETTES: Record<ResolvedTheme, MapPalette> = {
     selectedInner: "#ffffff",
   },
   light: {
-    clusterFill: "#1d4ed8",
+    clusterFill: "#475569",
     clusterStroke: "#ffffff",
     clusterText: "#ffffff",
     pointStroke: "#ffffff",

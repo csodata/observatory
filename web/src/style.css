@@ -24,7 +24,7 @@
   --badge-ok-fg: #5eead4;
   --badge-offline-bg: rgba(168, 85, 247, 0.2);
   --badge-offline-fg: #d8b4fe;
-  --cluster-fill: #1e3a5f;
+  --cluster-fill: #334155;
   --cluster-stroke: #38bdf8;
   --chip-mixed-bg: rgba(56, 189, 248, 0.18);
   /* Not discharging: neutral, must never read as 'safe' (docs/design/design-language.md#colour) */
@@ -88,7 +88,7 @@
   --badge-ok-fg: #0f766e;
   --badge-offline-bg: rgba(126, 34, 206, 0.12);
   --badge-offline-fg: #6b21a8;
-  --cluster-fill: #1d4ed8;
+  --cluster-fill: #475569;
   --cluster-stroke: #ffffff;
   --chip-mixed-bg: rgba(2, 132, 199, 0.14);
   --status-discharging: var(--red);
@@ -152,7 +152,7 @@
     --badge-ok-fg: #0f766e;
     --badge-offline-bg: rgba(126, 34, 206, 0.12);
     --badge-offline-fg: #6b21a8;
-    --cluster-fill: #1d4ed8;
+    --cluster-fill: #475569;
     --cluster-stroke: #ffffff;
     --chip-mixed-bg: rgba(2, 132, 199, 0.14);
     --status-discharging: var(--red);
@@ -364,10 +364,10 @@ body {
   display: flex;
   align-items: center;
   gap: 0.35rem;
-  font-size: 0.73rem;
+  font-size: 0.75rem;
+  font-weight: 600;
   color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.015em;
 }
 
 .kpi-value {
@@ -438,10 +438,9 @@ body {
 }
 
 .filter-label {
-  font-size: 0.7rem;
+  font-size: 0.73rem;
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.02em;
   color: var(--muted);
 }
 
@@ -859,8 +858,7 @@ body {
   font: inherit;
   font-size: 0.74rem;
   font-weight: 700;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
+  letter-spacing: 0.02em;
   padding: 0.38rem 0.65rem;
   cursor: pointer;
   border-radius: 9px;
@@ -1435,9 +1433,9 @@ tr.active-row .row-link {
 
 .popover-formula > span {
   color: var(--muted);
-  text-transform: uppercase;
-  font-size: 0.66rem;
-  letter-spacing: 0.04em;
+  font-weight: 600;
+  font-size: 0.7rem;
+  letter-spacing: 0.02em;
 }
 
 .popover-formula code {
@@ -1563,14 +1561,14 @@ a {
   }
   .live-sidebar #company-table th.num {
     vertical-align: bottom;
-    padding: 0.45rem 0.18rem;
-    text-align: center;
+    padding: 0.45rem 0.24rem;
+    text-align: right;
   }
   .live-sidebar #company-table th.num .th-inner {
-    writing-mode: vertical-rl;
-    transform: rotate(180deg);
-    white-space: nowrap;
-    justify-content: flex-start;
+    white-space: normal;
+    line-height: 1.15;
+    justify-content: flex-end;
+    text-align: right;
   }
   .live-sidebar #company-table th.num .sort-btn {
     gap: 0.25rem;
@@ -2213,4 +2211,59 @@ input[type="search"] {
 .notable-item-meta {
   color: var(--muted);
   font-size: 0.75rem;
+}
+
+/* MapLibre control polish (token-driven across dark and light themes; .map-layout overrides maplibre-gl.css) */
+.map-layout .maplibregl-ctrl-group {
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+}
+
+.map-layout .maplibregl-ctrl-group button {
+  background-color: transparent;
+  color: var(--text);
+}
+
+.map-layout .maplibregl-ctrl-group button + button {
+  border-top: 1px solid var(--border);
+}
+
+.map-layout .maplibregl-ctrl-group button:not(:disabled):hover {
+  background-color: var(--surface-2);
+}
+
+:root:not([data-theme="light"]) .map-layout .maplibregl-ctrl-group button .maplibregl-ctrl-icon {
+  filter: invert(0.92);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .map-layout .maplibregl-ctrl-group button .maplibregl-ctrl-icon {
+    filter: none;
+  }
+}
+
+.map-layout .maplibregl-ctrl.maplibregl-ctrl-attrib {
+  background-color: var(--surface-elevated);
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+}
+
+.map-layout .maplibregl-ctrl.maplibregl-ctrl-attrib a {
+  color: var(--text);
+}
+
+.map-layout .maplibregl-ctrl.maplibregl-ctrl-attrib-button {
+  background-color: transparent;
+}
+
+:root:not([data-theme="light"]) .map-layout .maplibregl-ctrl-attrib-button {
+  filter: invert(0.88);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .map-layout .maplibregl-ctrl-attrib-button {
+    filter: none;
+  }
 }
