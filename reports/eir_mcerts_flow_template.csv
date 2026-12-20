@@ -1,0 +1,2 @@
+asset_uid,permit_ref,stream_type,sub_catchment,timestamp_utc,value,unit,qa_flag
+southern_water:SWS00121,A00751,fft,eastney,2023-01-12T11:00:00Z,1250.5,l_s,ok

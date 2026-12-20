@@ -1,0 +1,2 @@
+asset_uid,permit_ref,sample_point,sub_catchment,timestamp_utc,sampling_mode,determinand,value,unit
+southern_water:SWS00121,A00751,crude_influent,eastney,2023-01-12T11:00:00Z,grab,chloride,95.0,mg/L
