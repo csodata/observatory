@@ -1,5 +1,10 @@
 import { escapeHtml, formatCompact } from "./format";
-import type { DiurnalBin } from "./types";
+import type {
+  CompanyDurationEcdf,
+  DiurnalBin,
+  MonitorActivityRow,
+  UkAnnualRainfallYear,
+} from "./types";
 
 function niceTicks(maxVal: number, targetCount = 4): { top: number; ticks: number[] } {
   if (!Number.isFinite(maxVal) || maxVal <= 0) {
@@ -42,7 +47,7 @@ export function renderBarChartSvg(opts: BarChartOptions): string {
   const height = 248;
   const padL = 62;
   const padR = 20;
-  const padT = 36;
+  const padT = 42;
   const padB = 34;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
@@ -72,9 +77,9 @@ export function renderBarChartSvg(opts: BarChartOptions): string {
     const bx = padL + breakBeforeIndex * slotW;
     const lbl = breakLabel ?? "Coverage change";
     breakOverlay = `
-      <line x1="${bx.toFixed(1)}" y1="${padT - 4}" x2="${bx.toFixed(1)}" y2="${padT + plotH}"
+      <line x1="${bx.toFixed(1)}" y1="${padT - 8}" x2="${bx.toFixed(1)}" y2="${padT + plotH}"
             stroke="var(--amber)" stroke-width="1.4" stroke-dasharray="4 3" />
-      <text x="${(bx + 5).toFixed(1)}" y="${padT + 10}" fill="var(--amber)" font-size="10.5" font-weight="600">${escapeHtml(lbl)}</text>
+      <text x="${(bx + 5).toFixed(1)}" y="${padT - 12}" fill="var(--amber)" font-size="10.5" font-weight="600">${escapeHtml(lbl)}</text>
     `;
   }
 
@@ -103,9 +108,9 @@ export function renderBarChartSvg(opts: BarChartOptions): string {
   return `
     <div class="chart-wrap">
       <div class="chart-readout" aria-live="polite">Hover or focus any bar for exact figures</div>
-      <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeHtml(title)}">
-        <text x="${padL}" y="18" fill="var(--text)" font-size="13" font-weight="600">${escapeHtml(title)}</text>
-        <text x="8" y="${padT - 10}" fill="var(--muted)" font-size="10.5" text-anchor="start">${escapeHtml(yUnit)}</text>
+      <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeHtml(title || yUnit)}">
+        ${title ? `<text x="${padL}" y="16" fill="var(--text)" font-size="12.5" font-weight="600">${escapeHtml(title)}</text>` : ""}
+        <text x="${padL}" y="${padT - 12}" fill="var(--muted)" font-size="10.5" text-anchor="start">${escapeHtml(yUnit)}</text>
         ${gridLines}
         ${bars}
         ${breakOverlay}
@@ -194,9 +199,9 @@ export function renderDiurnalChartSvg(opts: DiurnalChartOptions): string {
   return `
     <div class="chart-wrap">
       <div class="chart-readout" aria-live="polite">Hover or focus any hour for count &amp; % share</div>
-      <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeHtml(title)}">
-        <text x="${padL}" y="18" fill="var(--text)" font-size="13" font-weight="600">${escapeHtml(title)}</text>
-        <text x="8" y="${padT - 10}" fill="var(--muted)" font-size="10.5" text-anchor="start">${escapeHtml(yUnit)}</text>
+      <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeHtml(title || yUnit)}">
+        ${title ? `<text x="${padL}" y="16" fill="var(--text)" font-size="12.5" font-weight="600">${escapeHtml(title)}</text>` : ""}
+        <text x="${padL}" y="${padT - 12}" fill="var(--muted)" font-size="10.5" text-anchor="start">${escapeHtml(yUnit)}</text>
         ${gridLines}
         ${bars}
       </svg>
@@ -398,6 +403,409 @@ export function renderTimeSeriesSvg(opts: TimeSeriesOptions): string {
         <text x="${padL}" y="${height - 6}" fill="var(--muted)" font-size="9.5" text-anchor="start">${escapeHtml(startLbl)}</text>
         <text x="${width - padR}" y="${height - 6}" fill="var(--muted)" font-size="9.5" text-anchor="end">${escapeHtml(endLbl)}</text>
       </svg>
+    </div>
+  `;
+}
+
+export function renderRainfallContextChartSvg(rows: UkAnnualRainfallYear[]): string {
+  if (!rows.length) {
+    return `<p class="muted-inline">Met Office annual UK rainfall data is not cached yet. Run <code>uv run csodata sync-protected-waters</code> to fetch it.</p>`;
+  }
+
+  const width = 760;
+  const height = 228;
+  const padL = 62;
+  const padR = 20;
+  const padT = 36;
+  const padB = 32;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const pcts = rows.map((r) => r.pct_of_lta_1991_2020 ?? 100);
+  const maxVal = Math.max(120, Math.ceil(Math.max(...pcts) / 10) * 10);
+  const ticks = [0, 50, 100, maxVal].filter((v, i, a) => a.indexOf(v) === i).sort((a, b) => a - b);
+  const slotW = plotW / Math.max(1, rows.length);
+  const barW = Math.min(64, Math.max(18, slotW * 0.52));
+
+  const y100 = padT + plotH - (100 / maxVal) * plotH;
+  const gridLines = ticks
+    .map((t) => {
+      const y = padT + plotH - (t / maxVal) * plotH;
+      return `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}"
+              stroke="var(--border)" stroke-dasharray="${t === 0 ? "none" : "3 3"}" />
+        <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" fill="var(--muted)" font-size="11" text-anchor="end">${t}%</text>
+      `;
+    })
+    .join("");
+
+  const bars = rows
+    .map((r, i) => {
+      const pct = r.pct_of_lta_1991_2020 ?? 0;
+      const h = (pct / maxVal) * plotH;
+      const cx = padL + i * slotW + slotW / 2;
+      const x = cx - barW / 2;
+      const y = padT + plotH - h;
+      const readout = `${r.year} · ${pct.toFixed(1)}% of 1991–2020 average (${r.rainfall_mm.toLocaleString()} mm vs ${r.lta_mm.toLocaleString()} mm baseline)`;
+      return `
+        <g class="chart-bar" tabindex="0" role="button" aria-label="${escapeHtml(readout)}" data-readout="${escapeHtml(readout)}">
+          <rect x="${(padL + i * slotW).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" fill="transparent" />
+          <rect class="chart-bar-shape" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}"
+                height="${Math.max(2, h).toFixed(1)}" fill="var(--accent)" fill-opacity="${pct >= 100 ? "0.9" : "0.55"}" rx="3">
+            <title>${escapeHtml(readout)}</title>
+          </rect>
+          <text x="${cx.toFixed(1)}" y="${Math.max(padT + 10, y - 6).toFixed(1)}"
+                fill="var(--text)" font-size="11" font-weight="600" text-anchor="middle">${pct.toFixed(0)}%</text>
+          <text x="${cx.toFixed(1)}" y="${height - 10}"
+                fill="var(--muted)" font-size="11.5" font-weight="600" text-anchor="middle">${r.year}</text>
+        </g>
+      `;
+    })
+    .join("");
+
+  const summary = rows
+    .map((r) => `${r.year}: ${(r.pct_of_lta_1991_2020 ?? 0).toFixed(1)}% (${r.rainfall_mm} mm)`)
+    .join("; ");
+  const tableId = `rain-ctx-table-${Math.random().toString(36).slice(2, 8)}`;
+
+  return `
+    <div class="chart-wrap">
+      <p class="sr-only">Annual UK rainfall percentage of 1991 to 2020 baseline: ${escapeHtml(summary)}.</p>
+      <div class="chart-readout" aria-live="polite">Hover or focus any year for rainfall mm and baseline %</div>
+      <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="UK annual rainfall as percentage of 1991–2020 baseline">
+        <text x="${padL}" y="16" fill="var(--muted)" font-size="10.5" text-anchor="start">% of 1991–2020 avg</text>
+        <text x="${width - padR}" y="16" fill="var(--amber)" font-size="10.5" font-weight="600" text-anchor="end">--- 100% baseline (${rows[0].lta_mm.toLocaleString()} mm)</text>
+        ${gridLines}
+        <line x1="${padL}" y1="${y100.toFixed(1)}" x2="${width - padR}" y2="${y100.toFixed(1)}"
+              stroke="var(--amber)" stroke-width="1.4" stroke-dasharray="5 3" />
+        ${bars}
+      </svg>
+      <div class="chart-actions">
+        <span class="muted-inline">Source: Met Office HadUK-Grid UK annual series (<span class="tier-tag">Reported</span>, OGL v3)</span>
+        <div class="chart-actions-btns">
+          <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
+          <button type="button" class="btn-ghost btn-xs chart-png-btn" data-chart-title="UK annual rainfall (% of 1991-2020 baseline)" data-chart-source="Met Office HadUK-Grid UK annual series" data-chart-tier="Reported">Download PNG</button>
+          <button type="button" class="btn-ghost btn-xs chart-cite-btn" data-chart-title="UK annual rainfall (% of 1991-2020 baseline)" data-chart-source="Met Office HadUK-Grid UK annual series" data-chart-tier="Reported">Copy citation</button>
+        </div>
+      </div>
+      <div id="${tableId}" class="chart-data-panel hidden">
+        <table class="data-table">
+          <thead><tr><th>Year</th><th class="num">Rainfall (mm)</th><th class="num">1991&ndash;2020 Avg (mm)</th><th class="num">% of baseline</th></tr></thead>
+          <tbody>
+            ${rows
+              .map(
+                (r) =>
+                  `<tr><td>${r.year}</td><td class="num">${r.rainfall_mm.toLocaleString()}</td><td class="num">${r.lta_mm.toLocaleString()}</td><td class="num">${(r.pct_of_lta_1991_2020 ?? 0).toFixed(1)}%</td></tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+
+export function renderDailyRainSpillCalendarSvg(
+  days: Array<[string, number, number | null]>
+): string {
+  if (!days.length) {
+    return `<p class="muted-inline">No daily spill or paired rainfall records in the current observation window.</p>`;
+  }
+
+  const shown = days.slice(-42);
+  const cols = Math.min(14, shown.length);
+  const rows = Math.ceil(shown.length / cols);
+  const cellW = 24;
+  const cellH = 26;
+  const gap = 3;
+  const padL = 8;
+  const padT = 18;
+  const width = padL * 2 + cols * (cellW + gap);
+  const height = padT + rows * (cellH + gap) + 14;
+  const maxSpill = Math.max(1, ...shown.map((d) => d[1]));
+  const maxRain = Math.max(1, ...shown.map((d) => d[2] ?? 0));
+
+  const cells = shown
+    .map(([dateStr, spillH, rainMm], i) => {
+      const c = i % cols;
+      const r = Math.floor(i / cols);
+      const x = padL + c * (cellW + gap);
+      const y = padT + r * (cellH + gap);
+      const spillOp = spillH > 0 ? Math.min(0.95, 0.25 + (spillH / maxSpill) * 0.7) : 0;
+      const rainH = rainMm && rainMm > 0 ? Math.max(2, Math.min(7, (rainMm / maxRain) * 7)) : 0;
+      const readout = `${dateStr} · ${spillH.toFixed(1)} h discharge · ${rainMm !== null ? `${rainMm.toFixed(1)} mm rain` : "rain unavailable"}`;
+      return `
+        <g class="chart-bar" tabindex="0" role="button" aria-label="${escapeHtml(readout)}" data-readout="${escapeHtml(readout)}">
+          <rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="3" fill="var(--surface-2)" stroke="var(--border)" stroke-width="0.8">
+            <title>${escapeHtml(readout)}</title>
+          </rect>
+          ${spillOp > 0 ? `<rect x="${x + 1}" y="${y + 1}" width="${cellW - 2}" height="${cellH - 9}" rx="2" fill="var(--amber)" fill-opacity="${spillOp.toFixed(2)}" />` : ""}
+          ${rainH > 0 ? `<rect x="${x + 2}" y="${(y + cellH - rainH - 1).toFixed(1)}" width="${cellW - 4}" height="${rainH.toFixed(1)}" rx="1" fill="var(--accent)" />` : ""}
+          <text x="${x + cellW / 2}" y="${y + 12}" fill="var(--text)" font-size="8.5" text-anchor="middle">${dateStr.slice(8, 10)}</text>
+        </g>
+      `;
+    })
+    .join("");
+
+  const tableId = `daily-cal-tbl-${Math.random().toString(36).slice(2, 8)}`;
+  return `
+    <div class="chart-wrap">
+      <p class="sr-only">Daily discharge hours and paired rainfall for ${shown.length} recorded days from ${escapeHtml(shown[0][0])} to ${escapeHtml(shown[shown.length - 1][0])}.</p>
+      <div class="chart-readout" aria-live="polite">Hover or focus any day cell (amber = spill hours, blue bar = rainfall mm)</div>
+      <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="Daily spill hours and rainfall calendar">
+        <text x="${padL}" y="12" fill="var(--muted)" font-size="9.5">${escapeHtml(shown[0][0])} &rarr; ${escapeHtml(shown[shown.length - 1][0])}</text>
+        ${cells}
+      </svg>
+      <div class="chart-actions">
+        <span class="muted-inline"><span class="tier-tag">Derived</span> Daily spill &amp; paired rain</span>
+        <div class="chart-actions-btns">
+          <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
+          <button type="button" class="btn-ghost btn-xs chart-png-btn" data-chart-title="Daily discharge hours and paired rainfall" data-chart-source="Reconstructed spill ledger and nearest rain gauge" data-chart-tier="Derived">Download PNG</button>
+          <button type="button" class="btn-ghost btn-xs chart-cite-btn" data-chart-title="Daily discharge hours and paired rainfall" data-chart-source="Reconstructed spill ledger and nearest rain gauge" data-chart-tier="Derived">Copy citation</button>
+        </div>
+      </div>
+      <div id="${tableId}" class="chart-data-panel hidden">
+        <table class="data-table">
+          <thead><tr><th>Date</th><th class="num">Spill (h)</th><th class="num">Rain (mm)</th></tr></thead>
+          <tbody>
+            ${shown
+              .slice()
+              .reverse()
+              .map(
+                ([d, sh, rm]) =>
+                  `<tr><td>${escapeHtml(d)}</td><td class="num">${sh.toFixed(2)}</td><td class="num">${rm !== null ? rm.toFixed(1) : "&mdash;"}</td></tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+export function renderEcdfChartSvg(
+  series: CompanyDurationEcdf[],
+  highlightCompany: string
+): string {
+  if (!series.length) {
+    return `<p class="muted-inline">No annual return distribution data available.</p>`;
+  }
+
+  const width = 760;
+  const height = 264;
+  const padL = 58;
+  const padR = 24;
+  const padT = 26;
+  const padB = 36;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  // Use log1p scale on X so 0h..5000h spread is readable
+  const maxHrs = Math.max(500, ...series.map((s) => s.points[s.points.length - 1]?.[1] ?? 0));
+  const logMax = Math.log10(1 + maxHrs);
+  const xForHrs = (h: number) => padL + (Math.log10(1 + Math.max(0, h)) / logMax) * plotW;
+  const yForPct = (pct: number) => padT + plotH - (pct / 100) * plotH;
+
+  const xTicks = [0, 10, 50, 200, 1000, 4000].filter((v) => v <= maxHrs * 1.15);
+  const yTicks = [0, 25, 50, 75, 90, 100];
+
+  const grid =
+    yTicks
+      .map((p) => {
+        const y = yForPct(p);
+        return `
+          <line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}"
+                stroke="var(--border)" stroke-dasharray="${p === 0 ? "none" : "3 3"}" />
+          <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" fill="var(--muted)" font-size="10.5" text-anchor="end">${p}%</text>
+        `;
+      })
+      .join("") +
+    xTicks
+      .map((h) => {
+        const x = xForHrs(h);
+        return `
+          <line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}"
+                stroke="var(--border)" stroke-dasharray="2 3" stroke-opacity="0.6" />
+          <text x="${x.toFixed(1)}" y="${height - 12}" fill="var(--muted)" font-size="10.5" text-anchor="middle">${h.toLocaleString()} h</text>
+        `;
+      })
+      .join("");
+
+  const ordered = [...series].sort((a, b) => {
+    const aHi = a.company === highlightCompany ? 1 : 0;
+    const bHi = b.company === highlightCompany ? 1 : 0;
+    return aHi - bHi;
+  });
+
+  const paths = ordered
+    .map((s) => {
+      const isHi = highlightCompany === "all" || s.company === highlightCompany;
+      const d = s.points
+        .map(([pct, hrs], idx) => `${idx === 0 ? "M" : "L"}${xForHrs(hrs).toFixed(1)},${yForPct(pct).toFixed(1)}`)
+        .join(" ");
+      const readout = `${s.company} (${s.year}, n=${s.asset_count.toLocaleString()}): median ${s.median_hours} h, 90th pct ${s.p90_hours} h, top 10% produce ${s.top_10_pct_share_of_hours}% of total hours`;
+      const stroke =
+        s.company === highlightCompany
+          ? "var(--accent)"
+          : highlightCompany === "all"
+            ? "var(--accent)"
+            : "var(--muted)";
+      const opacity = s.company === highlightCompany ? "1" : highlightCompany === "all" ? "0.55" : "0.28";
+      const sw = s.company === highlightCompany ? "2.6" : "1.5";
+      return `
+        <g class="chart-bar" tabindex="0" role="button" aria-label="${escapeHtml(readout)}" data-readout="${escapeHtml(readout)}">
+          <path d="${d}" fill="none" stroke="${stroke}" stroke-width="${sw}" stroke-opacity="${opacity}">
+            <title>${escapeHtml(readout)}</title>
+          </path>
+        </g>
+      `;
+    })
+    .join("");
+
+  const focus = series.find((s) => s.company === highlightCompany);
+  const summarySentence = focus
+    ? `${focus.company} (${focus.year}, ${focus.asset_count.toLocaleString()} monitors): median ${focus.median_hours} hours, top 10% of monitors account for ${focus.top_10_pct_share_of_hours}% of spill hours.`
+    : `Empirical cumulative distribution of annual spill hours across ${series.length} UK water companies (latest return year per company).`;
+  const tableId = `ecdf-tbl-${Math.random().toString(36).slice(2, 8)}`;
+
+  return `
+    <div class="chart-wrap">
+      <p class="sr-only">${escapeHtml(summarySentence)}</p>
+      <div class="chart-readout" aria-live="polite">${escapeHtml(focus ? summarySentence : "Hover or focus any company curve for median, 90th percentile, and top-10% concentration")}</div>
+      <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="Cross-company annual spill duration cumulative distribution">
+        <text x="6" y="${padT - 10}" fill="var(--muted)" font-size="10">% of monitors &le; hours</text>
+        ${grid}
+        ${paths}
+      </svg>
+      <div class="chart-actions">
+        <span class="muted-inline">Source: EA, NRW &amp; SEPA latest annual returns (<span class="tier-tag">Reported</span>) &middot; log-scaled x-axis</span>
+        <div class="chart-actions-btns">
+          <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
+          <button type="button" class="btn-ghost btn-xs chart-png-btn" data-chart-title="Cross-company annual spill duration distribution (ECDF)" data-chart-source="EA, NRW & SEPA latest annual returns" data-chart-tier="Reported">Download PNG</button>
+          <button type="button" class="btn-ghost btn-xs chart-cite-btn" data-chart-title="Cross-company annual spill duration distribution (ECDF)" data-chart-source="EA, NRW & SEPA latest annual returns" data-chart-tier="Reported">Copy citation</button>
+        </div>
+      </div>
+      <div id="${tableId}" class="chart-data-panel hidden">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Company</th>
+              <th class="num">Year</th>
+              <th class="num">Monitors</th>
+              <th class="num">Median (h)</th>
+              <th class="num">90th pct (h)</th>
+              <th class="num">Top 10% share</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${series
+              .map(
+                (s) =>
+                  `<tr><td>${escapeHtml(s.company)}</td><td class="num">${s.year}</td><td class="num">${s.asset_count.toLocaleString()}</td><td class="num">${s.median_hours.toLocaleString()}</td><td class="num">${s.p90_hours.toLocaleString()}</td><td class="num">${s.top_10_pct_share_of_hours.toFixed(1)}%</td></tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+export function renderDailyActivityChartSvg(rows: MonitorActivityRow[]): string {
+  if (rows.length < 2) {
+    const cur = rows[0];
+    const msg = cur
+      ? `Only 1 observation day (${cur.date}: ${cur.discharging_assets.toLocaleString()} discharging, ${cur.offline_assets.toLocaleString()} offline across ${cur.observed_assets.toLocaleString()} observed monitors) is currently cached in DuckDB. Multi-day trends appear automatically once polling spans 2+ days.`
+      : "No monitor observations are cached yet. Run `uv run csodata poll` to record live telemetry.";
+    return `<p class="muted-inline">${escapeHtml(msg)}</p>`;
+  }
+
+  const width = 760;
+  const height = 228;
+  const padL = 56;
+  const padR = 20;
+  const padT = 26;
+  const padB = 34;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const maxY = Math.max(
+    10,
+    ...rows.map((r) => Math.max(r.discharging_assets, r.offline_assets))
+  );
+  const { top, ticks } = niceTicks(maxY, 4);
+  const xFor = (i: number) => padL + (i / (rows.length - 1)) * plotW;
+  const yFor = (v: number) => padT + plotH - (v / top) * plotH;
+
+  const grid = ticks
+    .map((t) => {
+      const y = yFor(t);
+      return `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}"
+              stroke="var(--border)" stroke-dasharray="${t === 0 ? "none" : "3 3"}" />
+        <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" fill="var(--muted)" font-size="10.5" text-anchor="end">${escapeHtml(formatCompact(t))}</text>
+      `;
+    })
+    .join("");
+
+  const disPath = rows
+    .map((r, i) => `${i === 0 ? "M" : "L"}${xFor(i).toFixed(1)},${yFor(r.discharging_assets).toFixed(1)}`)
+    .join(" ");
+  const offPath = rows
+    .map((r, i) => `${i === 0 ? "M" : "L"}${xFor(i).toFixed(1)},${yFor(r.offline_assets).toFixed(1)}`)
+    .join(" ");
+
+  const markers = rows
+    .map((r, i) => {
+      const x = xFor(i);
+      const readout = `${r.date} · ${r.discharging_assets.toLocaleString()} discharging, ${r.offline_assets.toLocaleString()} offline (of ${r.observed_assets.toLocaleString()} observed)`;
+      return `
+        <g class="chart-bar" tabindex="0" role="button" aria-label="${escapeHtml(readout)}" data-readout="${escapeHtml(readout)}">
+          <circle cx="${x.toFixed(1)}" cy="${yFor(r.discharging_assets).toFixed(1)}" r="3.2" fill="var(--red)"><title>${escapeHtml(readout)}</title></circle>
+          <circle cx="${x.toFixed(1)}" cy="${yFor(r.offline_assets).toFixed(1)}" r="3.2" fill="var(--bg)" stroke="var(--purple)" stroke-width="1.6" />
+        </g>
+      `;
+    })
+    .join("");
+
+  const tableId = `act-tbl-${Math.random().toString(36).slice(2, 8)}`;
+  return `
+    <div class="chart-wrap">
+      <p class="sr-only">Daily distinct UK monitors observed discharging versus offline from ${escapeHtml(rows[0].date)} to ${escapeHtml(rows[rows.length - 1].date)}.</p>
+      <div class="chart-readout" aria-live="polite">Solid red = discharging monitors &middot; Dashed purple = offline monitors</div>
+      <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="Daily active discharging versus offline monitors">
+        <text x="6" y="${padT - 10}" fill="var(--muted)" font-size="10">Distinct monitors</text>
+        ${grid}
+        <path d="${disPath}" fill="none" stroke="var(--red)" stroke-width="2.2" />
+        <path d="${offPath}" fill="none" stroke="var(--purple)" stroke-width="2" stroke-dasharray="5 3" />
+        ${markers}
+        <text x="${padL}" y="${height - 10}" fill="var(--muted)" font-size="10" text-anchor="start">${escapeHtml(rows[0].date)}</text>
+        <text x="${width - padR}" y="${height - 10}" fill="var(--muted)" font-size="10" text-anchor="end">${escapeHtml(rows[rows.length - 1].date)}</text>
+      </svg>
+      <div class="chart-actions">
+        <span class="muted-inline">Source: Live polling ledger (<span class="tier-tag">Observed</span>)</span>
+        <div class="chart-actions-btns">
+          <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
+          <button type="button" class="btn-ghost btn-xs chart-png-btn" data-chart-title="Daily active discharging versus offline monitors" data-chart-source="UK live polling ledger" data-chart-tier="Observed">Download PNG</button>
+          <button type="button" class="btn-ghost btn-xs chart-cite-btn" data-chart-title="Daily active discharging versus offline monitors" data-chart-source="UK live polling ledger" data-chart-tier="Observed">Copy citation</button>
+        </div>
+      </div>
+      <div id="${tableId}" class="chart-data-panel hidden">
+        <table class="data-table">
+          <thead><tr><th>Date</th><th class="num">Discharging</th><th class="num">Offline</th><th class="num">Observed</th></tr></thead>
+          <tbody>
+            ${rows
+              .slice()
+              .reverse()
+              .map(
+                (r) =>
+                  `<tr><td>${escapeHtml(r.date)}</td><td class="num">${r.discharging_assets.toLocaleString()}</td><td class="num">${r.offline_assets.toLocaleString()}</td><td class="num">${r.observed_assets.toLocaleString()}</td></tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
     </div>
   `;
 }

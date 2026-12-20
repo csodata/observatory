@@ -1,11 +1,20 @@
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
+import {
+  FAULT_REASON_COLORS,
+  SENSOR_TYPE_COLORS,
+  VINTAGE_COHORT_COLORS,
+} from "./format";
 import type {
   CoastalScopeConfig,
   DisplayState,
+  MapColorMode,
   OutfallFeature,
   OutfallGeoJSON,
   OutfallProps,
+  ProtectedWaterProps,
+  ProtectedWatersGeoJSON,
+  RainfallTimeline,
   ResolvedTheme,
   RiverNetworkGeoJSON,
   RiverReachFeature,
@@ -13,6 +22,7 @@ import type {
   TracerMode,
   TransportTimeline,
 } from "./types";
+import type { CameraState } from "./urlState";
 
 const CLUSTER_SRC = "outfalls-clustered";
 const ACTIVE_SRC = "outfalls-active";
@@ -37,6 +47,19 @@ const PATH_LINE = "path-to-sea-line";
 const PATH_MOUTH = "path-to-sea-mouth";
 const PLUME_HEAT = "coastal-plumes-heat";
 const PLUME_PUFFS = "coastal-plumes-puffs";
+const PLUME_HIT = "coastal-plumes-hit";
+const RAIN_RADAR_SRC = "rain-radar-src";
+const RAIN_RADAR_LAYER = "rain-radar-layer";
+const PROTECTED_WATERS_SRC = "protected-waters-src";
+const PROTECTED_WATERS_LAYER = "protected-waters-layer";
+const SEARCH_PIN_SRC = "search-pin-src";
+const SEARCH_PIN_RING = "search-pin-ring";
+const SEARCH_PIN_DOT = "search-pin-dot";
+const TIMELINE_RAIN_SRC = "timeline-rain-src";
+const TIMELINE_RAIN_FILL = "timeline-rain-fill";
+const RAIN_STATION_LINK_SRC = "rain-station-link-src";
+const RAIN_STATION_LINK_LINE = "rain-station-link-line";
+const RAIN_STATION_LINK_DOT = "rain-station-link-dot";
 
 export interface FilterCriteria {
   company: string;
@@ -46,6 +69,8 @@ export interface FilterCriteria {
   dryDayOnly: boolean;
   coastalScope: CoastalScopeConfig;
   highSpillerOnly: boolean;
+  faultReason: string;
+  vintageCohort: string;
 }
 
 export interface TransportRenderState {
@@ -113,14 +138,16 @@ export class ObservatoryMap {
   private lastFiltered: OutfallFeature[] = [];
   private byUid = new Map<string, OutfallFeature>();
   private selectedFeature: OutfallFeature | null = null;
-  private onSelect: (props: OutfallProps) => void;
+  private onSelect: (props: OutfallProps, overlapping?: OutfallProps[]) => void;
   private onSelectReach?: (props: RiverReachProps) => void;
+  private onCameraChange?: (cam: CameraState) => void;
   private hasGlyphs = true;
   private listenersBound = false;
   private fallbackApplied = false;
   private clusterEnabled = true;
   private clusterRadius = 42;
   private clusterMaxZoom = 9;
+  private colorMode: MapColorMode = "status";
 
   private riverData: RiverNetworkGeoJSON | null = null;
   private riverByLid = new Map<string, RiverReachFeature>();
@@ -144,29 +171,45 @@ export class ObservatoryMap {
   private activeFeatureIds: number[] = [];
   private hoveredBasinId: string | null = null;
   private hoveredBasinOutlet: [number, number] | null = null;
+  private plumePopup: maplibregl.Popup | null = null;
+  private protectedWatersData: ProtectedWatersGeoJSON | null = null;
+  private showProtectedWaters = false;
+  private radarTileUrl: string | null = null;
+  private searchPinFC: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
+  private onSelectProtectedWater?: (props: ProtectedWaterProps) => void;
+  private rainfallTimelineData: RainfallTimeline | null = null;
+  private showTimelineRain = false;
+  private rainStationLinkFC: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 
   constructor(
     containerId: string,
-    onSelect: (props: OutfallProps) => void,
+    onSelect: (props: OutfallProps, overlapping?: OutfallProps[]) => void,
     initialTheme: ResolvedTheme = "dark",
     initialCooperativeGestures = false,
-    onSelectReach?: (props: RiverReachProps) => void
+    onSelectReach?: (props: RiverReachProps) => void,
+    initialCamera?: CameraState,
+    onCameraChange?: (cam: CameraState) => void
   ) {
     this.onSelect = onSelect;
     this.onSelectReach = onSelectReach;
+    this.onCameraChange = onCameraChange;
     this.theme = initialTheme;
 
     this.map = new maplibregl.Map({
       container: containerId,
       style: this.buildStyle(initialTheme),
-      center: [-2.2, 53.8],
-      zoom: 5.3,
+      center: initialCamera ? [initialCamera.lon, initialCamera.lat] : [-2.2, 53.8],
+      zoom: initialCamera ? initialCamera.zoom : 5.3,
       cooperativeGestures: true,
     });
     if (!initialCooperativeGestures) {
       this.map.cooperativeGestures.disable();
     }
     this.map.addControl(new maplibregl.NavigationControl(), "top-left");
+
+    this.map.on("moveend", () => {
+      this.onCameraChange?.(this.getCamera());
+    });
 
     this.map.on("error", (ev) => {
       if (this.fallbackApplied || !this.hasGlyphs) return;
@@ -238,12 +281,37 @@ export class ObservatoryMap {
     });
   }
 
+  private motionDuration(ms: number): number {
+    if (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      return 0;
+    }
+    return ms;
+  }
+
+  getCamera(): CameraState {
+    const c = this.map.getCenter();
+    return {
+      lat: c.lat,
+      lon: c.lng,
+      zoom: this.map.getZoom(),
+    };
+  }
+
+  setCamera(cam: CameraState, animate = false): void {
+    const dur = animate ? this.motionDuration(550) : 0;
+    if (dur === 0) {
+      this.map.jumpTo({ center: [cam.lon, cam.lat], zoom: cam.zoom });
+    } else {
+      this.map.flyTo({ center: [cam.lon, cam.lat], zoom: cam.zoom, duration: dur });
+    }
+  }
+
   resize(): void {
     this.map.resize();
   }
 
   resetView(): void {
-    this.map.flyTo({ center: [-2.2, 53.8], zoom: 5.3, duration: 550 });
+    this.map.flyTo({ center: [-2.2, 53.8], zoom: 5.3, duration: this.motionDuration(550) });
   }
 
   private splitFeatures(features: OutfallFeature[]): {
@@ -253,7 +321,18 @@ export class ObservatoryMap {
     const nonActive: OutfallFeature[] = [];
     const active: OutfallFeature[] = [];
     for (const f of features) {
-      if (f.properties.s === "discharging") {
+      const p = f.properties;
+      let isHighlight = false;
+      if (this.colorMode === "fault_reason") {
+        isHighlight = Boolean(p.fr);
+      } else if (this.colorMode === "sensor_type") {
+        isHighlight = Boolean(p.st);
+      } else if (this.colorMode === "vintage") {
+        isHighlight = false;
+      } else {
+        isHighlight = p.s === "discharging";
+      }
+      if (isHighlight) {
         active.push(f);
       } else {
         nonActive.push(f);
@@ -262,6 +341,109 @@ export class ObservatoryMap {
     return {
       clustered: { type: "FeatureCollection", features: nonActive },
       active: { type: "FeatureCollection", features: active },
+    };
+  }
+
+  private buildMatchExpr(
+    prop: string,
+    palette: Record<string, string>,
+    fallback: string
+  ): maplibregl.ExpressionSpecification {
+    const pairs: unknown[] = [];
+    for (const [k, v] of Object.entries(palette)) {
+      pairs.push(k, v);
+    }
+    return [
+      "match",
+      ["coalesce", ["get", prop], "__none__"],
+      ...pairs,
+      fallback,
+    ] as unknown as maplibregl.ExpressionSpecification;
+  }
+
+  private getPointColorExpr(layer: "unclustered" | "active" | "offline"): maplibregl.ExpressionSpecification | string {
+    const mutedHealthy = this.theme === "dark" ? "#334155" : "#cbd5e1";
+    const mutedUnknown = this.theme === "dark" ? "#475569" : "#94a3b8";
+    if (this.colorMode === "fault_reason") {
+      return this.buildMatchExpr("fr", FAULT_REASON_COLORS, mutedHealthy);
+    }
+    if (this.colorMode === "vintage") {
+      return this.buildMatchExpr("cc", VINTAGE_COHORT_COLORS, mutedUnknown);
+    }
+    if (this.colorMode === "sensor_type") {
+      return this.buildMatchExpr("st", SENSOR_TYPE_COLORS, mutedUnknown);
+    }
+    if (layer === "active") return "#ef4444";
+    if (layer === "offline") return PALETTES[this.theme].offlineFill;
+    return [
+      "match",
+      ["get", "s"],
+      "recent_48h",
+      "#f59e0b",
+      this.theme === "dark" ? "#64748b" : "#94a3b8",
+    ] as maplibregl.ExpressionSpecification;
+  }
+
+  setColorMode(mode: MapColorMode): void {
+    if (this.colorMode === mode) return;
+    this.colorMode = mode;
+    if (!this.map.isStyleLoaded()) return;
+
+    if (this.map.getSource(CLUSTER_SRC)) {
+      const { clustered, active } = this.splitFeatures(this.lastFiltered);
+      (this.map.getSource(CLUSTER_SRC) as maplibregl.GeoJSONSource).setData(
+        clustered as unknown as GeoJSON.GeoJSON
+      );
+      (this.map.getSource(ACTIVE_SRC) as maplibregl.GeoJSONSource).setData(
+        active as unknown as GeoJSON.GeoJSON
+      );
+    }
+
+    const pal = PALETTES[this.theme];
+    if (this.map.getLayer(UNCLUSTERED_POINTS)) {
+      this.map.setPaintProperty(UNCLUSTERED_POINTS, "circle-color", this.getPointColorExpr("unclustered"));
+      this.map.setPaintProperty(
+        UNCLUSTERED_POINTS,
+        "circle-opacity",
+        mode === "fault_reason" ? 0.55 : 0.88
+      );
+    }
+    if (this.map.getLayer(OFFLINE_POINTS)) {
+      this.map.setPaintProperty(OFFLINE_POINTS, "circle-color", this.getPointColorExpr("offline"));
+      this.map.setPaintProperty(
+        OFFLINE_POINTS,
+        "circle-stroke-color",
+        mode === "status" ? pal.offlineStroke : pal.pointStroke
+      );
+      this.map.setPaintProperty(OFFLINE_POINTS, "circle-stroke-width", mode === "status" ? 1.8 : 0.8);
+    }
+    if (this.map.getLayer(ACTIVE_POINTS)) {
+      this.map.setPaintProperty(ACTIVE_POINTS, "circle-color", this.getPointColorExpr("active"));
+      this.map.setPaintProperty(
+        ACTIVE_POINTS,
+        "circle-stroke-color",
+        mode === "status" ? pal.activeStroke : pal.pointStroke
+      );
+    }
+  }
+
+  private readModelPalette() {
+    const cs = getComputedStyle(document.documentElement);
+    const val = (name: string, fallback: string) => cs.getPropertyValue(name).trim() || fallback;
+    return {
+      model0: val("--model-0", "rgba(14,165,233,0)"),
+      model1: val("--model-1", "rgba(14,165,233,0.5)"),
+      model2: val("--model-2", "rgba(56,189,248,0.72)"),
+      model3: val("--model-3", "rgba(99,102,241,0.86)"),
+      model4: val("--model-4", "rgba(232,121,249,0.94)"),
+      solid1: val("--model-1-solid", "#0ea5e9"),
+      solid2: val("--model-2-solid", "#38bdf8"),
+      solid3: val("--model-3-solid", "#6366f1"),
+      solid4: val("--model-4-solid", "#e879f9"),
+      puffRiver: val("--model-puff-river", "#38bdf8"),
+      puffCoastal: val("--model-puff-coastal", "#818cf8"),
+      path: val("--model-path", "#22d3ee"),
+      surface: val("--surface", "#ffffff"),
     };
   }
 
@@ -279,18 +461,36 @@ export class ObservatoryMap {
       this.map.easeTo({
         center: geom.coordinates as [number, number],
         zoom,
-        duration: 450,
+        duration: this.motionDuration(450),
       });
     });
 
     for (const layerId of [UNCLUSTERED_POINTS, OFFLINE_POINTS, ACTIVE_POINTS]) {
       this.map.on("click", layerId, (e) => {
-        const feat = e.features?.[0];
-        if (feat?.properties) {
-          const props = feat.properties as unknown as OutfallProps;
-          const stored = this.byUid.get(props.u) ?? (feat as unknown as OutfallFeature);
-          this.setSelection(stored);
-          this.onSelect(stored.properties);
+        const hitLayers = [ACTIVE_POINTS, OFFLINE_POINTS, UNCLUSTERED_POINTS].filter((id) =>
+          Boolean(this.map.getLayer(id))
+        );
+        const bbox: [maplibregl.PointLike, maplibregl.PointLike] = [
+          [e.point.x - 6, e.point.y - 6],
+          [e.point.x + 6, e.point.y + 6],
+        ];
+        const hits = this.map.queryRenderedFeatures(bbox, { layers: hitLayers });
+        const seen = new Set<string>();
+        const unique: OutfallFeature[] = [];
+        for (const h of hits) {
+          const uid = (h.properties as unknown as OutfallProps | undefined)?.u;
+          if (!uid || seen.has(uid)) continue;
+          seen.add(uid);
+          const stored = this.byUid.get(uid) ?? (h as unknown as OutfallFeature);
+          unique.push(stored);
+        }
+        const primary = unique[0];
+        if (primary?.properties) {
+          this.setSelection(primary);
+          this.onSelect(
+            primary.properties,
+            unique.length > 1 ? unique.map((f) => f.properties) : undefined
+          );
         }
       });
       this.map.on("mouseenter", layerId, () => {
@@ -319,6 +519,7 @@ export class ObservatoryMap {
         if (outfallHits.length > 0) return;
         const feat = e.features?.[0];
         if (feat?.properties && this.onSelectReach) {
+          this.setSelection(null);
           this.onSelectReach(feat.properties as unknown as RiverReachProps);
         }
       });
@@ -329,6 +530,71 @@ export class ObservatoryMap {
         this.map.getCanvas().style.cursor = "";
       });
     }
+
+    this.map.on("mousemove", PLUME_HIT, (e) => {
+      const topHits = this.map.queryRenderedFeatures(e.point, {
+        layers: [UNCLUSTERED_POINTS, OFFLINE_POINTS, ACTIVE_POINTS, RIVER_ACTIVE, RIVER_BASE].filter((id) =>
+          Boolean(this.map.getLayer(id))
+        ),
+      });
+      if (topHits.length > 0) {
+        this.plumePopup?.remove();
+        return;
+      }
+      const feat = e.features?.[0];
+      if (!feat?.properties) {
+        this.plumePopup?.remove();
+        return;
+      }
+      const w = Number(feat.properties.w ?? 0);
+      const sigmaKm = Number(feat.properties.sigmaKm ?? 0);
+      const isRm = Number(feat.properties.rm ?? 1) === 1;
+      const modeLabel =
+        this.transportState.tracerMode === "bacteria" ? "E. coli (24 h)" : "Persistent";
+      const windowLabel = this.transportState.cumulative ? "cumulative 72 h" : "hourly";
+      const origin = isRm ? "River-mouth coastal plume" : "Direct coastal outfall plume";
+
+      if (!this.plumePopup) {
+        this.plumePopup = new maplibregl.Popup({
+          closeButton: false,
+          closeOnClick: false,
+          className: "plume-popup",
+          offset: 10,
+        });
+      }
+      this.plumePopup
+        .setLngLat(e.lngLat)
+        .setHTML(
+          `<span class="tier-tag">Model estimate</span>` +
+            `<div class="plume-popup-title">${origin}</div>` +
+            `<div class="plume-popup-meta">${w.toFixed(2)} relative CSO-hour index (${modeLabel}, ${windowLabel})</div>` +
+            `<div class="plume-popup-meta">Dispersion &sigma; = ${sigmaKm.toFixed(1)} km</div>`
+        )
+        .addTo(this.map);
+    });
+
+    this.map.on("mouseleave", PLUME_HIT, () => {
+      this.plumePopup?.remove();
+    });
+
+    this.map.on("click", PROTECTED_WATERS_LAYER, (e) => {
+      const outfallHits = this.map.queryRenderedFeatures(e.point, {
+        layers: [UNCLUSTERED_POINTS, OFFLINE_POINTS, ACTIVE_POINTS].filter((id) =>
+          Boolean(this.map.getLayer(id))
+        ),
+      });
+      if (outfallHits.length > 0) return;
+      const feat = e.features?.[0];
+      if (feat?.properties && this.onSelectProtectedWater) {
+        this.onSelectProtectedWater(feat.properties as unknown as ProtectedWaterProps);
+      }
+    });
+    this.map.on("mouseenter", PROTECTED_WATERS_LAYER, () => {
+      this.map.getCanvas().style.cursor = "pointer";
+    });
+    this.map.on("mouseleave", PROTECTED_WATERS_LAYER, () => {
+      this.map.getCanvas().style.cursor = "";
+    });
   }
 
   private renderLayers(): void {
@@ -384,31 +650,119 @@ export class ObservatoryMap {
       type: "geojson",
       data: this.buildHoverOutletFC() as unknown as GeoJSON.GeoJSON,
     });
+    this.map.addSource(PROTECTED_WATERS_SRC, {
+      type: "geojson",
+      data: (this.protectedWatersData ?? EMPTY_FC) as unknown as GeoJSON.GeoJSON,
+    });
+    this.map.addSource(SEARCH_PIN_SRC, {
+      type: "geojson",
+      data: this.searchPinFC as unknown as GeoJSON.GeoJSON,
+    });
+    this.map.addSource(TIMELINE_RAIN_SRC, {
+      type: "geojson",
+      data: EMPTY_FC as unknown as GeoJSON.GeoJSON,
+    });
+    this.map.addSource(RAIN_STATION_LINK_SRC, {
+      type: "geojson",
+      data: this.rainStationLinkFC as unknown as GeoJSON.GeoJSON,
+    });
 
+    const cssRain = getComputedStyle(document.documentElement);
+    const r1 = cssRain.getPropertyValue("--rain-1").trim() || "transparent";
+    const r2 = cssRain.getPropertyValue("--rain-2").trim() || "transparent";
+    const r3 = cssRain.getPropertyValue("--rain-3").trim() || "transparent";
+    const r4 = cssRain.getPropertyValue("--rain-4").trim() || "transparent";
+    const rainAccent = cssRain.getPropertyValue("--accent").trim() || "currentColor";
+    const rainStroke = cssRain.getPropertyValue("--protected-stroke").trim() || "transparent";
+
+    this.map.addLayer({
+      id: TIMELINE_RAIN_FILL,
+      type: "fill",
+      source: TIMELINE_RAIN_SRC,
+      layout: { visibility: this.showTimelineRain ? "visible" : "none" },
+      paint: {
+        "fill-color": [
+          "step",
+          ["coalesce", ["get", "mm"], 0],
+          r1,
+          0.5,
+          r2,
+          2.0,
+          r3,
+          5.0,
+          r4,
+        ],
+        "fill-opacity": 0.85,
+      },
+    });
+
+    this.map.addLayer({
+      id: RAIN_STATION_LINK_LINE,
+      type: "line",
+      source: RAIN_STATION_LINK_SRC,
+      filter: ["==", ["geometry-type"], "LineString"],
+      paint: {
+        "line-color": rainAccent,
+        "line-width": 1.6,
+        "line-dasharray": [3, 3],
+        "line-opacity": 0.85,
+      },
+    });
+
+    this.map.addLayer({
+      id: RAIN_STATION_LINK_DOT,
+      type: "circle",
+      source: RAIN_STATION_LINK_SRC,
+      filter: ["==", ["geometry-type"], "Point"],
+      paint: {
+        "circle-radius": 5,
+        "circle-color": rainAccent,
+        "circle-stroke-width": 1.5,
+        "circle-stroke-color": rainStroke,
+      },
+    });
+
+    if (this.radarTileUrl) {
+      this.map.addSource(RAIN_RADAR_SRC, {
+        type: "raster",
+        tiles: [this.radarTileUrl],
+        tileSize: 256,
+        maxzoom: 7,
+        attribution: "Radar: RainViewer",
+      });
+      this.map.addLayer({
+        id: RAIN_RADAR_LAYER,
+        type: "raster",
+        source: RAIN_RADAR_SRC,
+        paint: { "raster-opacity": 0.55 },
+      });
+    }
+
+    const modelPal = this.readModelPalette();
     this.map.addLayer({
       id: PLUME_HEAT,
       type: "heatmap",
       source: PLUME_SRC,
       layout: { visibility: this.transportState.showPlumes ? "visible" : "none" },
       paint: {
-        "heatmap-weight": ["interpolate", ["linear"], ["get", "w"], 0, 0, 0.5, 0.45, 3, 1],
-        "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 5, 0.9, 11, 2.2],
-        "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 5, 14, 9, 28, 12, 46],
+        "heatmap-weight": ["interpolate", ["linear"], ["get", "wNorm"], 0, 0, 0.08, 0.22, 0.4, 0.55, 1, 1],
+        "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 5, 0.9, 9, 1.5, 12, 2.2],
+        "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 5, 12, 9, 26, 12, 46],
         "heatmap-opacity": 0.72,
         "heatmap-color": [
           "interpolate",
           ["linear"],
           ["heatmap-density"],
           0,
-          "rgba(14,165,233,0)",
-          0.18,
-          "rgba(56,189,248,0.45)",
-          0.42,
-          "rgba(245,158,11,0.68)",
-          0.72,
-          "rgba(239,68,68,0.82)",
+          modelPal.model0,
+          0.12,
+          modelPal.model1,
+          0.38,
+          modelPal.model2,
+          0.68,
+          modelPal.model3,
           1.0,
-          "rgba(217,70,239,0.92)",
+          modelPal.model4,
         ],
       },
     });
@@ -419,11 +773,43 @@ export class ObservatoryMap {
       source: PLUME_SRC,
       layout: { visibility: this.transportState.showPuffRings ? "visible" : "none" },
       paint: {
-        "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 3, 10, 10, 13, 18],
+        "circle-radius": [
+          "interpolate",
+          ["linear"],
+          ["zoom"],
+          5,
+          ["max", 2.5, ["*", ["coalesce", ["get", "sigmaKm"], 0.5], 1.4]],
+          9,
+          ["max", 5, ["*", ["coalesce", ["get", "sigmaKm"], 0.5], 4.5]],
+          12,
+          ["max", 9, ["*", ["coalesce", ["get", "sigmaKm"], 0.5], 14]],
+        ],
         "circle-color": "transparent",
         "circle-stroke-width": 1.4,
-        "circle-stroke-opacity": 0.75,
-        "circle-stroke-color": ["match", ["get", "rm"], 1, "#38bdf8", "#f59e0b"],
+        "circle-stroke-opacity": 0.78,
+        "circle-stroke-color": ["match", ["get", "rm"], 1, modelPal.puffRiver, modelPal.puffCoastal],
+      },
+    });
+
+    this.map.addLayer({
+      id: PLUME_HIT,
+      type: "circle",
+      source: PLUME_SRC,
+      layout: { visibility: this.transportState.showPlumes ? "visible" : "none" },
+      paint: {
+        "circle-radius": [
+          "interpolate",
+          ["linear"],
+          ["zoom"],
+          5,
+          ["max", 6, ["*", ["coalesce", ["get", "sigmaKm"], 0.5], 1.6]],
+          9,
+          ["max", 10, ["*", ["coalesce", ["get", "sigmaKm"], 0.5], 5.0]],
+          12,
+          ["max", 16, ["*", ["coalesce", ["get", "sigmaKm"], 0.5], 15]],
+        ],
+        "circle-color": modelPal.solid1,
+        "circle-opacity": 0.001,
       },
     });
 
@@ -437,7 +823,7 @@ export class ObservatoryMap {
         "line-join": "round",
       },
       paint: {
-        "line-color": this.theme === "dark" ? "#38bdf8" : "#0284c7",
+        "line-color": modelPal.solid1,
         "line-opacity": 0.28,
         "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.9, 10, 2.0],
       },
@@ -458,15 +844,15 @@ export class ObservatoryMap {
           ["linear"],
           ["coalesce", ["feature-state", "norm"], 0],
           0.0,
-          "rgba(56,189,248,0)",
+          modelPal.model0,
           0.05,
-          "#38bdf8",
+          modelPal.solid1,
           0.25,
-          "#f59e0b",
+          modelPal.solid2,
           0.6,
-          "#ef4444",
+          modelPal.solid3,
           1.0,
-          "#e879f9",
+          modelPal.solid4,
         ],
         "line-opacity": [
           "case",
@@ -497,7 +883,7 @@ export class ObservatoryMap {
       filter: ["==", ["geometry-type"], "LineString"],
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "line-color": "#22d3ee",
+        "line-color": modelPal.path,
         "line-width": 4.5,
         "line-opacity": 0.95,
       },
@@ -510,9 +896,53 @@ export class ObservatoryMap {
       filter: ["==", ["geometry-type"], "Point"],
       paint: {
         "circle-radius": 7,
-        "circle-color": "#22d3ee",
+        "circle-color": modelPal.path,
         "circle-stroke-width": 2,
-        "circle-stroke-color": "#ffffff",
+        "circle-stroke-color": modelPal.surface,
+      },
+    });
+
+    const css = getComputedStyle(document.documentElement);
+    const pwBath = css.getPropertyValue("--protected-bathing").trim() || "currentColor";
+    const pwShell = css.getPropertyValue("--protected-shellfish").trim() || "currentColor";
+    const pwStroke = css.getPropertyValue("--protected-stroke").trim() || "transparent";
+    const searchPinCol = css.getPropertyValue("--search-pin").trim() || "currentColor";
+
+    this.map.addLayer({
+      id: PROTECTED_WATERS_LAYER,
+      type: "circle",
+      source: PROTECTED_WATERS_SRC,
+      layout: { visibility: this.showProtectedWaters ? "visible" : "none" },
+      paint: {
+        "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 4.2, 10, 7.5],
+        "circle-color": ["match", ["get", "kind"], "bathing", pwBath, pwShell],
+        "circle-opacity": 0.9,
+        "circle-stroke-width": 1.6,
+        "circle-stroke-color": pwStroke,
+      },
+    });
+
+    this.map.addLayer({
+      id: SEARCH_PIN_RING,
+      type: "circle",
+      source: SEARCH_PIN_SRC,
+      paint: {
+        "circle-radius": 13,
+        "circle-color": "transparent",
+        "circle-stroke-width": 2.2,
+        "circle-stroke-color": searchPinCol,
+      },
+    });
+
+    this.map.addLayer({
+      id: SEARCH_PIN_DOT,
+      type: "circle",
+      source: SEARCH_PIN_SRC,
+      paint: {
+        "circle-radius": 5,
+        "circle-color": searchPinCol,
+        "circle-stroke-width": 1.5,
+        "circle-stroke-color": pwStroke,
       },
     });
 
@@ -554,20 +984,14 @@ export class ObservatoryMap {
       filter: ["all", ["!", ["has", "point_count"]], ["!=", ["get", "s"], "offline"]],
       paint: {
         "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 2.8, 11, 5.8],
-        "circle-color": [
-          "match",
-          ["get", "s"],
-          "recent_48h",
-          "#f59e0b",
-          "#14b8a6",
-        ],
-        "circle-opacity": 0.88,
+        "circle-color": this.getPointColorExpr("unclustered"),
+        "circle-opacity": this.colorMode === "fault_reason" ? 0.55 : 0.88,
         "circle-stroke-width": 0.7,
         "circle-stroke-color": pal.pointStroke,
       },
     });
 
-    // Offline monitors double-encoded as hollow purple rings
+    // Offline monitors double-encoded as hollow purple rings in status mode
     this.map.addLayer({
       id: OFFLINE_POINTS,
       type: "circle",
@@ -575,9 +999,9 @@ export class ObservatoryMap {
       filter: ["all", ["!", ["has", "point_count"]], ["==", ["get", "s"], "offline"]],
       paint: {
         "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 2.8, 11, 5.6],
-        "circle-color": pal.offlineFill,
-        "circle-stroke-width": 1.8,
-        "circle-stroke-color": pal.offlineStroke,
+        "circle-color": this.getPointColorExpr("offline"),
+        "circle-stroke-width": this.colorMode === "status" ? 1.8 : 0.8,
+        "circle-stroke-color": this.colorMode === "status" ? pal.offlineStroke : pal.pointStroke,
       },
     });
 
@@ -626,17 +1050,17 @@ export class ObservatoryMap {
       },
     });
 
-    // Active discharges are never hidden inside clusters
+    // Active discharges (or highlighted faults/sensors) are never hidden inside clusters
     this.map.addLayer({
       id: ACTIVE_POINTS,
       type: "circle",
       source: ACTIVE_SRC,
       paint: {
         "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 4.6, 11, 8.6],
-        "circle-color": "#ef4444",
+        "circle-color": this.getPointColorExpr("active"),
         "circle-opacity": 0.94,
         "circle-stroke-width": 1.5,
-        "circle-stroke-color": pal.activeStroke,
+        "circle-stroke-color": this.colorMode === "status" ? pal.activeStroke : pal.pointStroke,
       },
     });
 
@@ -675,6 +1099,7 @@ export class ObservatoryMap {
   clearSelection(): void {
     this.setSelection(null);
     this.clearPathToSea();
+    this.clearRainStationLink();
   }
 
   private buildHoverOutletFC(): GeoJSON.FeatureCollection {
@@ -769,13 +1194,24 @@ export class ObservatoryMap {
       this.map.setLayoutProperty(RIVER_ACTIVE, "visibility", showRivers ? "visible" : "none");
     }
     if (this.map.getLayer(PLUME_HEAT)) {
-      this.map.setLayoutProperty(PLUME_HEAT, "visibility", showPlumes ? "visible" : "none");
+      this.map.setLayoutProperty(
+        PLUME_HEAT,
+        "visibility",
+        showPlumes && tracerMode !== "annual_2025" ? "visible" : "none"
+      );
+    }
+    if (this.map.getLayer(PLUME_HIT)) {
+      this.map.setLayoutProperty(
+        PLUME_HIT,
+        "visibility",
+        showPlumes && tracerMode !== "annual_2025" ? "visible" : "none"
+      );
     }
     if (this.map.getLayer(PLUME_PUFFS)) {
       this.map.setLayoutProperty(
         PLUME_PUFFS,
         "visibility",
-        showPlumes && showPuffRings ? "visible" : "none"
+        showPlumes && showPuffRings && tracerMode !== "annual_2025" ? "visible" : "none"
       );
     }
 
@@ -825,21 +1261,80 @@ export class ObservatoryMap {
       }
     }
 
+    // Update synchronised 72h rainfall grid if enabled
+    this.syncTimelineRainFrame();
+
     // Update coastal plume GeoJSON for active frame
     const pSrc = this.map.getSource(PLUME_SRC) as maplibregl.GeoJSONSource | undefined;
     if (pSrc && this.timelineData && showPlumes) {
+      if (tracerMode === "annual_2025") {
+        pSrc.setData(EMPTY_FC as unknown as GeoJSON.GeoJSON);
+        return;
+      }
       const pFrames = this.timelineData.puff_frames;
       const idx = Math.max(0, Math.min(pFrames.length - 1, frameIdx));
-      const puffs = pFrames[idx] ?? [];
+      const maxScale =
+        tracerMode === "bacteria" ? (cumulative ? 30 : 6) : cumulative ? 60 : 12;
+      const maxLog = Math.log10(1 + maxScale * 4);
+
       const features: GeoJSON.Feature[] = [];
-      for (const [lon, lat, _sigma, bact, pers, isRm] of puffs) {
-        const w = tracerMode === "bacteria" ? bact : pers;
-        if (w < 0.01) continue;
-        features.push({
-          type: "Feature",
-          geometry: { type: "Point", coordinates: [lon, lat] },
-          properties: { w, rm: isRm },
-        });
+      if (cumulative) {
+        const agg = new Map<
+          string,
+          { wLon: number; wLat: number; bact: number; pers: number; maxSigma: number; rm: number }
+        >();
+        for (let fi = 0; fi <= idx; fi++) {
+          for (const [lon, lat, sigma, bact, pers, isRm] of pFrames[fi] ?? []) {
+            const key = `${Math.floor(lon / 0.018)}:${Math.floor(lat / 0.012)}:${isRm}`;
+            const cur = agg.get(key);
+            if (!cur) {
+              agg.set(key, {
+                wLon: lon * pers,
+                wLat: lat * pers,
+                bact,
+                pers,
+                maxSigma: sigma,
+                rm: isRm,
+              });
+            } else {
+              cur.wLon += lon * pers;
+              cur.wLat += lat * pers;
+              cur.bact += bact;
+              cur.pers += pers;
+              if (sigma > cur.maxSigma) cur.maxSigma = sigma;
+            }
+          }
+        }
+        for (const item of agg.values()) {
+          const w = tracerMode === "bacteria" ? item.bact : item.pers;
+          if (w < 0.01 || item.pers <= 0) continue;
+          const wNorm = Math.min(1, Math.log10(1 + w * 4) / maxLog);
+          features.push({
+            type: "Feature",
+            geometry: {
+              type: "Point",
+              coordinates: [item.wLon / item.pers, item.wLat / item.pers],
+            },
+            properties: {
+              w,
+              wNorm,
+              sigmaKm: item.maxSigma / 1000,
+              rm: item.rm,
+            },
+          });
+        }
+      } else {
+        const puffs = pFrames[idx] ?? [];
+        for (const [lon, lat, sigma, bact, pers, isRm] of puffs) {
+          const w = tracerMode === "bacteria" ? bact : pers;
+          if (w < 0.01) continue;
+          const wNorm = Math.min(1, Math.log10(1 + w * 4) / maxLog);
+          features.push({
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [lon, lat] },
+            properties: { w, wNorm, sigmaKm: sigma / 1000, rm: isRm },
+          });
+        }
       }
       pSrc.setData({ type: "FeatureCollection", features } as GeoJSON.GeoJSON);
     }
@@ -892,7 +1387,7 @@ export class ObservatoryMap {
     if (fly && coords.length >= 2) {
       const bounds = new maplibregl.LngLatBounds();
       for (const pt of coords) bounds.extend(pt);
-      this.map.fitBounds(bounds, { padding: 64, maxZoom: 11.5, duration: 650 });
+      this.map.fitBounds(bounds, { padding: 64, maxZoom: 11.5, duration: this.motionDuration(650) });
     }
     return coords.length;
   }
@@ -904,18 +1399,193 @@ export class ObservatoryMap {
   }
 
   flyToPoint(lon: number, lat: number, zoom = 10.2): void {
-    this.map.flyTo({ center: [lon, lat], zoom, duration: 600 });
+    this.map.flyTo({ center: [lon, lat], zoom, duration: this.motionDuration(600) });
   }
 
-  focusOutfall(uid: string): OutfallFeature | null {
+  setOnSelectProtectedWater(cb: (props: ProtectedWaterProps) => void): void {
+    this.onSelectProtectedWater = cb;
+  }
+
+  setProtectedWatersData(fc: ProtectedWatersGeoJSON): void {
+    this.protectedWatersData = fc;
+    const src = this.map.getSource(PROTECTED_WATERS_SRC) as maplibregl.GeoJSONSource | undefined;
+    src?.setData(fc as unknown as GeoJSON.GeoJSON);
+  }
+
+  setShowProtectedWaters(visible: boolean): void {
+    this.showProtectedWaters = visible;
+    if (this.map.isStyleLoaded() && this.map.getLayer(PROTECTED_WATERS_LAYER)) {
+      this.map.setLayoutProperty(
+        PROTECTED_WATERS_LAYER,
+        "visibility",
+        visible ? "visible" : "none"
+      );
+    }
+  }
+
+  setRadarTileUrl(url: string | null): void {
+    this.radarTileUrl = url;
+    if (!this.map.isStyleLoaded()) return;
+    if (this.map.getLayer(RAIN_RADAR_LAYER)) {
+      this.map.removeLayer(RAIN_RADAR_LAYER);
+    }
+    if (this.map.getSource(RAIN_RADAR_SRC)) {
+      this.map.removeSource(RAIN_RADAR_SRC);
+    }
+    if (!url) return;
+    this.map.addSource(RAIN_RADAR_SRC, {
+      type: "raster",
+      tiles: [url],
+      tileSize: 256,
+      maxzoom: 7,
+      attribution: "Radar: RainViewer",
+    });
+    const beforeId = this.map.getLayer(PLUME_HEAT)
+      ? PLUME_HEAT
+      : this.map.getLayer(CLUSTER_CIRCLES)
+        ? CLUSTER_CIRCLES
+        : undefined;
+    this.map.addLayer(
+      {
+        id: RAIN_RADAR_LAYER,
+        type: "raster",
+        source: RAIN_RADAR_SRC,
+        paint: { "raster-opacity": 0.55 },
+      },
+      beforeId
+    );
+  }
+
+  setSearchPin(lat: number, lon: number, label: string): void {
+    this.searchPinFC = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [lon, lat] },
+          properties: { label },
+        },
+      ],
+    };
+    const src = this.map.getSource(SEARCH_PIN_SRC) as maplibregl.GeoJSONSource | undefined;
+    src?.setData(this.searchPinFC as unknown as GeoJSON.GeoJSON);
+  }
+
+  clearSearchPin(): void {
+    this.searchPinFC = EMPTY_FC;
+    const src = this.map.getSource(SEARCH_PIN_SRC) as maplibregl.GeoJSONSource | undefined;
+    src?.setData(EMPTY_FC as unknown as GeoJSON.GeoJSON);
+  }
+
+  getOutfallCoords(uid: string): [number, number] | null {
+    const feat = this.byUid.get(uid);
+    return feat ? feat.geometry.coordinates : null;
+  }
+
+  setRainStationLink(
+    outfallLon: number,
+    outfallLat: number,
+    stationLon: number,
+    stationLat: number,
+    label: string
+  ): void {
+    this.rainStationLinkFC = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: {
+            type: "LineString",
+            coordinates: [
+              [outfallLon, outfallLat],
+              [stationLon, stationLat],
+            ],
+          },
+          properties: { label },
+        },
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [stationLon, stationLat] },
+          properties: { label },
+        },
+      ],
+    };
+    const src = this.map.getSource(RAIN_STATION_LINK_SRC) as maplibregl.GeoJSONSource | undefined;
+    src?.setData(this.rainStationLinkFC as unknown as GeoJSON.GeoJSON);
+  }
+
+  clearRainStationLink(): void {
+    this.rainStationLinkFC = EMPTY_FC;
+    const src = this.map.getSource(RAIN_STATION_LINK_SRC) as maplibregl.GeoJSONSource | undefined;
+    src?.setData(EMPTY_FC as unknown as GeoJSON.GeoJSON);
+  }
+
+  setRainfallTimelineData(data: RainfallTimeline): void {
+    this.rainfallTimelineData = data;
+    this.syncTimelineRainFrame();
+  }
+
+  setShowTimelineRain(visible: boolean): void {
+    this.showTimelineRain = visible;
+    if (this.map.isStyleLoaded() && this.map.getLayer(TIMELINE_RAIN_FILL)) {
+      this.map.setLayoutProperty(
+        TIMELINE_RAIN_FILL,
+        "visibility",
+        visible ? "visible" : "none"
+      );
+    }
+    if (visible) {
+      this.syncTimelineRainFrame();
+    }
+  }
+
+  private syncTimelineRainFrame(): void {
+    if (!this.showTimelineRain || !this.rainfallTimelineData) return;
+    const src = this.map.getSource(TIMELINE_RAIN_SRC) as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+    const frames = this.rainfallTimelineData.frames;
+    if (!frames.length) {
+      src.setData(EMPTY_FC as unknown as GeoJSON.GeoJSON);
+      return;
+    }
+    const idx = Math.max(0, Math.min(frames.length - 1, this.transportState.frameIdx));
+    const half = (this.rainfallTimelineData.cell_size_deg || 1.0) / 2;
+    const features: GeoJSON.Feature[] = [];
+    for (const [cellIdx, mm] of frames[idx] ?? []) {
+      const cell = this.rainfallTimelineData.cells[cellIdx];
+      if (!cell) continue;
+      const [lat, lon] = cell;
+      features.push({
+        type: "Feature",
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [lon - half, lat - half],
+              [lon + half, lat - half],
+              [lon + half, lat + half],
+              [lon - half, lat + half],
+              [lon - half, lat - half],
+            ],
+          ],
+        },
+        properties: { mm },
+      });
+    }
+    src.setData({ type: "FeatureCollection", features } as unknown as GeoJSON.GeoJSON);
+  }
+
+  focusOutfall(uid: string, fly = true): OutfallFeature | null {
     const feat = this.byUid.get(uid) ?? null;
     if (!feat) return null;
     this.setSelection(feat);
-    this.map.flyTo({
-      center: feat.geometry.coordinates,
-      zoom: Math.max(this.map.getZoom(), 11.5),
-      duration: 650,
-    });
+    if (fly) {
+      this.map.flyTo({
+        center: feat.geometry.coordinates,
+        zoom: Math.max(this.map.getZoom(), 11.5),
+        duration: this.motionDuration(650),
+      });
+    }
     this.onSelect(feat.properties);
     return feat;
   }
@@ -926,8 +1596,29 @@ export class ObservatoryMap {
     this.map.flyTo({
       center: feat.geometry.coordinates,
       zoom: Math.max(this.map.getZoom(), 12.5),
-      duration: 500,
+      duration: this.motionDuration(500),
     });
+  }
+
+  focusReach(lid: string, fly = true): RiverReachFeature | null {
+    const feat = this.riverByLid.get(lid) ?? null;
+    if (!feat) return null;
+    this.setSelection(null);
+    this.onSelectReach?.(feat.properties);
+    if (fly && feat.geometry.coordinates.length > 0) {
+      const bounds = new maplibregl.LngLatBounds();
+      for (const pt of feat.geometry.coordinates) bounds.extend(pt);
+      this.map.fitBounds(bounds, { padding: 64, maxZoom: 12, duration: this.motionDuration(600) });
+    }
+    return feat;
+  }
+
+  zoomToReach(lid: string): void {
+    const feat = this.riverByLid.get(lid);
+    if (!feat || feat.geometry.coordinates.length === 0) return;
+    const bounds = new maplibregl.LngLatBounds();
+    for (const pt of feat.geometry.coordinates) bounds.extend(pt);
+    this.map.fitBounds(bounds, { padding: 64, maxZoom: 12.5, duration: this.motionDuration(500) });
   }
 
   setData(geojson: OutfallGeoJSON): void {
@@ -991,8 +1682,14 @@ export class ObservatoryMap {
       }
       if (cs.enabled && !isDirect && !isIndirect) return false;
       if (criteria.highSpillerOnly && (p.es ?? 0) < 40) return false;
+      if (criteria.faultReason !== "all" && (p.fr ?? "none") !== criteria.faultReason) {
+        return false;
+      }
+      if (criteria.vintageCohort !== "all" && (p.cc ?? "unknown") !== criteria.vintageCohort) {
+        return false;
+      }
       if (q) {
-        const hay = `${p.id} ${p.n} ${p.w} ${p.p ?? ""} ${p.co ?? ""} ${p.bw ?? ""} ${p.dbw ?? ""} ${p.rn ?? ""}`.toLowerCase();
+        const hay = `${p.id} ${p.n} ${p.w} ${p.p ?? ""} ${p.co ?? ""} ${p.bw ?? ""} ${p.dbw ?? ""} ${p.rn ?? ""} ${p.frt ?? ""} ${p.st ?? ""} ${p.cl ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       if (isDirect) directCoastal++;
@@ -1021,7 +1718,7 @@ export class ObservatoryMap {
         for (const f of matched) {
           bounds.extend(f.geometry.coordinates);
         }
-        this.map.fitBounds(bounds, { padding: 48, maxZoom: 10, duration: 600 });
+        this.map.fitBounds(bounds, { padding: 48, maxZoom: 10, duration: this.motionDuration(600) });
       }
     }
 

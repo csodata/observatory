@@ -3,6 +3,7 @@ export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 export type TracerMode = "bacteria" | "persistent" | "spill_count" | "annual_2025";
 export type CoastalScopeMode = "direct" | "upstream_hours" | "upstream_km" | "full_basin";
+export type MapColorMode = "status" | "fault_reason" | "vintage" | "sensor_type";
 
 export interface CoastalScopeConfig {
   enabled: boolean;
@@ -42,6 +43,27 @@ export interface OutfallProps {
   bs?: string | null; // basin_id
   dbw?: string | null; // downstream_bw_sf_name
   dmk?: number | null; // downstream_bw_sf_km
+  fr?: string | null; // ea_latest_edm_reason (canonical)
+  frt?: string | null; // ea_latest_edm_reason_raw
+  fy?: number | null; // ea_fault_years
+  cy?: number | null; // edm_commission_year
+  cc?: string | null; // edm_commission_cohort
+  cl?: string | null; // edm_commission_label
+  st?: string | null; // sensor_type (EIR)
+  sm?: string | null; // sensor_telemetry_mode
+  smf?: string | null; // sensor_manufacturer
+  smd?: string | null; // sensor_model
+  off_h?: number | null; // observed offline hours
+  pp_h?: number | null; // potential pollution hours (offline while discharging)
+  dwf?: number | null; // consented dry weather flow (m3/d)
+  fft?: number | null; // flow to full treatment (L/s)
+  stk?: number | null; // storm tank capacity (m3)
+  uv?: boolean | null; // UV disinfection installed
+  tnk?: boolean | null; // tanker receiving centre
+  crw?: string | null; // consented receiving water
+  cdm?: number | null; // coordinate difference vs permit register (m)
+  scn?: string | null; // Welsh Senedd constituency
+  ao?: string[] | null; // AONB / National Landscape names (<= 200 m)
 }
 
 export interface OutfallFeature {
@@ -65,6 +87,9 @@ export interface CompanySummary {
   recent_48h: number;
   not_discharging: number;
   offline: number;
+  offline_hours?: number;
+  potential_pollution_hours?: number;
+  offline_interrupts?: number;
   last_observed_utc: string | null;
 }
 
@@ -74,6 +99,8 @@ export interface SummaryStats {
   total_discharging: number;
   total_recent_48h: number;
   total_offline: number;
+  total_offline_hours?: number;
+  total_potential_pollution_hours?: number;
   companies: CompanySummary[];
 }
 
@@ -89,6 +116,13 @@ export interface ForensicAuditSummary {
   coastal_events_spanning_full_tidal_cycle: number;
   storm_blackouts_detected: number;
   reconciled_assets_count: number;
+  total_offline_hours?: number;
+  total_potential_pollution_hours?: number;
+  offline_while_discharging_events?: number;
+  by_company_offline?: Record<
+    string,
+    { offline_hours: number; potential_pollution_hours: number; offline_interrupts: number }
+  >;
 }
 
 export interface DiurnalBin {
@@ -228,6 +262,153 @@ export interface EATrends {
       shellfish_water: string | null;
     }>
   >;
+  uk_rainfall_by_year?: UkAnnualRainfallYear[];
+  duration_ecdf_latest?: CompanyDurationEcdf[];
+}
+
+export interface CompanyDurationEcdf {
+  company: string;
+  year: number;
+  asset_count: number;
+  total_hours: number;
+  median_hours: number;
+  p90_hours: number;
+  top_10_pct_share_of_hours: number;
+  points: Array<[number, number]>;
+}
+
+export interface OutfallHistoryEntry {
+  ea?: Array<[number, number | null, number | null, number | null]>; // [year, spills, hours, edm_pct]
+  ev?: Array<[string | null, string | null, number | null, string | null, number]>; // [start, end, mins, wc, offline_int]
+  off?: Array<[string | null, string | null, number, number]>; // [start, end, mins, was_discharging]
+  dy?: Array<[string, number, number | null]>; // [YYYY-MM-DD, spill_hours, rain_mm]
+  rs?: { id: string; lat: number; lon: number; provider: string };
+}
+
+export interface CompanyHistoryShard {
+  company: string;
+  generated_at_utc: string;
+  ledger_start_utc: string | null;
+  ledger_end_utc: string | null;
+  has_historical_api: boolean;
+  assets: Record<string, OutfallHistoryEntry>;
+}
+
+export interface RainfallTimeline {
+  timestamps: string[];
+  cell_size_deg: number;
+  cells: Array<[number, number, string, string]>; // [lat, lon, station_id, provider]
+  frames: Array<Array<[number, number]>>; // [cell_idx, rain_mm]
+}
+
+export interface NotableEvent {
+  id: string;
+  category: "dry_day_spill" | "offline_while_discharging" | "prolonged_coastal" | "peak_wet_window";
+  title: string;
+  asset_uid: string | null;
+  site_name: string;
+  company: string;
+  lat: number;
+  lon: number;
+  timestamp_utc: string | null;
+  duration_h: number | null;
+  rain_24h_mm: number | null;
+  tidal_cycles: number | null;
+  summary: string;
+}
+
+export interface NotableEventsBundle {
+  generated_at_utc: string;
+  events: NotableEvent[];
+}
+
+export interface MonitorActivityRow {
+  date: string;
+  company?: string;
+  discharging_assets: number;
+  offline_assets: number;
+  observed_assets: number;
+}
+
+export interface MonitorActivityBundle {
+  generated_at_utc: string;
+  uk_daily: MonitorActivityRow[];
+  by_company_daily: MonitorActivityRow[];
+}
+
+export type EntityKind = "constituency" | "senedd" | "beach" | "shellfish" | "river" | "aonb";
+
+export interface EntityYearStat {
+  year: number;
+  assets: number;
+  spills: number;
+  hours: number;
+  hours_per_monitor: number;
+}
+
+export interface EntitySummary {
+  slug: string;
+  kind: EntityKind;
+  name: string;
+  country: string;
+  classification?: string;
+  assets: number;
+  discharging: number;
+  recent_48h: number;
+  offline: number;
+  low_reporting_lt50: number;
+  zero_reporting: number;
+  latest_year: number | null;
+  latest_hours: number;
+  latest_spills: number;
+  latest_hours_per_monitor: number;
+  years: EntityYearStat[];
+  bbox: [number, number, number, number];
+  companies: string[];
+  linked_rivers?: string[];
+}
+
+export interface EntityIndexBundle {
+  generated_at_utc: string;
+  counts: Record<EntityKind, number>;
+  entities: Record<EntityKind, EntitySummary[]>;
+}
+
+export interface UkAnnualRainfallYear {
+  year: number;
+  rainfall_mm: number;
+  lta_mm: number;
+  pct_of_lta_1991_2020: number | null;
+  source: string;
+}
+
+export interface ProtectedWaterProps {
+  id: string;
+  kind: "bathing" | "shellfish";
+  name: string;
+  classification: string;
+  country: string;
+  outfalls: number;
+  discharging: number;
+  recent_48h: number;
+  offline: number;
+  spills_2025: number;
+  hours_2025: number;
+  source: string;
+}
+
+export interface ProtectedWaterFeature {
+  type: "Feature";
+  geometry: {
+    type: "Point";
+    coordinates: [number, number];
+  };
+  properties: ProtectedWaterProps;
+}
+
+export interface ProtectedWatersGeoJSON {
+  type: "FeatureCollection";
+  features: ProtectedWaterFeature[];
 }
 
 export interface AnomalyReport {
@@ -365,4 +546,152 @@ export interface TransportTimeline {
   }>;
   top_basins: TopBasinSummary[];
   bathing_water_attribution: BathingWaterAttribution[];
+}
+
+export interface MonitorHardwareSummary {
+  total_live_assets: number;
+  matched_vintage_assets: number;
+  disclosed_sensor_assets: number;
+  faulted_latest_assets: number;
+  non_telemetry_logger_all_years: number;
+  fault_reasons_latest: Array<{
+    reason: string;
+    assets: number;
+    pct_of_faulted: number;
+  }>;
+  fault_reasons_by_company: Record<string, Record<string, number>>;
+  fault_reasons_all_years: Array<{
+    reason: string;
+    return_rows: number;
+    distinct_assets: number;
+  }>;
+  vintage_cohorts: Array<{
+    cohort: string;
+    assets: number;
+    pct: number;
+    mean_edm_pct: number | null;
+    hardware_fault_assets: number;
+    hardware_fault_pct: number;
+  }>;
+  sensor_types: Array<{
+    sensor_type: string;
+    assets: number;
+    pct: number;
+  }>;
+  chronic_fault_outfalls: Array<{
+    asset_uid: string;
+    site_name: string;
+    company: string;
+    fault_years: number;
+    latest_reason: string | null;
+    latest_reason_raw: string | null;
+    latest_edm_pct: number | null;
+    commission_label: string | null;
+  }>;
+}
+
+export interface WWTWForensicsBundle {
+  generated_at_utc: string;
+  national_dwf_summary: {
+    tier: string;
+    total_consents_loaded: number;
+    assets_with_dwf_consent: number;
+    assets_with_consent_match: number;
+    top_dwf_spillers_2025: Array<{
+      asset_uid: string;
+      site_name: string | null;
+      company: string;
+      ea_permit_id: string | null;
+      dwf_consent_m3d: number | null;
+      ea_latest_year: number | null;
+      ea_latest_spills: number | null;
+      ea_latest_hours: number | null;
+      receiving_water: string | null;
+    }>;
+  };
+  budds_farm_audit: {
+    permits: Array<{
+      asset_uid: string;
+      site_name: string | null;
+      ea_permit_id: string | null;
+      asset_type: string | null;
+      receiving_water: string | null;
+      dwf_consent_m3d: number | null;
+      fft_consent_ls: number | null;
+      storm_tank_capacity_m3: number | null;
+      uv_disinfection: boolean | null;
+      spills_2023: number | null;
+      hours_2023: number | null;
+      spills_2024: number | null;
+      hours_2024: number | null;
+      spills_2025: number | null;
+      hours_2025: number | null;
+      edm_pct_2025: number | null;
+    }>;
+    emma_audit: {
+      eastney: {
+        f_ww_point_pct: number | null;
+        q_spill_point_m3: number | null;
+        physical_consistency_flag: string;
+        tracer_class: string;
+        caveats: string[];
+      };
+      havant: {
+        f_ww_point_pct: number | null;
+        f_ww_p05_pct: number | null;
+        f_ww_p50_pct: number | null;
+        f_ww_p95_pct: number | null;
+        q_spill_point_m3: number | null;
+        q_spill_p05_m3: number | null;
+        q_spill_p50_m3: number | null;
+        q_spill_p95_m3: number | null;
+        physical_consistency_flag: string;
+        tracer_class: string;
+        caveats: string[];
+      };
+    };
+    efficacy_and_toxicity: {
+      eastney: { records: Array<{ date: string; c_crude: number; c_final: number; efficacy_pct: number }> };
+      havant: { records: Array<{ date: string; c_crude: number; c_final: number; efficacy_pct: number }> };
+      crude_nh3_winter_solent: {
+        tan_mg_l: number;
+        nh3_n_mg_l: number;
+        eqs_mg_l: number;
+        eqs_ratio: number;
+      };
+      crude_nh3_summer_solent: {
+        tan_mg_l: number;
+        nh3_n_mg_l: number;
+        eqs_mg_l: number;
+        eqs_ratio: number;
+      };
+      ro_concentrate_tn: {
+        c_feed: number;
+        c_permeate: number;
+        c_concentrate: number;
+        concentration_factor: number;
+      };
+    };
+  };
+  solent_sonde_wq: {
+    tier: string;
+    stations: Array<{
+      station_id: string;
+      label: string;
+      lat: number | null;
+      lon: number | null;
+      n_readings: number;
+      latest_timestamp_utc: string | null;
+      ammonium_latest_mg_l: number | null;
+      ammonium_max_mg_l: number | null;
+      conductivity_median_us_cm: number | null;
+      ph_median: number | null;
+      temp_median_c: number | null;
+      salinity_median_psu: number | null;
+      do_min_mg_l: number | null;
+      peak_nh3_n_mg_l: number | null;
+      peak_nh3_eqs_ratio: number | null;
+      used_reference_ph_temp: boolean;
+    }>;
+  };
 }

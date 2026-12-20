@@ -36,6 +36,19 @@
           >
             Snapshot: loading&hellip;
           </button>
+          <button
+            type="button"
+            id="copy-view-link"
+            class="share-link-btn"
+            aria-label="Copy link to current view"
+            title="Copy shareable link to this view and its settings"
+          >
+            <svg class="btn-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6.75 9.25a3.25 3.25 0 0 0 4.6 0l1.9-1.9a3.25 3.25 0 0 0-4.6-4.6l-1.1 1.1" />
+              <path d="M9.25 6.75a3.25 3.25 0 0 0-4.6 0l-1.9 1.9a3.25 3.25 0 0 0 4.6 4.6l1.1-1.1" />
+            </svg>
+            <span class="share-link-label">Copy link</span>
+          </button>
           <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch color theme">
             <span class="theme-icon" aria-hidden="true">&#9680;</span>
             <span>Auto</span>
@@ -53,6 +66,17 @@
           aria-controls="tab-live"
         >
           Live UK Map
+        </button>
+        <button
+          type="button"
+          class="tab"
+          role="tab"
+          id="tabbtn-places"
+          data-tab="places"
+          aria-selected="false"
+          aria-controls="tab-places"
+        >
+          Places &amp; Areas
         </button>
         <button
           type="button"
@@ -149,12 +173,30 @@
               aria-label="Explain Receiving Receptors"
               title="Explain Receiving Receptors"
             >i</button>
-            <label class="sr-only" for="search-box">Search outfalls</label>
-            <input
-              id="search-box"
-              type="search"
-              placeholder="Search outfall ID, name, permit, constituency, or water..."
-            />
+            <label class="sr-only" for="search-box">Search postcode, place, bathing water, river, or outfall</label>
+            <div class="place-search-wrap" id="place-search-wrap">
+              <div class="place-search-box">
+                <input
+                  id="search-box"
+                  type="search"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded="false"
+                  aria-controls="place-search-list"
+                  placeholder="Postcode, beach, river, constituency, or outfall..."
+                />
+                <ul id="place-search-list" class="place-search-list hidden" role="listbox" aria-label="Matching places and outfalls"></ul>
+              </div>
+              <button
+                type="button"
+                id="locate-me-btn"
+                class="btn-ghost btn-sm locate-btn"
+                title="Centre map on your current location and count monitors within 3 km"
+              >
+                Locate me
+              </button>
+            </div>
+            <div id="nearby-summary-pill" class="nearby-summary-pill hidden" aria-live="polite"></div>
           </div>
 
           <div class="filter-group">
@@ -177,7 +219,7 @@
                 <span>Recent &le;48h</span>
               </button>
               <button type="button" class="chip active" aria-pressed="true" data-status="not_discharging">
-                <span class="status-dot" style="background:var(--teal)"></span>
+                <span class="status-dot" style="background:var(--status-idle)"></span>
                 <span>Not Discharging</span>
               </button>
               <button type="button" class="chip active" aria-pressed="true" data-status="offline">
@@ -187,48 +229,25 @@
             </div>
           </div>
 
-          <div id="coastal-scope-panel" class="coastal-scope-panel hidden" aria-label="Bathing and shellfish river linkage scope">
-            <div class="scope-row">
-              <span class="scope-label">
-                River Linkage
-                <button
-                  type="button"
-                  class="explain-btn"
-                  data-explain-key="coastal_upstream_range"
-                  aria-haspopup="dialog"
-                  aria-expanded="false"
-                  aria-label="Explain Upstream River Scope"
-                >i</button>
-              </span>
-              <select id="coastal-scope-mode" aria-label="Bathing and shellfish upstream river scope">
-                <option value="direct">Direct outfalls only (9%)</option>
-                <option value="upstream_hours">+ Upstream by Travel Time (h)</option>
-                <option value="upstream_km">+ Upstream by Distance (km)</option>
-                <option value="full_basin">+ Full Feeding Basins (~43%)</option>
-              </select>
+          <div class="filter-group">
+            <span class="filter-label">
+              Color by
+              <button
+                type="button"
+                class="explain-btn"
+                data-explain-key="map_color_mode"
+                aria-haspopup="dialog"
+                aria-expanded="false"
+                aria-label="Explain Map Colour Mode"
+                title="Explain Map Colour Mode"
+              >i</button>
+            </span>
+            <div class="segmented" id="map-color-mode" role="radiogroup" aria-label="Color outfalls by">
+              <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-color-mode="status">Live Status</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" data-color-mode="fault_reason">Faults &lt;90%</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" data-color-mode="vintage">EDM Vintage</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" data-color-mode="sensor_type">Sensor (EIR)</button>
             </div>
-            <div class="scope-row hidden" id="coastal-upstream-slider-row">
-              <label class="range-label" for="coastal-upstream-range">
-                <span id="coastal-upstream-lbl">Travel &le;</span>
-                <output id="coastal-upstream-val">12h</output>
-              </label>
-              <input id="coastal-upstream-range" type="range" min="1" max="72" step="1" value="12" aria-label="Upstream travel time or distance limit" />
-            </div>
-            <div class="scope-row hidden" id="coastal-mouth-slider-row">
-              <label class="range-label" for="coastal-mouth-range">
-                Mouth &le; <output id="coastal-mouth-val">5.0 km</output>
-                <button
-                  type="button"
-                  class="explain-btn"
-                  data-explain-key="coastal_mouth_range"
-                  aria-haspopup="dialog"
-                  aria-expanded="false"
-                  aria-label="Explain Mouth Proximity Range"
-                >i</button>
-              </label>
-              <input id="coastal-mouth-range" type="range" min="0" max="10" step="0.5" value="5" aria-label="Maximum distance from river mouth to bathing or shellfish water" />
-            </div>
-            <div id="coastal-scope-hint" class="scope-hint">Direct Bathing / Shellfish outfalls only.</div>
           </div>
 
           <div class="filter-group">
@@ -363,50 +382,6 @@
             </div>
           </div>
 
-          <div id="coastal-scope-panel" class="coastal-scope-panel hidden" aria-label="Bathing and shellfish river linkage scope">
-            <div class="scope-row">
-              <span class="scope-label">
-                River Linkage
-                <button
-                  type="button"
-                  class="explain-btn"
-                  data-explain-key="coastal_upstream_range"
-                  aria-haspopup="dialog"
-                  aria-expanded="false"
-                  aria-label="Explain Upstream River Scope"
-                >i</button>
-              </span>
-              <select id="coastal-scope-mode" aria-label="Bathing and shellfish upstream river scope">
-                <option value="direct">Direct outfalls only (9%)</option>
-                <option value="upstream_hours">+ Upstream by Travel Time (h)</option>
-                <option value="upstream_km">+ Upstream by Distance (km)</option>
-                <option value="full_basin">+ Full Feeding Basins (~43%)</option>
-              </select>
-            </div>
-            <div class="scope-row hidden" id="coastal-upstream-slider-row">
-              <label class="range-label" for="coastal-upstream-range">
-                <span id="coastal-upstream-lbl">Travel &le;</span>
-                <output id="coastal-upstream-val">12h</output>
-              </label>
-              <input id="coastal-upstream-range" type="range" min="1" max="72" step="1" value="12" aria-label="Upstream travel time or distance limit" />
-            </div>
-            <div class="scope-row hidden" id="coastal-mouth-slider-row">
-              <label class="range-label" for="coastal-mouth-range">
-                Mouth &le; <output id="coastal-mouth-val">5.0 km</output>
-                <button
-                  type="button"
-                  class="explain-btn"
-                  data-explain-key="coastal_mouth_range"
-                  aria-haspopup="dialog"
-                  aria-expanded="false"
-                  aria-label="Explain Mouth Proximity Range"
-                >i</button>
-              </label>
-              <input id="coastal-mouth-range" type="range" min="0" max="10" step="0.5" value="5" aria-label="Maximum distance from river mouth to bathing or shellfish water" />
-            </div>
-            <div id="coastal-scope-hint" class="scope-hint">Direct Bathing / Shellfish outfalls only.</div>
-          </div>
-
           <div class="filter-group">
             <span class="filter-label">Layers</span>
             <div class="chip-group" id="transport-layer-pills">
@@ -449,6 +424,45 @@
                   aria-label="Explain Coastal Puff Contours"
                 >i</button>
               </span>
+              <span class="chip-wrap">
+                <button type="button" class="chip" id="toggle-radar" aria-pressed="false">
+                  <span>Rain radar</span>
+                </button>
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="rain_radar_overlay"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain Live precipitation radar"
+                >i</button>
+              </span>
+              <span class="chip-wrap">
+                <button type="button" class="chip" id="toggle-protected-waters" aria-pressed="false">
+                  <span>Bathing &amp; shellfish</span>
+                </button>
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="protected_waters_layer"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain Designated bathing and shellfish waters"
+                >i</button>
+              </span>
+              <span class="chip-wrap">
+                <button type="button" class="chip" id="toggle-timeline-rain" aria-pressed="false">
+                  <span>Timeline rain</span>
+                </button>
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="timeline_rainfall"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain Synchronised timeline rainfall"
+                >i</button>
+              </span>
             </div>
           </div>
 
@@ -480,6 +494,14 @@
             <span class="card-hint">Hover to highlight on map &middot; click to fly to mouth</span>
           </div>
           <div id="basins-table"></div>
+        </div>
+
+        <div class="table-card" id="notable-sidebar-card" hidden>
+          <div class="card-head">
+            <h2>Notable forensic events <button type="button" class="explain-btn" data-explain-key="notable_forensic_events" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain Notable forensic events">i</button></h2>
+            <span class="card-hint">Select any event to jump to location &amp; hour</span>
+          </div>
+          <div id="notable-sidebar-list"></div>
         </div>
       </div>
 
@@ -523,25 +545,28 @@
                 >i</button>
               </div>
               <div id="legend-body" class="legend-body">
+                <div class="legend-group-head">
+                  <span>Monitors (observed)</span>
+                </div>
                 <div class="legend-row">
                   <span class="legend-dot" style="background:var(--red);border:1.5px solid #fee2e2"></span>
-                  <span>Active Discharge</span>
+                  <span>Active discharge</span>
                 </div>
                 <div class="legend-row">
                   <span class="legend-dot" style="background:var(--amber)"></span>
-                  <span>Recent &le;48h</span>
+                  <span>Recent &le;48 h</span>
                 </div>
                 <div class="legend-row">
-                  <span class="legend-dot" style="background:var(--teal)"></span>
-                  <span>Not Discharging</span>
+                  <span class="legend-dot" style="background:var(--status-idle)"></span>
+                  <span>Not discharging</span>
                 </div>
                 <div class="legend-row">
                   <span class="legend-dot legend-dot-ring" style="border-color:var(--purple)"></span>
-                  <span>Offline / No Data</span>
+                  <span>Offline / no data</span>
                 </div>
                 <div class="legend-row">
                   <span class="legend-dot legend-cluster-dot"></span>
-                  <span>Clustered Monitors</span>
+                  <span>Clustered monitors</span>
                   <button
                     type="button"
                     class="explain-btn"
@@ -551,15 +576,52 @@
                     aria-label="Explain Clustered Monitors"
                   >i</button>
                 </div>
-                <div class="legend-row">
-                  <span class="legend-line" style="background:linear-gradient(90deg,#38bdf8,#f59e0b,#ef4444,#e879f9)"></span>
-                  <span>River Load</span>
+                <div class="legend-group-head">
+                  <span>Model estimates (72 h)</span>
+                  <button
+                    type="button"
+                    class="explain-btn"
+                    data-explain-key="coastal_plume_model"
+                    aria-haspopup="dialog"
+                    aria-expanded="false"
+                    aria-label="Explain Model estimates"
+                  >i</button>
                 </div>
                 <div class="legend-row">
-                  <span class="legend-dot" style="background:radial-gradient(circle,#ef4444 20%,rgba(56,189,248,0.45) 75%,transparent 100%)"></span>
-                  <span>Coastal Plume</span>
+                  <span class="legend-line legend-line-model"></span>
+                  <span>River load</span>
+                </div>
+                <div class="legend-row">
+                  <span class="legend-dot legend-plume-swatch"></span>
+                  <span>Coastal plume</span>
+                </div>
+                <div class="legend-ramp-bar" aria-hidden="true"></div>
+                <div class="legend-ramp-labels">
+                  <span>Low</span>
+                  <span>Relative CSO-hour index</span>
+                  <span>High</span>
+                </div>
+                <div id="legend-protected-group" class="hidden">
+                  <div class="legend-group-head">
+                    <span>Protected waters (reported)</span>
+                  </div>
+                  <div class="legend-row">
+                    <span class="legend-dot legend-dot-bathing"></span>
+                    <span>Bathing water</span>
+                  </div>
+                  <div class="legend-row">
+                    <span class="legend-dot legend-dot-shellfish"></span>
+                    <span>Shellfish water</span>
+                  </div>
                 </div>
               </div>
+            </section>
+
+            <section id="radar-bar" class="radar-bar hidden" role="region" aria-label="Live precipitation radar controls">
+              <strong>Rain radar</strong>
+              <button type="button" class="btn-ghost btn-xs" id="radar-play" aria-pressed="false">Play</button>
+              <input id="radar-slider" type="range" min="0" max="12" step="1" value="12" aria-label="Radar frame time" />
+              <span id="radar-time" class="scrubber-time">&mdash;</span>
             </section>
 
             <section id="time-scrubber" class="time-scrubber hidden" role="region" aria-label="Pollution transport timeline">
@@ -611,6 +673,18 @@
       </section>
 
       <section
+        id="tab-places"
+        class="panel"
+        role="tabpanel"
+        aria-labelledby="tabbtn-places"
+        hidden
+      >
+        <div id="places-content" class="reaudit-content">
+          <div class="info-card">Loading UK places &amp; areas index&hellip;</div>
+        </div>
+      </section>
+
+      <section
         id="tab-forensics"
         class="panel"
         role="tabpanel"
@@ -656,6 +730,7 @@
         <div id="coastal-content" class="reaudit-content">
           <div class="info-card">Loading coastal &amp; Solent study&hellip;</div>
         </div>
+        <div id="wwtw-forensics-content" class="reaudit-content"></div>
       </section>
 
       <section
@@ -739,6 +814,83 @@
                 with a mouth-to-receptor coastal proximity slider (0&ndash;10 km).
               </p>
             </article>
+            <article class="info-card" id="method-sensors">
+              <h3>8. Monitor Hardware, Vintage &amp; Fault Diagnostics</h3>
+              <p>
+                Open UK water-company feeds and EA/NRW/SEPA annual returns do not publish the physical
+                sensor type (ultrasonic, radar, mechanical float/ballcock, tilt switch, optical probe,
+                pressure transducer, or pump-run). As public proxies, <code>csodata</code> ingests
+                EA/NRW <code>&lt;90%</code> operational fault reasons (including
+                <code>Non-telemetry data logger</code> access failures and chronic multi-year sensor
+                faults) alongside initial EDM commission vintage cohorts. Disclosed hardware
+                inventories obtained via Environmental Information Regulations (EIR 2004) requests can
+                be imported directly with <code>uv run csodata import-sensors</code>.
+              </p>
+            </article>
+            <article class="info-card" id="method-rainfall-context">
+              <h3>9. Precipitation Radar &amp; Met Office Annual Rainfall Context</h3>
+              <p>
+                The live map offers an optional 2-hour precipitation radar overlay from RainViewer
+                (10-minute intervals, rendered below all observed monitor points). Multi-year UK
+                trends are paired with the official Met Office HadUK-Grid annual UK rainfall series
+                expressed as a percentage of the 1991&ndash;2020 30-year baseline (OGL v3), so drier
+                years such as 2025 are not misread as infrastructure improvement.
+              </p>
+            </article>
+            <article class="info-card" id="method-protected-waters">
+              <h3>10. Designated Bathing &amp; Shellfish Waters</h3>
+              <p>
+                Designated bathing waters are fetched from the Environment Agency Bathing Water
+                Quality API, with unlabelled coastal and Welsh assets matched within 2.0 km when
+                annual returns omit bathing-water fields. Shellfish waters are case-insensitively
+                deduplicated across annual returns (preventing splits such as &ldquo;Solway&rdquo; vs
+                &ldquo;SOLWAY&rdquo;). Annual bathing classifications never reflect current water
+                safety.
+              </p>
+            </article>
+            <article class="info-card" id="method-potential-pollution">
+              <h3>11. Offline-While-Discharging (Potential Pollution)</h3>
+              <p>
+                When a monitor transitions directly from <code>DISCHARGING (1)</code> to
+                <code>OFFLINE (-1)</code> without an intervening <code>NOT_DISCHARGING (0)</code>
+                stop signal, the subsequent offline hours (capped at 24 h per poll gap) are counted
+                separately as <strong>potential pollution hours</strong> (Derived). This distinguishes
+                routine dry-weather telemetry outages from blackouts that interrupt an active spill.
+              </p>
+            </article>
+            <article class="info-card" id="method-consents">
+              <h3>12. Consented Discharges Public Register Cross-Walk</h3>
+              <p>
+                EA and NRW public register CSVs (Consented Discharges to Controlled Waters with
+                Conditions) can be imported with <code>uv run csodata import-consents &lt;csv&gt;</code>.
+                Permits are matched on normalized permit reference to enrich Dry Weather Flow (DWF)
+                consents and consented receiving waters, and to compute great-circle coordinate
+                differences (flagging discrepancies &gt;500 m between company feeds and permit NGRs).
+              </p>
+            </article>
+            <article class="info-card" id="method-boundaries">
+              <h3>13. Protected Landscapes (AONBs) &amp; Welsh Senedd Constituencies</h3>
+              <p>
+                Running <code>uv run csodata sync-boundaries</code> joins Natural England / NRW
+                AONB (National Landscape) polygons with a 200 m boundary buffer and ONS Welsh Senedd
+                constituencies onto every geocoded outfall. Outfalls within 200 m of two adjacent
+                AONBs are counted in both, matching public-interest reporting conventions.
+              </p>
+            </article>
+            <article class="info-card" id="method-wwtw-forensics">
+              <h3>14. WwTW Permits, EMMA Bounds, and Un-Ionized Ammonia</h3>
+              <p>
+                Official EA Consented Discharges with Conditions (<code>dwf_consent_m3d</code>) are
+                cross-walked via normalized permit reference. Spill-volume screening uses exact
+                two-component End-Member Mixing Analysis (EMMA) with 3,000-draw Monte Carlo bounds
+                accounting for &plusmn;8% MCERTS flow uncertainty and grab-sample diurnal variance
+                (Ort et al., 2010), flagging non-conservative Total Nitrogen artefacts. Estuarine
+                ammonia toxicity converts Total Ammonia Nitrogen to un-ionized NH<sub>3</sub>-N
+                (Emerson et al., 1975) with salinity adjustment against the 0.021 mg/L UK WFD
+                marine EQS, and compares against live EA Hydrology continuous sondes in Langstone
+                and Chichester Harbours.
+              </p>
+            </article>
           </div>
 
           <h3>Query Locally with DuckDB &amp; Direct Downloads</h3>
@@ -753,7 +905,14 @@
             <a href="./data/legacy_reaudit.json" download>legacy_reaudit.json</a> &middot;
             <a href="./data/hydro_receptors.json" download>hydro_receptors.json</a> &middot;
             <a href="./data/river_network_impacted.geojson" download>river_network_impacted.geojson</a> &middot;
-            <a href="./data/transport_timeline.json" download>transport_timeline.json</a>
+            <a href="./data/transport_timeline.json" download>transport_timeline.json</a> &middot;
+            <a href="./data/monitor_hardware.json" download>monitor_hardware.json</a> &middot;
+            <a href="./data/protected_waters.geojson" download>protected_waters.geojson</a> &middot;
+            <a href="./data/rainfall_timeline.json" download>rainfall_timeline.json</a> &middot;
+            <a href="./data/notable_events.json" download>notable_events.json</a> &middot;
+            <a href="./data/monitor_activity.json" download>monitor_activity.json</a> &middot;
+            <a href="./data/entity_index.json" download>entity_index.json</a> &middot;
+            <a href="./data/wwtw_forensics.json" download>wwtw_forensics.json</a>
           </p>
           <pre class="code-block"><code>uv run csodata poll
 uv run csodata sync-ea --year 2025

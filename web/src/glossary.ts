@@ -271,9 +271,9 @@ export const GLOSSARY = {
   coastal_plume_model: {
     title: "Unified 2D Coastal & River-Mouth Plumes",
     summary:
-      "Treats both direct coastal/estuarine CSOs and inland river-mouth fluxes identically in a 2D Lagrangian Gaussian-puff model driven by M2+S2 tides, Open-Meteo marine currents, 3% wind drift, and Okubo diffusion.",
+      "Treats both direct coastal/estuarine CSOs and all active inland river mouths in a 2D Lagrangian Gaussian-puff model driven by M2+S2 tides, Open-Meteo marine currents, 3% wind drift, and Okubo diffusion.",
     formula:
-      "σ(τ) = √(σ₀² + 2·K_h·τ) with K_h = 12 m²/s and 2 km GB land-mask coastal sliding.",
+      "σ(τ) = √(σ₀² + 2·K_h·τ) with K_h = 12 m²/s, 1 km GB land-mask with sea-outlet carving, mass-conserving spatial coalescing, and log-scaled relative CSO-hour index.",
     caveat:
       "Screening-level 2D dispersion model—not a 3D bathymetric solver (e.g. TELEMAC-3D) for complex double-high-water basins like the Solent.",
     methodAnchor: "method-transport",
@@ -281,9 +281,9 @@ export const GLOSSARY = {
   puff_contours: {
     title: "Coastal Puff Contours",
     summary:
-      "Overlays individual Lagrangian dispersion puff rings on top of the smooth plume heatmap to distinguish river-borne plumes from direct coastal discharges.",
+      "Overlays individual Lagrangian dispersion puff rings on top of the smooth plume heatmap to distinguish river-borne plumes from direct coastal discharges. Ring radius scales with Okubo dispersion σ.",
     formula:
-      "Cyan rings = plumes originating from inland river mouths · Amber rings = plumes from direct coastal/estuarine CSOs.",
+      "Sky-blue rings = plumes originating from inland river mouths · Indigo rings = plumes from direct coastal/estuarine CSOs.",
     methodAnchor: "method-transport",
   },
   cumulative_dose: {
@@ -306,6 +306,236 @@ export const GLOSSARY = {
     summary:
       "The map Key and 72-hour Transport Timeline are docked together and can be collapsed independently using the (− / +) header buttons.",
     formula: "Minimized states are saved locally in your browser (localStorage).",
+  },
+  map_color_mode: {
+    title: "Map Colour Mode (Status vs. Monitor Metadata)",
+    summary:
+      "Switches outfall point colouring between live discharge status, latest <90% operational fault reasons (EA/NRW), EDM commission vintage cohort, or EIR-disclosed sensor hardware type.",
+    formula:
+      "Live Status = polled status_code · Faults <90% = EA/NRW primary reason · Vintage = data_start_calendar_year / initial_edm_commission_date · Sensor = EIR CSV import.",
+    caveat:
+      "Sensor hardware types (ultrasonic, radar, float/ballcock, optical) are not published in open UK feeds and remain 'Undisclosed' until WaSC EIR responses are imported.",
+    methodAnchor: "method-sensors",
+  },
+  edm_fault_reason: {
+    title: "EDM <90% Operational Fault Reason",
+    summary:
+      "When an Event Duration Monitor operates for <90% of the reporting year, EA (England) and NRW (Wales) require the water company to select a primary reason (e.g. Sensor failure, Comms failure, or Non-telemetry local data logger).",
+    formula:
+      "ea_latest_edm_reason from latest annual return; ea_fault_years = distinct years with hardware/sensor/comms/telemetry/power/install/non-telemetry faults.",
+    caveat:
+      "Scottish Water / SEPA returns do not include the EA/NRW <90% fault-reason taxonomy.",
+    methodAnchor: "method-sensors",
+  },
+  edm_vintage: {
+    title: "EDM Commission Vintage Cohort",
+    summary:
+      "Groups monitors by when EDM data reporting began (pre-2016 early legacy, 2016–2019 AMP6, 2020–2021 & 2022–2023 AMP7 rollouts, 2024+).",
+    formula:
+      "Derived from EA data_start_calendar_year / initial_edm_commission_date and Wales edmCommissionYear.",
+    caveat:
+      "Range labels like 'Pre-2010' and 'Pre-2016' are preserved as cohorts without fabricating an exact year.",
+    methodAnchor: "method-sensors",
+  },
+  sensor_hardware_eir: {
+    title: "CSO Sensor & Logger Hardware (EIR)",
+    summary:
+      "Physical sensing mechanism (ultrasonic, radar, mechanical float/ballcock, tilt switch, optical probe, pressure transducer, pump-run) is not included in open UK water-company feeds or EA returns.",
+    formula:
+      "Populated via `uv run csodata import-sensors <csv>` from Environmental Information Regulations (EIR 2004) disclosures keyed by unique_id or permit_ref.",
+    caveat:
+      "Shows 'Undisclosed (EIR required)' until a WaSC hardware inventory CSV is imported.",
+    methodAnchor: "method-sensors",
+  },
+  rain_radar_overlay: {
+    title: "Live precipitation radar",
+    summary:
+      "Recent weather radar frames over the last 2 hours (10-minute intervals) from RainViewer, shown below monitor points so you can check whether active discharges coincide with current rain.",
+    formula:
+      "Observed radar tiles from RainViewer public API (`weather-maps.json`), 13 frames spanning 120 minutes prior to load.",
+    caveat:
+      "Radar reflects precipitation aloft rather than ground gauge totals; absence of radar echo does not prove dry conditions without checking local rain gauges.",
+    methodAnchor: "method-rainfall-context",
+  },
+  uk_annual_rainfall: {
+    title: "UK annual rainfall (% of 1991–2020 average)",
+    summary:
+      "Official Met Office HadUK-Grid UK annual rainfall expressed as a percentage of the 1991–2020 30-year climate baseline, providing weather context for multi-year spill trends.",
+    formula:
+      "pct_of_lta_1991_2020 = (annual_rainfall_mm / mean_1991_2020_mm) * 100. Source: Met Office HadUK-Grid UK.txt (Reported, OGL v3).",
+    caveat:
+      "National UK average masks regional variation (e.g. western catchments vs south-east England); use local rain gauges for asset-level attribution.",
+    methodAnchor: "method-rainfall-context",
+  },
+  protected_waters_layer: {
+    title: "Designated bathing & shellfish waters",
+    summary:
+      "Locations of designated bathing waters (EA API + Welsh proximity retrofit) and shellfish waters (case-insensitively deduplicated across annual returns), paired with linked outfall counts and 2025 spill totals.",
+    formula:
+      "Bathing water points from EA Bathing Water Quality API; unlabelled coastal/Welsh assets matched within 2.0 km; shellfish waters grouped by normalized name.",
+    caveat:
+      "Annual bathing water classifications (Excellent, Good, Sufficient, Poor) are multi-year regulatory grades and never indicate current bacterial levels or whether water is safe to enter.",
+    methodAnchor: "method-protected-waters",
+  },
+  place_search_radius: {
+    title: "Monitors within 3 km",
+    summary:
+      "Straight-line count of storm overflow monitors within 3.0 km of the searched postcode, place, or device location, broken down by current observed status.",
+    formula:
+      "Haversine distance <= 3.0 km from search coordinates to outfall coordinates in uk_outfalls.geojson (Observed).",
+    caveat:
+      "Straight-line radius does not follow river catchments or coastal currents; use the river-linkage and plume layers to inspect downstream connectivity.",
+    methodAnchor: "method-transport",
+  },
+  potential_pollution_hours: {
+    title: "Potential pollution hours (offline while discharging)",
+    summary:
+      "Offline monitor hours that began immediately after an active discharge observation without an intervening stop signal, indicating a spill that may have continued unobserved.",
+    formula:
+      "Sum of capped intervals (<= 24 h per poll gap) in status_code = -1 following status_code = 1 with no intervening status_code = 0 (Derived).",
+    caveat:
+      "Measures unobserved duration after an active discharge rather than confirmed discharge; a monitor may have stopped before going offline.",
+    methodAnchor: "method-potential-pollution",
+  },
+  outfall_history_ledger: {
+    title: "Outfall spill & offline history",
+    summary:
+      "Per-monitor historical annual returns (Reported) combined with reconstructed live/backfilled spill events, offline intervals, and daily rainfall pairings (Derived).",
+    formula:
+      "Annual returns from ea_annual_returns (2021–2025); recent events from spill_events; daily rainfall from nearest EA gauge or 1-degree Open-Meteo grid cell.",
+    caveat:
+      "Outside Thames Water, most companies do not publish live historical APIs, so reconstructed live history covers only the period observed by this ledger.",
+    methodAnchor: "method-bitemporal",
+  },
+  timeline_rainfall: {
+    title: "Synchronised timeline rainfall",
+    summary:
+      "Hourly 1-degree gridded precipitation aligned to the 72-hour transport timeline so you can compare rainfall bands against discharging monitors and modelled river loads.",
+    formula:
+      "Hourly rainfall_mm >= 0.1 mm from env_timeseries (Open-Meteo / EA gauges) rendered as 1-degree grid cells below monitor points (Observed / Gridded).",
+    caveat:
+      "1-degree grid cells smooth localized convective downpours; check local EA rain gauges for asset-level confirmation.",
+    methodAnchor: "method-rainfall-context",
+  },
+  notable_forensic_events: {
+    title: "Notable forensic events",
+    summary:
+      "Deterministic shortlist of top dry-day spills, offline-while-discharging interrupts, multi-tidal coastal discharges, and the peak 72-hour river-load window.",
+    formula:
+      "Selected from spill_events (weather_class = 'dry_day', tidal_cycles_spanned >= 2), audit offline interrupts, and peak reach_frames count (Derived).",
+    caveat:
+      "Highlights extreme recorded cases for verification rather than a statistically representative sample.",
+    methodAnchor: "method-dry-day",
+  },
+  duration_ecdf: {
+    title: "Asset spill duration distribution (ECDF)",
+    summary:
+      "Shows the percentage of a company's monitors at or below a given annual spill duration, revealing how heavily total hours are concentrated in the top 10% of outfalls.",
+    formula:
+      "22-point empirical cumulative distribution over ea_annual_returns.total_duration_hrs for each company's latest available annual return year (Reported).",
+    caveat:
+      "Companies with different reporting years or incomplete monitor coverage (e.g. Scottish Water) are labelled with their exact return year and asset count.",
+    methodAnchor: "method-coverage",
+  },
+  daily_monitor_activity: {
+    title: "Daily active & offline monitors",
+    summary:
+      "Daily distinct count of monitors observed discharging versus offline across the UK polling ledger.",
+    formula:
+      "COUNT(DISTINCT asset_uid) per UTC day where status_code = 1 (discharging) or status_code = -1 (offline) from monitor_observations (Observed).",
+    caveat:
+      "Requires at least 2 days of polling snapshots in the local DuckDB ledger to plot a multi-day trend.",
+    methodAnchor: "method-bitemporal",
+  },
+  consent_coord_discrepancy: {
+    title: "Permit register coordinate difference",
+    summary:
+      "Great-circle distance between the coordinates reported in a water company's live feed and the outlet grid reference in the EA/NRW Consented Discharges public register.",
+    formula:
+      "Haversine distance in metres between assets.(lat, lon) and consented_discharges.(lat, lon) matched on normalized permit_ref (Derived).",
+    caveat:
+      "Differences over 500 m may reflect a treatment-works centroid vs outfall pipe location, or an erroneous coordinate in either register.",
+    methodAnchor: "method-consents",
+  },
+  aonb_protected_landscape: {
+    title: "AONB / National Landscape proximity",
+    summary:
+      "Indicates storm overflows located inside a designated Area of Outstanding Natural Beauty (National Landscape) or within 200 m of its boundary.",
+    formula:
+      "Point-in-polygon or boundary segment distance <= 200 m against Natural England / NRW OGL v3 AONB polygons (Derived).",
+    caveat:
+      "An outfall within 200 m of two adjacent AONBs is counted in both; upstream discharges outside the 200 m buffer that flow into a landscape are not included in this count.",
+    methodAnchor: "method-boundaries",
+  },
+  entity_reporting_gaps: {
+    title: "Low & zero reporting monitors",
+    summary:
+      "Count of monitors in an area whose latest annual return reported <50% EDM operational uptime or 0% uptime, indicating under-monitored discharge time.",
+    formula:
+      "COUNT(*) where ea_latest_edm_pct = 0 (zero reporting) or 0 < ea_latest_edm_pct < 50 (low reporting) from ea_annual_returns (Reported).",
+    caveat:
+      "Total spill hours for areas with low-reporting monitors represent a lower bound on actual discharges.",
+    methodAnchor: "method-coverage",
+  },
+  dwf_consent: {
+    title: "Dry weather flow (DWF) permit",
+    summary:
+      "The baseline daily treated effluent volume specified in a wastewater treatment works environmental permit.",
+    formula:
+      "Matched from the Environment Agency Consented Discharges with Conditions register (Effluents.DWF m3/d) by normalized permit reference (Reported).",
+    caveat:
+      "Compliance is assessed by EA via Q90 (10th percentile daily flow); total discharge volume can include imported tanker waste.",
+    methodAnchor: "method-wwtw-forensics",
+  },
+  fft_early_spill: {
+    title: "Early spill below FFT (PFR)",
+    summary:
+      "Active storm overflow discharge recorded while Flow Forward to Treatment (FFT) is below the permitted Pass-Forward Flow rate.",
+    formula:
+      "15-min MCERTS FFT < fft_consent_ls * (1 - 0.08) during an active spill event, excluding 30 min start/end tank-drawdown lags (Derived).",
+    caveat:
+      "Requires 15-minute MCERTS FFT telemetry (typically obtained via EIR); accounts for the statutory +/-8% MCERTS flow uncertainty.",
+    methodAnchor: "method-wwtw-forensics",
+  },
+  emma_wastewater_fraction: {
+    title: "Wastewater fraction & EMMA spill volume",
+    summary:
+      "Estimated share of untreated wastewater in a storm spill and implied total spill volume using two-component End-Member Mixing Analysis.",
+    formula:
+      "f_ww = (C_m - C_r) / (C_d - C_r); Q_T = Q_d * (C_d - C_r) / (C_m - C_r); Q_spill = Q_T - Q_FE with 3,000-draw Monte Carlo uncertainty (Model estimate).",
+    caveat:
+      "Total Nitrogen is non-conservative (first-flush scour) and grab samples carry +/-25% diurnal uncertainty; conservative tracers (chloride, conductivity) are required for valid volume recovery.",
+    methodAnchor: "method-wwtw-forensics",
+  },
+  wwtw_treatment_efficacy: {
+    title: "Wet-weather treatment efficacy",
+    summary:
+      "Percentage reduction in pollutant concentration from crude influent to final treated effluent, which can degrade under high hydraulic loads.",
+    formula:
+      "eta = (1 - C_final / C_crude) * 100% from paired Operator Self-Monitoring (OSM) samples (Derived).",
+    caveat:
+      "Budds Farm WwTW has no UV disinfection, so biological nitrogen removal drop during storms is paired with incomplete bacterial reduction.",
+    methodAnchor: "method-wwtw-forensics",
+  },
+  unionized_ammonia_eqs: {
+    title: "Un-ionized ammonia vs marine EQS",
+    summary:
+      "Toxic un-ionized ammonia (NH3-N) fraction computed from total ammonia nitrogen using estuarine pH, temperature, and salinity.",
+    formula:
+      "Emerson et al. (1975) pKa0 = 0.09018 + 2729.92 / T_K + 0.1552 * I(S); compared against the UK WFD marine EQS of 0.021 mg/L NH3-N (Derived).",
+    caveat:
+      "Applies before near-field marine dilution; stations lacking continuous pH or temperature use Solent reference conditions (pH 8.1, 10 degC, 33 PSU).",
+    methodAnchor: "method-wwtw-forensics",
+  },
+  ro_concentrate_factor: {
+    title: "Reverse osmosis concentrate factor",
+    summary:
+      "Projected enrichment of rejected salts, nitrogen, and persistent chemicals in the brine stream returned to sea from effluent water recycling.",
+    formula:
+      "C_ROC / C_FE = (1 - (1 - r_rej) * R) / (1 - R), where R = 0.75 permeate recovery and r_rej = 0.95-1.00 rejection (Model estimate).",
+    caveat:
+      "Screening mass-balance factor before marine outfall mixing-zone dispersion.",
+    methodAnchor: "method-wwtw-forensics",
   },
 } as const satisfies Record<string, GlossaryEntry>;
 

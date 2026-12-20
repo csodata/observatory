@@ -1,0 +1,431 @@
+import { renderBarChartSvg, wireChartInteractivity } from "./charts";
+import { copyCitation, downloadEntitySummaryCardPng, downloadSvgChartAsPng } from "./exportUtils";
+import { COMPANY_LABELS, STATUS_META, escapeHtml } from "./format";
+import { explainBtn } from "./popover";
+import { renderSortableTable } from "./table";
+import type {
+  EntityIndexBundle,
+  EntityKind,
+  EntitySummary,
+  OutfallFeature,
+  OutfallGeoJSON,
+} from "./types";
+
+export interface PlacesViewState {
+  kind: EntityKind;
+  slug?: string;
+  norm: "per_monitor" | "totals";
+}
+
+const KIND_LABELS: Record<EntityKind, string> = {
+  constituency: "Constituencies",
+  beach: "Beaches",
+  shellfish: "Shellfish waters",
+  river: "Rivers",
+  aonb: "AONBs",
+  senedd: "Senedd",
+};
+
+const KIND_SINGULAR: Record<EntityKind, string> = {
+  constituency: "Westminster constituency",
+  beach: "Designated bathing water",
+  shellfish: "Shellfish water",
+  river: "River catchment",
+  aonb: "AONB / National Landscape",
+  senedd: "Welsh Senedd constituency",
+};
+
+function matchOutfallsForEntity(
+  entity: EntitySummary,
+  outfalls: OutfallGeoJSON | null
+): OutfallFeature[] {
+  if (!outfalls) return [];
+  const target = entity.name.trim().toLowerCase();
+  return outfalls.features.filter((f) => {
+    const p = f.properties;
+    if (entity.kind === "constituency") return (p.co ?? "").trim().toLowerCase() === target;
+    if (entity.kind === "senedd") return (p.scn ?? "").trim().toLowerCase() === target;
+    if (entity.kind === "beach") return (p.bw ?? "").trim().toLowerCase() === target;
+    if (entity.kind === "shellfish") return (p.sf ?? "").trim().toLowerCase() === target;
+    if (entity.kind === "river") return (p.rn ?? "").trim().toLowerCase() === target;
+    if (entity.kind === "aonb") {
+      return (p.ao ?? []).some((a) => a.trim().toLowerCase() === target);
+    }
+    return false;
+  });
+}
+
+export function renderPlacesView(opts: {
+  root: HTMLElement;
+  bundle: EntityIndexBundle;
+  outfalls: OutfallGeoJSON | null;
+  state: PlacesViewState;
+  onChange: (next: PlacesViewState) => void;
+  onShowOnMap: (entity: EntitySummary) => void;
+  onInspectOutfall: (uid: string) => void;
+}): void {
+  const { root, bundle, outfalls, onChange, onShowOnMap, onInspectOutfall } = opts;
+  let state: PlacesViewState = { ...opts.state };
+  let searchQuery = "";
+
+  const kinds: EntityKind[] = ["constituency", "beach", "shellfish", "river", "aonb", "senedd"];
+
+  const render = () => {
+    const list = bundle.entities[state.kind] ?? [];
+    const selected = state.slug ? list.find((e) => e.slug === state.slug) ?? null : null;
+
+    const kindPillsHtml = kinds
+      .map((k) => {
+        const cnt = bundle.counts[k] ?? 0;
+        const active = state.kind === k;
+        return `<button type="button" class="seg-btn${active ? " active" : ""}" role="radio" aria-checked="${active}" data-ekind="${k}">${escapeHtml(KIND_LABELS[k])} (${cnt.toLocaleString()})</button>`;
+      })
+      .join("");
+
+    if (selected) {
+      const entityOutfalls = matchOutfallsForEntity(selected, outfalls);
+      const isPerMon = state.norm === "per_monitor";
+      const externalLinksHtml =
+        selected.kind === "constituency"
+          ? `<a class="btn-ghost btn-sm" href="https://members.parliament.uk/constituencies?SearchText=${encodeURIComponent(selected.name)}" target="_blank" rel="noreferrer">UK Parliament record</a>
+             <a class="btn-ghost btn-sm" href="https://www.theyworkforyou.com/search/?q=${encodeURIComponent(selected.name)}" target="_blank" rel="noreferrer">TheyWorkForYou search</a>`
+          : selected.kind === "senedd"
+            ? `<a class="btn-ghost btn-sm" href="https://senedd.wales/find-a-member-of-the-senedd/" target="_blank" rel="noreferrer">Senedd members directory</a>`
+            : "";
+
+      const chartData = selected.years.map((y) => {
+        const val = isPerMon ? y.hours_per_monitor : y.hours;
+        return {
+          label: String(y.year),
+          value: val,
+          readout: `${y.year} · ${y.hours.toLocaleString()} h across ${y.assets.toLocaleString()} monitors (${y.hours_per_monitor} h/monitor, ${y.spills.toLocaleString()} spills)`,
+        };
+      });
+
+      const chartTitle = isPerMon
+        ? `${selected.name}: annual spill hours per monitor (${selected.years[0]?.year ?? 2021}–${selected.latest_year ?? 2025})`
+        : `${selected.name}: total annual spill hours (${selected.years[0]?.year ?? 2021}–${selected.latest_year ?? 2025})`;
+
+      const tableId = `ent-yoy-tbl-${Math.random().toString(36).slice(2, 8)}`;
+
+      root.innerHTML = `
+        <div class="table-card">
+          <div class="card-head">
+            <div>
+              <button type="button" class="btn-ghost btn-xs" id="entity-back-btn">&larr; All ${escapeHtml(KIND_LABELS[selected.kind].toLowerCase())}</button>
+              <h2 style="margin:0.4rem 0 0">${escapeHtml(selected.name)}</h2>
+              <p class="footnote" style="margin:0.2rem 0 0">
+                ${escapeHtml(KIND_SINGULAR[selected.kind])} &middot; ${escapeHtml(selected.country)}
+                ${selected.classification ? ` &middot; Annual classification: ${escapeHtml(selected.classification)} (regulatory grade, not live water safety)` : ""}
+                &middot; ${selected.assets.toLocaleString()} monitored storm overflows
+              </p>
+            </div>
+            <div class="trends-controls">
+              <button type="button" class="btn-primary btn-sm" id="entity-show-map">Show on live map</button>
+              <button type="button" class="btn-ghost btn-sm" id="entity-download-card">Download card (PNG)</button>
+              <button type="button" class="btn-ghost btn-sm" id="entity-copy-cite">Copy citation</button>
+              ${externalLinksHtml}
+            </div>
+          </div>
+
+          <div class="kpi-strip">
+            <div class="kpi">
+              <div class="kpi-label">Hours per monitor</div>
+              <div class="kpi-value">${selected.latest_hours_per_monitor.toLocaleString()} h</div>
+              <div class="kpi-sub"><span class="tier-tag">Reported</span> ${selected.latest_year ?? "—"} across ${selected.assets.toLocaleString()} monitors</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Total spill hours</div>
+              <div class="kpi-value">${selected.latest_hours.toLocaleString()} h</div>
+              <div class="kpi-sub">${selected.latest_spills.toLocaleString()} counted 12/24h spills</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Discharging now</div>
+              <div class="kpi-value">${selected.discharging.toLocaleString()}</div>
+              <div class="kpi-sub"><span class="tier-tag">Observed</span> ${selected.recent_48h.toLocaleString()} recent &le;48 h</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Offline now</div>
+              <div class="kpi-value">${selected.offline.toLocaleString()}</div>
+              <div class="kpi-sub">of ${selected.assets.toLocaleString()} monitors</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Low / zero reporting ${explainBtn("entity_reporting_gaps")}</div>
+              <div class="kpi-value">${(selected.low_reporting_lt50 + selected.zero_reporting).toLocaleString()}</div>
+              <div class="kpi-sub">${selected.zero_reporting.toLocaleString()} at 0% &middot; ${selected.low_reporting_lt50.toLocaleString()} at &lt;50%</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="chart-card">
+          <div class="card-head">
+            <div>
+              <h2 style="margin:0">${escapeHtml(chartTitle)}</h2>
+              <p class="footnote" style="margin:0.2rem 0 0">Annual audited returns (${selected.years[0]?.year ?? 2021}&ndash;${selected.latest_year ?? 2025}). Default normalisation is per monitor.</p>
+            </div>
+            <div class="segmented" id="entity-norm-pills" role="radiogroup" aria-label="Normalisation">
+              <button type="button" class="seg-btn${isPerMon ? " active" : ""}" role="radio" aria-checked="${isPerMon}" data-enorm="per_monitor">Per monitor</button>
+              <button type="button" class="seg-btn${!isPerMon ? " active" : ""}" role="radio" aria-checked="${!isPerMon}" data-enorm="totals">Totals</button>
+            </div>
+          </div>
+          <div id="entity-yoy-chart">
+            ${
+              chartData.length
+                ? renderBarChartSvg({
+                    data: chartData,
+                    color: "var(--accent)",
+                    title: "",
+                    yUnit: isPerMon ? "Hours / monitor" : "Total hours",
+                  })
+                : `<p class="muted-inline">No multi-year annual return series available for this area.</p>`
+            }
+          </div>
+          ${
+            chartData.length
+              ? `<div class="chart-actions">
+                  <span class="muted-inline">Source: EA, NRW &amp; SEPA annual returns (<span class="tier-tag">Reported</span>)</span>
+                  <div class="chart-actions-btns">
+                    <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
+                    <button type="button" class="btn-ghost btn-xs" id="entity-chart-png">Download PNG</button>
+                  </div>
+                </div>
+                <div id="${tableId}" class="chart-data-panel hidden">
+                  <table class="data-table">
+                    <thead><tr><th>Year</th><th class="num">Monitors</th><th class="num">Spills</th><th class="num">Total (h)</th><th class="num">Hours / monitor</th></tr></thead>
+                    <tbody>${selected.years
+                      .map(
+                        (y) =>
+                          `<tr><td>${y.year}</td><td class="num">${y.assets.toLocaleString()}</td><td class="num">${y.spills.toLocaleString()}</td><td class="num">${y.hours.toLocaleString()}</td><td class="num">${y.hours_per_monitor.toLocaleString()}</td></tr>`
+                      )
+                      .join("")}</tbody>
+                  </table>
+                </div>`
+              : ""
+          }
+        </div>
+
+        <div class="table-card">
+          <div class="card-head">
+            <h2>Monitors in ${escapeHtml(selected.name)} (${entityOutfalls.length.toLocaleString()})</h2>
+            <span class="card-hint">Select a row to inspect on the live map</span>
+          </div>
+          <div id="entity-outfalls-table"></div>
+        </div>
+      `;
+
+      const chartEl = document.getElementById("entity-yoy-chart");
+      if (chartEl) wireChartInteractivity(chartEl);
+
+      document.getElementById("entity-back-btn")?.addEventListener("click", () => {
+        state = { ...state, slug: undefined };
+        onChange(state);
+        render();
+      });
+      document.getElementById("entity-show-map")?.addEventListener("click", () => onShowOnMap(selected));
+      document.getElementById("entity-download-card")?.addEventListener("click", () => {
+        downloadEntitySummaryCardPng(selected, bundle.generated_at_utc, window.location.href);
+      });
+      document.getElementById("entity-copy-cite")?.addEventListener("click", (ev) => {
+        void copyCitation(
+          {
+            title: `${selected.name} (${KIND_SINGULAR[selected.kind]}) storm overflow summary`,
+            source: "EA, NRW & SEPA annual returns and live feeds",
+            tier: "Reported",
+            buildDateIso: bundle.generated_at_utc,
+          },
+          ev.currentTarget as HTMLButtonElement
+        );
+      });
+      document.getElementById("entity-chart-png")?.addEventListener("click", () => {
+        if (chartEl) {
+          void downloadSvgChartAsPng(chartEl, {
+            title: chartTitle,
+            subtitle: `${KIND_SINGULAR[selected.kind]} · ${selected.assets.toLocaleString()} monitors`,
+            source: "EA, NRW & SEPA annual returns",
+            tier: "Reported",
+            buildDateIso: bundle.generated_at_utc,
+            filename: `${selected.kind}-${selected.slug}-trend`,
+          });
+        }
+      });
+      document.querySelectorAll<HTMLButtonElement>("#entity-norm-pills .seg-btn").forEach((b) => {
+        b.addEventListener("click", () => {
+          state = { ...state, norm: (b.dataset.enorm as "per_monitor" | "totals") ?? "per_monitor" };
+          onChange(state);
+          render();
+        });
+      });
+
+      const outTbl = document.getElementById("entity-outfalls-table");
+      if (outTbl) {
+        renderSortableTable(outTbl, {
+          rows: entityOutfalls,
+          initialSort: { key: "hours", dir: "desc" },
+          emptyMessage: "No live monitors matched for this area.",
+          onRowClick: (f) => onInspectOutfall(f.properties.u),
+          rowTitle: (f) => `Inspect ${f.properties.n} on the live map`,
+          columns: [
+            {
+              key: "name",
+              label: "Outfall",
+              sortValue: (f) => f.properties.n,
+              render: (f) => `<span class="row-link">${escapeHtml(f.properties.n)}</span>`,
+            },
+            {
+              key: "company",
+              label: "Company",
+              sortValue: (f) => COMPANY_LABELS[f.properties.c] ?? f.properties.c,
+              render: (f) => escapeHtml(COMPANY_LABELS[f.properties.c] ?? f.properties.c),
+            },
+            {
+              key: "status",
+              label: "Live status",
+              sortValue: (f) => f.properties.s,
+              render: (f) =>
+                `<span class="badge ${escapeHtml(f.properties.s)}">${escapeHtml(STATUS_META[f.properties.s].label)}</span>`,
+            },
+            {
+              key: "spills",
+              label: "Spills (latest)",
+              align: "right",
+              sortValue: (f) => f.properties.es ?? -1,
+              render: (f) =>
+                f.properties.es !== null && f.properties.es !== undefined
+                  ? f.properties.es.toLocaleString()
+                  : "&mdash;",
+            },
+            {
+              key: "hours",
+              label: "Hours (latest)",
+              align: "right",
+              sortValue: (f) => f.properties.eh ?? -1,
+              render: (f) =>
+                f.properties.eh !== null && f.properties.eh !== undefined
+                  ? f.properties.eh.toLocaleString()
+                  : "&mdash;",
+            },
+            {
+              key: "uptime",
+              label: "EDM uptime %",
+              align: "right",
+              sortValue: (f) => f.properties.eu ?? -1,
+              render: (f) =>
+                f.properties.eu !== null && f.properties.eu !== undefined
+                  ? `${f.properties.eu.toFixed(1)}%`
+                  : "&mdash;",
+            },
+          ],
+        });
+      }
+      return;
+    }
+
+    // Index / ranked directory view
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = q
+      ? list.filter((e) => e.name.toLowerCase().includes(q) || e.country.toLowerCase().includes(q))
+      : list;
+
+    const emptyHint =
+      state.kind === "aonb" || state.kind === "senedd"
+        ? `No ${KIND_LABELS[state.kind]} boundaries are loaded yet. Run \`uv run csodata sync-boundaries\` then \`uv run csodata export-web\` to populate this view.`
+        : `No ${KIND_LABELS[state.kind].toLowerCase()} match "${searchQuery}".`;
+
+    root.innerHTML = `
+      <div class="table-card">
+        <div class="card-head">
+          <div>
+            <h2 style="margin:0">Places &amp; areas ranked by spill hours per monitor</h2>
+            <p class="footnote" style="margin:0.25rem 0 0">
+              Explore Westminster constituencies, designated bathing waters, shellfish waters, rivers, AONBs, and Welsh Senedd constituencies. Select any row for multi-year trends and shareable summary cards.
+              ${explainBtn("entity_reporting_gaps")}
+            </p>
+          </div>
+        </div>
+        <div class="trends-controls" style="margin-bottom:0.75rem">
+          <div class="segmented" id="places-kind-pills" role="radiogroup" aria-label="Area type">
+            ${kindPillsHtml}
+          </div>
+          <label class="sr-only" for="places-search">Filter areas</label>
+          <input id="places-search" type="search" value="${escapeHtml(searchQuery)}" placeholder="Filter ${escapeHtml(KIND_LABELS[state.kind].toLowerCase())}..." />
+        </div>
+        <div id="places-index-table"></div>
+      </div>
+    `;
+
+    document.querySelectorAll<HTMLButtonElement>("#places-kind-pills .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state = { ...state, kind: btn.dataset.ekind as EntityKind, slug: undefined };
+        onChange(state);
+        render();
+      });
+    });
+
+    const searchEl = document.getElementById("places-search") as HTMLInputElement | null;
+    searchEl?.addEventListener("input", () => {
+      searchQuery = searchEl.value;
+      render();
+      const refocused = document.getElementById("places-search") as HTMLInputElement | null;
+      refocused?.focus();
+      refocused?.setSelectionRange(searchQuery.length, searchQuery.length);
+    });
+
+    renderSortableTable<EntitySummary>(document.getElementById("places-index-table")!, {
+      rows: filtered.slice(0, 250),
+      initialSort: { key: "hours_per_monitor", dir: "desc" },
+      emptyMessage: emptyHint,
+      onRowClick: (e) => {
+        state = { ...state, slug: e.slug };
+        onChange(state);
+        render();
+      },
+      rowTitle: (e) => `Open ${e.name} summary page`,
+      columns: [
+        {
+          key: "name",
+          label: KIND_SINGULAR[state.kind],
+          sortValue: (e) => e.name,
+          render: (e) =>
+            `<span class="row-link">${escapeHtml(e.name)}</span> <span class="muted-inline">(${escapeHtml(e.country)})</span>`,
+        },
+        {
+          key: "assets",
+          label: "Monitors",
+          align: "right",
+          sortValue: (e) => e.assets,
+          render: (e) => e.assets.toLocaleString(),
+        },
+        {
+          key: "hours_per_monitor",
+          label: "Hours / monitor",
+          align: "right",
+          sortValue: (e) => e.latest_hours_per_monitor,
+          render: (e) => e.latest_hours_per_monitor.toLocaleString(),
+        },
+        {
+          key: "latest_hours",
+          label: "Total hours",
+          align: "right",
+          sortValue: (e) => e.latest_hours,
+          render: (e) => e.latest_hours.toLocaleString(),
+        },
+        {
+          key: "discharging",
+          label: "Discharging",
+          align: "right",
+          sortValue: (e) => e.discharging,
+          render: (e) => e.discharging.toLocaleString(),
+        },
+        {
+          key: "gaps",
+          label: "<50% / 0% rep.",
+          align: "right",
+          sortValue: (e) => e.low_reporting_lt50 + e.zero_reporting,
+          render: (e) => `${e.low_reporting_lt50 + e.zero_reporting}`,
+        },
+      ],
+    });
+  };
+
+  render();
+}
