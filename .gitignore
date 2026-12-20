@@ -26,3 +26,4 @@ web/public/data/*.json
 .env
 .env.*
 web/.env.local
+.wrangler/
