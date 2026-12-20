@@ -5,8 +5,10 @@ from __future__ import annotations
 import heapq
 import json
 import re
+import shutil
 import sqlite3
 import struct
+import subprocess
 import zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -212,6 +214,33 @@ def _extract_orn_slim_table(src_gpkg: Path, dst_gpkg: Path) -> None:
     tmp_dst.replace(dst_gpkg)
 
 
+def _extract_zip_member(zip_path: Path, member: str, dst_path: Path) -> None:
+    """Extract a zip member to `dst_path`, falling back to unzip/7z for Deflate64."""
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf, zf.open(member) as src, dst_path.open("wb") as dst:
+            while True:
+                buf = src.read(1024 * 512)
+                if not buf:
+                    break
+                dst.write(buf)
+        return
+    except NotImplementedError:
+        pass
+
+    unzip_bin = shutil.which("unzip")
+    sevenz_bin = shutil.which("7z")
+    if unzip_bin:
+        cmd = [unzip_bin, "-p", str(zip_path), member]
+    elif sevenz_bin:
+        cmd = [sevenz_bin, "e", "-so", str(zip_path), member]
+    else:
+        raise RuntimeError(
+            f"Unsupported zip compression in {zip_path} and neither 'unzip' nor '7z' is available."
+        )
+    with dst_path.open("wb") as dst:
+        subprocess.run(cmd, stdout=dst, check=True)
+
+
 def download_orn_v2(
     cache_dir: Path = Path("data/cache"),
     force: bool = False,
@@ -249,12 +278,7 @@ def download_orn_v2(
             if not gpkg_members:
                 raise RuntimeError(f"No .gpkg file found inside {zip_path}")
             member = gpkg_members[0]
-            with zf.open(member) as src, tmp_full.open("wb") as dst:
-                while True:
-                    buf = src.read(1024 * 512)
-                    if not buf:
-                        break
-                    dst.write(buf)
+        _extract_zip_member(zip_path, member, tmp_full)
         _extract_orn_slim_table(tmp_full, slim_path)
     finally:
         if tmp_full.exists():
