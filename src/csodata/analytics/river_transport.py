@@ -14,6 +14,7 @@ from scipy.spatial import cKDTree
 from scipy.special import erf
 
 from csodata.geo import wgs84_to_osgb
+from csodata.ingest.rivers import estimate_reach_velocity_ms
 from csodata.schema import EnvMeasurement, ensure_utc
 from csodata.storage import LakehouseStore
 
@@ -102,8 +103,14 @@ def _assign_reach_hydraulics(
                         np.clip(q_arr[i] * basin_factor[str(bid)], 0.05, 500.0)
                     )
 
-    # Leopold-Maddock reach velocity (m/s)
-    v_arr = np.clip(0.35 * (q_arr ** 0.34), 0.15, 1.60)
+    # Form-aware reach velocity (m/s): slower subtidal flushing & lake/canal detention
+    v_arr = np.array(
+        [
+            float(estimate_reach_velocity_ms(float(q_arr[i]), links[i].get("form")))
+            for i in range(n)
+        ],
+        dtype=float,
+    )
     tau_hours = (lengths / v_arr) / 3600.0
     return q_arr, v_arr, tau_hours, gauges_matched
 
@@ -180,6 +187,7 @@ def run_river_transport(
     q_arr, _v_arr, tau_hours, gauges_matched = _assign_reach_hydraulics(
         links, link_idx_by_id, flow_readings or [], flow_mode=flow_mode
     )
+    is_tidal_arr = ["tidal" in (lk.get("form") or "").lower() for lk in links]
 
     # Determine hourly timeline grid [t_0 .. t_H]
     if reference_time_utc is None:
@@ -335,7 +343,10 @@ def run_river_transport(
             visited += 1
             step_tau = float(tau_hours[cur]) * (rem_frac if visited == 1 else 1.0)
             eval_t_h = cum_t_h + 0.5 * step_tau
-            sigma_t = max(0.30, 0.18 * math.sqrt(max(0.05, eval_t_h)))
+            if is_tidal_arr[cur]:
+                sigma_t = max(0.45, 0.28 * math.sqrt(max(0.05, eval_t_h)))
+            else:
+                sigma_t = max(0.30, 0.18 * math.sqrt(max(0.05, eval_t_h)))
             denom = sqrt2 * sigma_t
 
             pulse = 0.5 * (
@@ -602,7 +613,7 @@ def run_river_transport(
 def export_impacted_river_geojson(
     store: LakehouseStore,
     result: RiverTransportResult,
-    max_links: int = 8000,
+    max_links: int = 12000,
 ) -> dict[str, Any]:
     """Build a compact FeatureCollection of impacted + high-annual-load river reaches."""
     rows = store.query_df(
@@ -625,6 +636,7 @@ def export_impacted_river_geojson(
         """
     ).to_dicts()
 
+    row_by_lid = {r["link_id"]: r for r in rows}
     candidates: list[tuple[float, dict[str, Any]]] = []
     for r in rows:
         lid = r["link_id"]
@@ -639,6 +651,20 @@ def export_impacted_river_geojson(
     candidates.sort(key=lambda x: -x[0])
     if len(candidates) > max_links:
         candidates = candidates[:max_links]
+
+    # Downstream path closure: ensure every exported link's full path to the sea is included
+    selected_lids = {r["link_id"] for _, r in candidates}
+    for _, r in list(candidates):
+        cur_nxt = r.get("next_link_id")
+        hops = 0
+        while cur_nxt and cur_nxt not in selected_lids and hops < 5000:
+            hops += 1
+            nxt_row = row_by_lid.get(cur_nxt)
+            if nxt_row is None:
+                break
+            selected_lids.add(cur_nxt)
+            candidates.append((0.0, nxt_row))
+            cur_nxt = nxt_row.get("next_link_id")
 
     features: list[dict[str, Any]] = []
     for fid, (_score, r) in enumerate(candidates):

@@ -103,6 +103,8 @@ function activateTab(tab: TabId, syncHash = true): void {
   });
   if (tab === "live") {
     requestAnimationFrame(() => mapInstance?.resize());
+  } else {
+    mapInstance?.setHoveredBasin(null);
   }
   if (syncHash) {
     updateHash(tab);
@@ -369,7 +371,8 @@ function renderReceptorCard(
 
 function renderBasinsCard(
   timeline: TransportTimeline,
-  onFlyTo: (lon: number, lat: number) => void
+  onFlyTo: (lon: number, lat: number) => void,
+  onHover?: (basin: TopBasinSummary | null) => void
 ): void {
   const card = document.getElementById("basins-card");
   const root = document.getElementById("basins-table");
@@ -379,6 +382,7 @@ function renderBasinsCard(
   renderSortableTable<TopBasinSummary>(root, {
     rows: timeline.top_basins.slice(0, 15),
     initialSort: { key: "active_72h_dose", dir: "desc" },
+    onRowHover: onHover,
     onRowClick: (b) => {
       if (b.outlet_lon !== null && b.outlet_lat !== null) {
         onFlyTo(b.outlet_lon, b.outlet_lat);
@@ -1865,7 +1869,17 @@ async function boot(): Promise<void> {
         loadedTimeline = timeline;
         currentFrameIdx = Math.max(0, timeline.timestamps.length - 1);
         map.setTransportData(rivers, timeline);
-        renderBasinsCard(timeline, (lon, lat) => map.flyToPoint(lon, lat, 10.2));
+        renderBasinsCard(
+          timeline,
+          (lon, lat) => map.flyToPoint(lon, lat, 10.2),
+          (basin) =>
+            map.setHoveredBasin(
+              basin ? basin.basin_id : null,
+              basin && basin.outlet_lon !== null && basin.outlet_lat !== null
+                ? [basin.outlet_lon, basin.outlet_lat]
+                : null
+            )
+        );
 
         const mapDock = document.getElementById("map-dock");
         const scrubber = document.getElementById("time-scrubber");

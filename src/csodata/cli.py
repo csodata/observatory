@@ -35,7 +35,9 @@ from csodata.ingest.legacy_beachbuoy import (
 from csodata.ingest.poller import poll_companies
 from csodata.ingest.reconstructor import reconstruct_all_live_events
 from csodata.ingest.rivers import (
+    download_orn_v2,
     download_os_open_rivers,
+    ingest_orn_v2,
     ingest_os_open_rivers,
     snap_assets_to_rivers,
 )
@@ -325,13 +327,28 @@ def coastal_study(
 
 @app.command("sync-rivers")
 def sync_rivers(
+    source: str = typer.Option(
+        "orn",
+        "--source",
+        help="Hydrography source: 'orn' (OpenRiversNetwork v2 + MSC hybrid) | 'os' (OS Open Rivers).",
+    ),
     force_download: bool = typer.Option(
-        False, "--force-download", help="Re-download OS Open Rivers GeoPackage."
+        False, "--force-download", help="Re-download river network GeoPackage."
     ),
     data_dir: Path = typer.Option(Path("data"), "--data-dir"),
 ) -> None:
-    """Download OS Open Rivers (GB), classify hydrological receptors, and snap outfalls."""
-    gpkg_path = download_os_open_rivers(cache_dir=data_dir / "cache", force=force_download)
+    """Download GB river network, classify hydrological receptors, and snap outfalls."""
+    src_mode = source.strip().lower()
+    if src_mode not in ("orn", "os"):
+        raise typer.BadParameter("source must be 'orn' or 'os'")
+
+    cache_dir = data_dir / "cache"
+    if src_mode == "orn":
+        orn_path = download_orn_v2(cache_dir=cache_dir, force=force_download)
+        os_path = download_os_open_rivers(cache_dir=cache_dir, force=False)
+    else:
+        os_path = download_os_open_rivers(cache_dir=cache_dir, force=force_download)
+
     with LakehouseStore(data_dir) as store:
         ea_cnt = int(
             store.conn.sql("SELECT COUNT(*) FROM ea_annual_returns").limit(1).fetchall()[0][0]
@@ -341,12 +358,22 @@ def sync_rivers(
         rec_summary = classify_all_assets(
             store, out_json=data_dir / "exports" / "hydro_receptors.json"
         )
-        riv_stats = ingest_os_open_rivers(store, gpkg_path)
+        if src_mode == "orn":
+            riv_stats = ingest_orn_v2(store, orn_path, os_gpkg_path=os_path)
+        else:
+            riv_stats = ingest_os_open_rivers(store, os_path)
         snap_stats = snap_assets_to_rivers(store)
 
+    reach_pct = (
+        round(riv_stats.reachable_links / riv_stats.links_stored * 100.0, 2)
+        if riv_stats.links_stored
+        else 0.0
+    )
     console.print(
-        f"[green]Rivers synced:[/green] {riv_stats.links_stored:,} links "
-        f"({riv_stats.sea_outlets:,} sea outlets), "
+        f"[green]Rivers synced ({riv_stats.source}):[/green] {riv_stats.links_stored:,} links "
+        f"({riv_stats.reachable_links:,} / {reach_pct}% sea-connected, "
+        f"{riv_stats.sea_outlets:,} sea outlets, hybrid={riv_stats.hybrid_links_added:,}, "
+        f"inland_sinks={riv_stats.inland_sinks:,}), "
         f"snapped {snap_stats.snapped_total:,}/{snap_stats.eligible_assets:,} eligible outfalls "
         f"(high={snap_stats.snapped_high_conf:,}, med={snap_stats.snapped_medium_conf:,}); "
         f"non-river inland={rec_summary['non_river_inland_assets']:,}."

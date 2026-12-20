@@ -6,7 +6,11 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from csodata.analytics.river_transport import BACTERIA_T90_HOURS, run_river_transport
+from csodata.analytics.river_transport import (
+    BACTERIA_T90_HOURS,
+    export_impacted_river_geojson,
+    run_river_transport,
+)
 from csodata.schema import Asset, SpillEvent
 from csodata.storage import LakehouseStore
 
@@ -132,3 +136,36 @@ def test_multi_spill_superposition_decay_and_annual_rollup(tmp_path: Path) -> No
         assert res.annual_2025["l_dn"]["hours"] == 175.0
         assert res.annual_2025["l_dn"]["spills"] == 35
         assert res.annual_2025["l_dn"]["outfalls"] == 2
+
+
+def test_tidal_hydraulics_and_geojson_downstream_closure(tmp_path: Path) -> None:
+    t_ref = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
+    t_spill_start = t_ref - timedelta(hours=30)
+    t_spill_end = t_spill_start + timedelta(hours=4)
+
+    with LakehouseStore(tmp_path) as store:
+        _seed_two_branch_river(store)
+        # Convert l_dn to tidalRiver and verify downstream closure even with max_links=1
+        store.conn.execute("UPDATE river_links SET form = 'tidalRiver' WHERE link_id = 'l_dn'")
+        store.upsert_spill_events(
+            [
+                SpillEvent(
+                    event_uid="ev1",
+                    asset_uid="a1",
+                    start_utc=t_spill_start,
+                    end_utc=t_spill_end,
+                    duration_mins=240.0,
+                )
+            ]
+        )
+        res = run_river_transport(store, hours=48, flow_mode="gauged", reference_time_utc=t_ref)
+        # Slower tidal flushing means longer lag at river mouth (> 12h over 10km tidal reach)
+        lag_h = res.mouth_fluxes["n_sea"]["top_contributors"][0]["lag_h"]
+        assert lag_h > 12.0
+
+        # Simulate l_dn not being in top-1 by score; closure must still retain l_dn
+        res.reach_pers.pop("l_dn", None)
+        gj = export_impacted_river_geojson(store, res, max_links=1)
+        lids = {f["properties"]["lid"] for f in gj["features"]}
+        assert "l1" in lids
+        assert "l_dn" in lids  # retained via downstream path closure!

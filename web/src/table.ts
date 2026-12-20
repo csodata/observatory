@@ -16,6 +16,7 @@ export interface SortableTableOptions<T> {
   rows: T[];
   initialSort?: { key: string; dir: "asc" | "desc" };
   onRowClick?: (row: T, index: number) => void;
+  onRowHover?: (row: T | null) => void;
   isRowActive?: (row: T) => boolean;
   rowTitle?: (row: T) => string;
   emptyMessage?: string;
@@ -76,13 +77,14 @@ export function renderSortableTable<T>(
         ? sortedRows
             .map((row, idx) => {
               const clickable = Boolean(opts.onRowClick);
+              const hasRowIdx = clickable || Boolean(opts.onRowHover);
               const active = opts.isRowActive ? opts.isRowActive(row) : false;
               const cls = [clickable ? "clickable" : "", active ? "active-row" : ""]
                 .filter(Boolean)
                 .join(" ");
               const titleAttr = opts.rowTitle ? ` title="${escapeHtml(opts.rowTitle(row))}"` : "";
-              const interactiveAttrs = clickable
-                ? ` tabindex="0" data-row-idx="${idx}"`
+              const interactiveAttrs = hasRowIdx
+                ? `${clickable ? ` tabindex="0"` : ""} data-row-idx="${idx}"`
                 : "";
               const cells = opts.columns
                 .map(
@@ -137,6 +139,25 @@ export function renderSortableTable<T>(
           }
         });
       });
+    }
+
+    if (opts.onRowHover) {
+      const hoverHandler = opts.onRowHover;
+      container.querySelectorAll<HTMLTableRowElement>("tr[data-row-idx]").forEach((tr) => {
+        const idx = Number(tr.dataset.rowIdx);
+        tr.addEventListener("mouseenter", () => hoverHandler(sortedRows[idx]));
+        tr.addEventListener("focus", () => hoverHandler(sortedRows[idx]));
+      });
+      const tbody = container.querySelector("tbody");
+      if (tbody) {
+        tbody.addEventListener("mouseleave", () => hoverHandler(null));
+        tbody.addEventListener("focusout", (e) => {
+          const next = (e as FocusEvent).relatedTarget as Node | null;
+          if (!next || !tbody.contains(next)) {
+            hoverHandler(null);
+          }
+        });
+      }
     }
   };
 

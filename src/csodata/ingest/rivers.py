@@ -27,6 +27,7 @@ OS_OPEN_RIVERS_URL = (
     "https://api.os.uk/downloads/v1/products/OpenRivers/downloads"
     "?area=GB&format=GeoPackage&redirect"
 )
+ORN_V2_URL = "https://openrivers.net/download/ORN_v2_GeoPackage.zip"
 
 _STOPWORDS = {
     "river",
@@ -71,6 +72,31 @@ class RiverIngestStats:
     links_stored: int
     sea_outlets: int
     reachable_links: int
+    source: str = "os_open_rivers"
+    hybrid_links_added: int = 0
+    inland_sinks: int = 0
+
+
+def estimate_reach_velocity_ms(
+    q_m3s: float | np.ndarray, form: str | None = None
+) -> float | np.ndarray:
+    """Estimate reach-form-aware flow/flushing velocity (m/s) from discharge Q (m3/s)."""
+    fl = (form or "inlandRiver").strip().lower()
+    if "tidal" in fl:
+        # Net subtidal seaward flushing velocity (slower than fluvial due to tidal oscillation)
+        v = np.clip(0.12 * (np.asarray(q_m3s, dtype=float) ** 0.25), 0.08, 0.35)
+    elif fl == "lake":
+        # Reservoir / lake detention through-flow
+        v = np.clip(0.06 * (np.asarray(q_m3s, dtype=float) ** 0.20), 0.04, 0.18)
+    elif "canal" in fl:
+        # Slack-water navigation / canalised reach
+        v = np.clip(0.08 * (np.asarray(q_m3s, dtype=float) ** 0.20), 0.05, 0.25)
+    else:
+        # Leopold-Maddock downstream hydraulic geometry for free-flowing rivers
+        v = np.clip(0.35 * (np.asarray(q_m3s, dtype=float) ** 0.34), 0.15, 1.60)
+    if np.ndim(q_m3s) == 0:
+        return float(v)
+    return v
 
 
 @dataclass(frozen=True)
@@ -122,6 +148,121 @@ def download_os_open_rivers(
         tmp_gpkg.replace(gpkg_path)
 
     return gpkg_path
+
+
+def _extract_orn_slim_table(src_gpkg: Path, dst_gpkg: Path) -> None:
+    """Copy only the ORN polyline table into a compact (~55 MB) SQLite GeoPackage."""
+    tmp_dst = dst_gpkg.with_suffix(".gpkg.part")
+    if tmp_dst.exists():
+        tmp_dst.unlink()
+
+    src_conn = sqlite3.connect(f"file:{src_gpkg}?mode=ro", uri=True)
+    dst_conn = sqlite3.connect(str(tmp_dst))
+    try:
+        orn_tbl = _find_table(src_conn, "ORN", "orn")
+        cols = {r[1] for r in src_conn.execute(f"PRAGMA table_info('{orn_tbl}')").fetchall()}
+        wanted = [
+            "OBJECTID",
+            "Fnode",
+            "Tnode",
+            "CatchID",
+            "Dist2Mth",
+            "Strahler",
+            "US_Accum",
+            "name1",
+            "form",
+            "flow",
+            "Shape",
+        ]
+        sel_cols = [_pick_col(cols, c) or "NULL" for c in wanted]
+
+        dst_conn.execute("PRAGMA journal_mode=OFF;")
+        dst_conn.execute("PRAGMA synchronous=OFF;")
+        dst_conn.execute(
+            """
+            CREATE TABLE ORN (
+                OBJECTID INTEGER PRIMARY KEY,
+                Fnode INTEGER,
+                Tnode INTEGER,
+                CatchID INTEGER,
+                Dist2Mth REAL,
+                Strahler INTEGER,
+                US_Accum REAL,
+                name1 TEXT,
+                form TEXT,
+                flow TEXT,
+                Shape BLOB
+            )
+            """
+        )
+        cur = src_conn.execute(f"SELECT {', '.join(sel_cols)} FROM '{orn_tbl}'")
+        while True:
+            batch = cur.fetchmany(5000)
+            if not batch:
+                break
+            dst_conn.executemany(
+                "INSERT INTO ORN VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                batch,
+            )
+        dst_conn.commit()
+    finally:
+        src_conn.close()
+        dst_conn.close()
+
+    tmp_dst.replace(dst_gpkg)
+
+
+def download_orn_v2(
+    cache_dir: Path = Path("data/cache"),
+    force: bool = False,
+) -> Path:
+    """Download and extract a slim ORN-only OpenRiversNetwork v2 GeoPackage (OGL v3.0, keyless)."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    slim_path = cache_dir / "orn_v2_slim.gpkg"
+    full_path = cache_dir / "orn_v2.gpkg"
+    zip_path = cache_dir / "orn_v2_gpkg.zip"
+
+    if slim_path.exists() and not force:
+        return slim_path
+
+    if full_path.exists() and not force:
+        _extract_orn_slim_table(full_path, slim_path)
+        return slim_path
+
+    if not zip_path.exists() or force:
+        headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
+        with (
+            httpx.Client(timeout=300.0, headers=headers, follow_redirects=True) as client,
+            client.stream("GET", ORN_V2_URL) as resp,
+        ):
+            resp.raise_for_status()
+            tmp_zip = zip_path.with_suffix(".zip.part")
+            with tmp_zip.open("wb") as fh:
+                for chunk in resp.iter_bytes(chunk_size=1024 * 256):
+                    fh.write(chunk)
+            tmp_zip.replace(zip_path)
+
+    tmp_full = cache_dir / "orn_v2_full.gpkg.part"
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            gpkg_members = [m for m in zf.namelist() if m.lower().endswith(".gpkg")]
+            if not gpkg_members:
+                raise RuntimeError(f"No .gpkg file found inside {zip_path}")
+            member = gpkg_members[0]
+            with zf.open(member) as src, tmp_full.open("wb") as dst:
+                while True:
+                    buf = src.read(1024 * 512)
+                    if not buf:
+                        break
+                    dst.write(buf)
+        _extract_orn_slim_table(tmp_full, slim_path)
+    finally:
+        if tmp_full.exists():
+            tmp_full.unlink()
+        if zip_path.exists():
+            zip_path.unlink()
+
+    return slim_path
 
 
 def _parse_wkb_geometry(buf: bytes, pos: int) -> tuple[str, Any, int]:
@@ -284,7 +425,9 @@ def ingest_os_open_rivers(
         link_cols = {r[1] for r in gconn.execute(f"PRAGMA table_info('{link_tbl}')").fetchall()}
 
         n_id_col = _pick_col(node_cols, "id", "identifier", "fid")
-        n_cat_col = _pick_col(node_cols, "hydronode_category", "hydroNodeCategory", "category")
+        n_cat_col = _pick_col(
+            node_cols, "hydro_node_category", "hydronode_category", "hydroNodeCategory", "category"
+        )
         n_geom_col = _pick_col(node_cols, "geom", "geometry")
         if not n_id_col or not n_geom_col:
             raise RuntimeError(f"Missing required columns on {node_tbl}: {sorted(node_cols)}")
@@ -413,7 +556,36 @@ def ingest_os_open_rivers(
             if any("tidal" in (links_raw[i]["form"] or "").lower() for i in inc):
                 nd["is_sea_outlet"] = True
 
-    # 3. Reverse Dijkstra from all sea outlet nodes -> exact dist_to_sea_m & outlet_node_id
+    # 3. Reverse Dijkstra, DAG construction, hydraulic travel time & DuckDB persistence
+    return _finalize_river_dag_and_persist(
+        store=store,
+        nodes_raw=nodes_raw,
+        links_raw=links_raw,
+        out_links=out_links,
+        in_links=in_links,
+        adj_rev=adj_rev,
+        simplify_tol_m=simplify_tol_m,
+        source="os_open_rivers",
+        hybrid_links_added=0,
+        inland_sinks=0,
+        canal_penalty=20.0,
+    )
+
+
+def _finalize_river_dag_and_persist(
+    store: LakehouseStore,
+    nodes_raw: dict[str, dict[str, Any]],
+    links_raw: list[dict[str, Any]],
+    out_links: dict[str, list[int]],
+    in_links: dict[str, list[int]],
+    adj_rev: dict[str, list[tuple[int, str, float]]],
+    simplify_tol_m: float,
+    source: str,
+    hybrid_links_added: int,
+    inland_sinks: int,
+    canal_penalty: float = 20.0,
+) -> RiverIngestStats:
+    """Run Reverse Dijkstra from sea outlets, build cycle-free DAG, and persist to DuckDB."""
     node_dist: dict[str, float] = {}
     node_cost: dict[str, float] = {}
     node_outlet: dict[str, str] = {}
@@ -439,7 +611,7 @@ def ingest_os_open_rivers(
                 node_outlet[prev_node] = outlet
                 heapq.heappush(heap, (new_cost, new_dist, prev_node, outlet))
 
-    # 4. Select single primary outgoing link per node (strictly decreasing cost -> cycle-free DAG)
+    # Select single primary outgoing link per node (strictly decreasing cost -> cycle-free DAG)
     best_out_link: dict[str, int] = {}
     for u, candidates in out_links.items():
         if nodes_raw.get(u, {}).get("is_sea_outlet"):
@@ -454,7 +626,9 @@ def ingest_os_open_rivers(
             v_cost = node_cost.get(v)
             if v_cost is None or v_cost >= u_cost:
                 continue
-            edge_cost = links_raw[idx]["length_m"] * (20.0 if links_raw[idx]["is_canal"] else 1.0)
+            edge_cost = links_raw[idx]["length_m"] * (
+                canal_penalty if links_raw[idx]["is_canal"] else 1.0
+            )
             score = edge_cost + v_cost
             if score < best_score:
                 best_score = score
@@ -482,7 +656,7 @@ def ingest_os_open_rivers(
             lk["outlet_node_id"] = None
             lk["basin_id"] = None
 
-    # 5. Topological pass (headwaters -> sea) for upstream_length_m & Strahler order
+    # Topological pass (headwaters -> sea) for upstream_length_m & Strahler order
     reachable_indices.sort(key=lambda i: -(links_raw[i]["dist_to_sea_m"] or 0.0))
     up_len = [0.0] * len(links_raw)
     child_orders: list[list[int]] = [[] for _ in links_raw]
@@ -499,16 +673,20 @@ def ingest_os_open_rivers(
             up_len[nxt] += up_len[idx]
             child_orders[nxt].append(strahler[idx])
 
-    # Reverse topological pass (sea -> headwaters) for hydraulic travel_to_sea_h
+    # Reverse topological pass (sea -> headwaters) for form-aware hydraulic travel_to_sea_h
     travel_to_sea_h: list[float | None] = [None] * len(links_raw)
     for idx in reversed(reachable_indices):
         lk = links_raw[idx]
         up_m = max(100.0, float(up_len[idx] or lk["length_m"]))
         q = float(np.clip(0.00012 * (up_m ** 0.95), 0.08, 120.0))
-        v = float(np.clip(0.35 * (q ** 0.34), 0.15, 1.60))
+        v = float(estimate_reach_velocity_ms(q, lk.get("form")))
         tau_h = (max(1.0, float(lk["length_m"])) / v) / 3600.0
         nxt = lk["_nxt_idx"]
-        nxt_h = float(travel_to_sea_h[nxt]) if nxt is not None and travel_to_sea_h[nxt] is not None else 0.0
+        nxt_h = (
+            float(travel_to_sea_h[nxt])
+            if nxt is not None and travel_to_sea_h[nxt] is not None
+            else 0.0
+        )
         travel_to_sea_h[idx] = round(tau_h + nxt_h, 2)
 
     # Name each basin by its dominant main-stem watercourse near the outlet
@@ -524,7 +702,7 @@ def ingest_os_open_rivers(
     for bid, votes in basin_name_votes.items():
         basin_names[bid] = votes.most_common(1)[0][0]
 
-    # 6. Vectorized OSGB36 -> WGS84 transforms for nodes & simplified link geometries
+    # Vectorized OSGB36 -> WGS84 transforms for nodes & simplified link geometries
     transformer = Transformer.from_crs("EPSG:27700", "EPSG:4326", always_xy=True)
 
     node_rows: list[dict[str, Any]] = []
@@ -616,6 +794,496 @@ def ingest_os_open_rivers(
         links_stored=len(link_rows),
         sea_outlets=sea_outlets,
         reachable_links=len(reachable_indices),
+        source=source,
+        hybrid_links_added=hybrid_links_added,
+        inland_sinks=inland_sinks,
+    )
+
+
+def _add_synthetic_link(
+    nodes_raw: dict[str, dict[str, Any]],
+    links_raw: list[dict[str, Any]],
+    out_links: dict[str, list[int]],
+    in_links: dict[str, list[int]],
+    adj_rev: dict[str, list[tuple[int, str, float]]],
+    link_id: str,
+    s_node: str,
+    e_node: str,
+    watercourse_name: str | None,
+    form: str,
+    coords: list[tuple[float, float]] | None = None,
+    canal_penalty: float = 2.0,
+) -> int:
+    """Append a link into the raw graph structures and return its index."""
+    if coords is None:
+        sn = nodes_raw[s_node]
+        en = nodes_raw[e_node]
+        coords = [(sn["easting"], sn["northing"]), (en["easting"], en["northing"])]
+    length_m = max(
+        1.0,
+        sum(
+            hypot(coords[i + 1][0] - coords[i][0], coords[i + 1][1] - coords[i][1])
+            for i in range(len(coords) - 1)
+        ),
+    )
+    is_canal = "canal" in form.lower()
+    routing_cost = length_m * (canal_penalty if is_canal else 1.0)
+    idx = len(links_raw)
+    links_raw.append(
+        {
+            "link_id": link_id,
+            "start_node": s_node,
+            "end_node": e_node,
+            "watercourse_name": watercourse_name,
+            "form": form,
+            "length_m": round(length_m, 2),
+            "is_canal": is_canal,
+            "coords": coords,
+        }
+    )
+    out_links[s_node].append(idx)
+    in_links[e_node].append(idx)
+    adj_rev[e_node].append((idx, s_node, routing_cost))
+    return idx
+
+
+def _stitch_mersey_ship_canal_corridor(
+    nodes_raw: dict[str, dict[str, Any]],
+    links_raw: list[dict[str, Any]],
+    out_links: dict[str, list[int]],
+    in_links: dict[str, list[int]],
+    adj_rev: dict[str, list[tuple[int, str, float]]],
+    os_gpkg_path: Path,
+) -> int:
+    """Restore Mersey/Irwell/Bollin/Weaver connectivity via the Manchester Ship Canal from OS Open Rivers."""
+    # Find non-tidal ORN terminals in the Mersey / Ship Canal corridor (OSGB36 box)
+    corridor_terms: list[str] = []
+    for nid, nd in nodes_raw.items():
+        if out_links.get(nid) or not in_links.get(nid):
+            continue
+        if not (340000.0 <= nd["easting"] <= 376000.0 and 374000.0 <= nd["northing"] <= 398000.0):
+            continue
+        inc = in_links[nid]
+        if any("tidal" in (links_raw[i].get("form") or "").lower() for i in inc):
+            continue
+        corridor_terms.append(nid)
+
+    if not corridor_terms:
+        return 0
+
+    added = 0
+
+    # 1. Connect inland Irwell/Upper Mersey terminal onto the natural River Mersey if within 2.5 km
+    mersey_starts: list[tuple[float, float, str]] = []
+    for lk in links_raw:
+        nm = (lk.get("watercourse_name") or "").lower()
+        sn = nodes_raw[lk["start_node"]]
+        if (
+            "mersey" in nm
+            and "tidal" not in (lk.get("form") or "").lower()
+            and 358000.0 <= sn["easting"] <= 368500.0
+            and 386000.0 <= sn["northing"] <= 391500.0
+        ):
+            mersey_starts.append((sn["easting"], sn["northing"], lk["start_node"]))
+
+    stitched_terms: set[str] = set()
+    if mersey_starts:
+        for t in corridor_terms:
+            nd = nodes_raw[t]
+            # Only bridge major east-side inland terminals (east of 365000) to River Mersey
+            if nd["easting"] < 365000.0:
+                continue
+            best_m = None
+            for me, mn, m_nid in mersey_starts:
+                if m_nid == t:
+                    continue
+                d = hypot(me - nd["easting"], mn - nd["northing"])
+                if d <= 2500.0 and (best_m is None or d < best_m[0]):
+                    best_m = (d, m_nid)
+            if best_m is not None:
+                _add_synthetic_link(
+                    nodes_raw,
+                    links_raw,
+                    out_links,
+                    in_links,
+                    adj_rev,
+                    link_id=f"orn_hyb:mersey_{len(links_raw)}",
+                    s_node=t,
+                    e_node=best_m[1],
+                    watercourse_name="River Mersey",
+                    form="inlandRiver",
+                )
+                stitched_terms.add(t)
+                added += 1
+
+    # 2. Load Manchester Ship Canal trunk west of Partington/Warburton from OS Open Rivers
+    os_conn = sqlite3.connect(f"file:{os_gpkg_path}?mode=ro", uri=True)
+    try:
+        link_tbl = _find_table(os_conn, "watercourse_link", "WatercourseLink")
+        l_cols = {r[1] for r in os_conn.execute(f"PRAGMA table_info('{link_tbl}')").fetchall()}
+        l_id_col = _pick_col(l_cols, "id", "identifier", "fid")
+        l_start_col = _pick_col(l_cols, "start_node", "startNode")
+        l_end_col = _pick_col(l_cols, "end_node", "endNode")
+        l_name_col = _pick_col(l_cols, "watercourse_name", "name1", "watercourseName")
+        l_geom_col = _pick_col(l_cols, "geom", "geometry")
+        if not all((l_id_col, l_start_col, l_end_col, l_name_col, l_geom_col)):
+            return added
+
+        msc_nodes: dict[str, tuple[float, float]] = {}
+        msc_in: dict[str, list[int]] = defaultdict(list)
+        msc_out: dict[str, list[int]] = defaultdict(list)
+
+        q = (
+            f"SELECT {l_id_col}, {l_start_col}, {l_end_col}, {l_name_col}, {l_geom_col} "
+            f"FROM '{link_tbl}' WHERE LOWER({l_name_col}) LIKE '%manchester ship%'"
+        )
+        for row in os_conn.execute(q):
+            lid, sn_raw, en_raw, w_name, blob = row
+            if not sn_raw or not en_raw or sn_raw == en_raw:
+                continue
+            parsed = parse_gpkg_wkb(blob)
+            if not parsed or parsed[0] != "LineString" or len(parsed[1]) < 2:
+                continue
+            coords = parsed[1]
+            # Keep trunk west of Warburton/Partington (E <= 369000)
+            if max(p[0] for p in coords) > 369000.0:
+                continue
+
+            s_node = f"os_msc_n:{sn_raw}"
+            e_node = f"os_msc_n:{en_raw}"
+            # Orient strictly east-to-west toward Mersey Estuary
+            if coords[0][0] < coords[-1][0]:
+                s_node, e_node = e_node, s_node
+                coords = list(reversed(coords))
+
+            for nid, pt in ((s_node, coords[0]), (e_node, coords[-1])):
+                if nid not in nodes_raw:
+                    nodes_raw[nid] = {
+                        "node_id": nid,
+                        "easting": float(pt[0]),
+                        "northing": float(pt[1]),
+                        "category": "junction",
+                        "is_sea_outlet": False,
+                    }
+                msc_nodes[nid] = (float(pt[0]), float(pt[1]))
+
+            idx = _add_synthetic_link(
+                nodes_raw,
+                links_raw,
+                out_links,
+                in_links,
+                adj_rev,
+                link_id=f"os_msc:{lid}",
+                s_node=s_node,
+                e_node=e_node,
+                watercourse_name=str(w_name).strip() if w_name else "Manchester Ship Canal",
+                form="canal",
+                coords=coords,
+            )
+            msc_out[s_node].append(idx)
+            msc_in[e_node].append(idx)
+            added += 1
+    finally:
+        os_conn.close()
+
+    if not msc_nodes:
+        return added
+
+    # 3. Bridge lock breaks along the MSC (e.g. Eastham Locks 184m source<->source gap) east-to-west
+    msc_terms = [n for n in msc_nodes if not msc_out.get(n)]
+    msc_srcs = [n for n in msc_nodes if not msc_in.get(n)]
+    for t in msc_terms:
+        te, tn = msc_nodes[t]
+        best_s = None
+        for s in msc_srcs:
+            if s == t:
+                continue
+            se, sn = msc_nodes[s]
+            if se > te + 50.0:  # must flow westward
+                continue
+            d = hypot(se - te, sn - tn)
+            if d <= 350.0 and (best_s is None or d < best_s[0]):
+                best_s = (d, s)
+        if best_s is not None:
+            _add_synthetic_link(
+                nodes_raw,
+                links_raw,
+                out_links,
+                in_links,
+                adj_rev,
+                link_id=f"orn_hyb:msc_lock_{len(links_raw)}",
+                s_node=t,
+                e_node=best_s[1],
+                watercourse_name="Manchester Ship Canal",
+                form="canal",
+            )
+            msc_out[t].append(len(links_raw) - 1)
+            msc_in[best_s[1]].append(len(links_raw) - 1)
+            added += 1
+
+    # 4. Connect westernmost MSC terminal (Eastham Locks) to nearest ORN tidalRiver node
+    tidal_orn = [
+        (nd["easting"], nd["northing"], nid)
+        for nid, nd in nodes_raw.items()
+        if nid.startswith("orn_n:")
+        and any(
+            "tidal" in (links_raw[i].get("form") or "").lower()
+            for i in (in_links.get(nid, []) + out_links.get(nid, []))
+        )
+        and nd["easting"] <= 345000.0
+        and nd["northing"] >= 375000.0
+    ]
+    if tidal_orn:
+        for t in [n for n in msc_nodes if not msc_out.get(n)]:
+            te, tn = msc_nodes[t]
+            best_t = None
+            for oe, on, o_nid in tidal_orn:
+                d = hypot(oe - te, on - tn)
+                if d <= 250.0 and (best_t is None or d < best_t[0]):
+                    best_t = (d, o_nid)
+            if best_t is not None:
+                c_idx = _add_synthetic_link(
+                    nodes_raw,
+                    links_raw,
+                    out_links,
+                    in_links,
+                    adj_rev,
+                    link_id=f"orn_hyb:msc_estuary_{len(links_raw)}",
+                    s_node=t,
+                    e_node=best_t[1],
+                    watercourse_name="Manchester Ship Canal",
+                    form="canal",
+                )
+                msc_out[t].append(c_idx)
+                added += 1
+
+    # 5. Stitch remaining inland ORN terminals (e.g. Bollin, Weaver) within 400m onto nearest MSC node
+    msc_list = list(msc_nodes.items())
+    for t in corridor_terms:
+        if t in stitched_terms:
+            continue
+        nd = nodes_raw[t]
+        best_n = None
+        for m_nid, (me, mn) in msc_list:
+            d = hypot(me - nd["easting"], mn - nd["northing"])
+            if d <= 400.0 and (best_n is None or d < best_n[0]):
+                best_n = (d, m_nid)
+        if best_n is not None:
+            inc = in_links.get(t, [])
+            rname = links_raw[inc[0]].get("watercourse_name") if inc else None
+            _add_synthetic_link(
+                nodes_raw,
+                links_raw,
+                out_links,
+                in_links,
+                adj_rev,
+                link_id=f"orn_hyb:msc_trib_{len(links_raw)}",
+                s_node=t,
+                e_node=best_n[1],
+                watercourse_name=rname,
+                form="inlandRiver",
+            )
+            added += 1
+
+    return added
+
+
+def ingest_orn_v2(
+    store: LakehouseStore,
+    gpkg_path: Path,
+    os_gpkg_path: Path | None = None,
+    simplify_tol_m: float = 40.0,
+) -> RiverIngestStats:
+    """Ingest OpenRiversNetwork v2 (ORN) + optional OS Open Rivers Mersey/MSC hybrid into DuckDB."""
+    gconn = sqlite3.connect(f"file:{gpkg_path}?mode=ro", uri=True)
+    try:
+        orn_tbl = _find_table(gconn, "ORN", "orn")
+        cols = {r[1] for r in gconn.execute(f"PRAGMA table_info('{orn_tbl}')").fetchall()}
+
+        c_id = _pick_col(cols, "OBJECTID", "objectid", "fid", "id")
+        c_fn = _pick_col(cols, "Fnode", "fnode", "start_node")
+        c_tn = _pick_col(cols, "Tnode", "tnode", "end_node")
+        c_name = _pick_col(cols, "name1", "watercourse_name")
+        c_form = _pick_col(cols, "form")
+        c_flow = _pick_col(cols, "flow", "flow_direction")
+        c_geom = _pick_col(cols, "Shape", "geom", "geometry")
+        if not all((c_id, c_fn, c_tn, c_geom)):
+            raise RuntimeError(f"Missing required columns on {orn_tbl}: {sorted(cols)}")
+
+        sel_cols = [c_id, c_fn, c_tn, c_geom]
+        opt_idx: dict[str, int] = {}
+        for key, col in (("name", c_name), ("form", c_form), ("flow", c_flow)):
+            if col:
+                opt_idx[key] = len(sel_cols)
+                sel_cols.append(col)
+
+        nodes_raw: dict[str, dict[str, Any]] = {}
+        links_raw: list[dict[str, Any]] = []
+        adj_rev: dict[str, list[tuple[int, str, float]]] = defaultdict(list)
+        out_links: dict[str, list[int]] = defaultdict(list)
+        in_links: dict[str, list[int]] = defaultdict(list)
+
+        for row in gconn.execute(f"SELECT {', '.join(sel_cols)} FROM '{orn_tbl}'"):
+            oid = str(row[0])
+            fn_raw = row[1]
+            tn_raw = row[2]
+            if fn_raw is None or tn_raw is None:
+                continue
+            s_node = f"orn_n:{fn_raw}"
+            e_node = f"orn_n:{tn_raw}"
+            if s_node == e_node:
+                continue
+
+            parsed = parse_gpkg_wkb(row[3])
+            if not parsed or parsed[0] != "LineString" or len(parsed[1]) < 2:
+                continue
+            coords: list[tuple[float, float]] = parsed[1]
+
+            flow_dir = (
+                str(row[opt_idx["flow"]]).strip().lower()
+                if "flow" in opt_idx and row[opt_idx["flow"]] is not None
+                else "in direction"
+            )
+            if "opposite" in flow_dir:
+                s_node, e_node = e_node, s_node
+                coords = list(reversed(coords))
+
+            w_name = (
+                str(row[opt_idx["name"]]).strip()
+                if "name" in opt_idx and row[opt_idx["name"]] is not None
+                else None
+            )
+            if not w_name:
+                w_name = None
+
+            form_raw = (
+                str(row[opt_idx["form"]]).strip()
+                if "form" in opt_idx and row[opt_idx["form"]] is not None
+                else "inlandRiver"
+            )
+            form = "canal" if form_raw.lower() == "canal" else (form_raw or "inlandRiver")
+
+            length_m = sum(
+                hypot(coords[i + 1][0] - coords[i][0], coords[i + 1][1] - coords[i][1])
+                for i in range(len(coords) - 1)
+            )
+            length_m = max(1.0, float(length_m))
+
+            for nid, pt in ((s_node, coords[0]), (e_node, coords[-1])):
+                if nid not in nodes_raw:
+                    nodes_raw[nid] = {
+                        "node_id": nid,
+                        "easting": float(pt[0]),
+                        "northing": float(pt[1]),
+                        "category": None,
+                        "is_sea_outlet": False,
+                    }
+
+            is_canal = form == "canal"
+            routing_cost = length_m * (2.0 if is_canal else 1.0)
+            idx = len(links_raw)
+            links_raw.append(
+                {
+                    "link_id": f"orn:{oid}",
+                    "start_node": s_node,
+                    "end_node": e_node,
+                    "watercourse_name": w_name,
+                    "form": form,
+                    "length_m": round(length_m, 2),
+                    "is_canal": is_canal,
+                    "coords": coords,
+                }
+            )
+            out_links[s_node].append(idx)
+            in_links[e_node].append(idx)
+            adj_rev[e_node].append((idx, s_node, routing_cost))
+    finally:
+        gconn.close()
+
+    hybrid_added = 0
+    if os_gpkg_path is not None and os_gpkg_path.exists():
+        hybrid_added = _stitch_mersey_ship_canal_corridor(
+            nodes_raw, links_raw, out_links, in_links, adj_rev, os_gpkg_path
+        )
+
+    # Classify true sea outlets vs deep-inland karst sinks
+    term_nodes = [
+        nid for nid in nodes_raw if not out_links.get(nid) and bool(in_links.get(nid))
+    ]
+    inland_sinks = 0
+    if len(links_raw) < 100:
+        for nid in term_nodes:
+            nodes_raw[nid]["category"] = "outlet"
+            nodes_raw[nid]["is_sea_outlet"] = True
+    else:
+        mid_pts = np.array(
+            [
+                [
+                    (nodes_raw[lk["start_node"]]["easting"] + nodes_raw[lk["end_node"]]["easting"])
+                    * 0.5,
+                    (
+                        nodes_raw[lk["start_node"]]["northing"]
+                        + nodes_raw[lk["end_node"]]["northing"]
+                    )
+                    * 0.5,
+                ]
+                for lk in links_raw
+            ],
+            dtype=float,
+        )
+        mid_tree = cKDTree(mid_pts)
+        tidal_pts = [
+            mid_pts[i]
+            for i, lk in enumerate(links_raw)
+            if "tidal" in (lk.get("form") or "").lower()
+        ]
+        tidal_tree = cKDTree(np.array(tidal_pts, dtype=float)) if tidal_pts else None
+
+        for nid in term_nodes:
+            inc = in_links[nid]
+            has_tidal = any("tidal" in (links_raw[i].get("form") or "").lower() for i in inc)
+            if has_tidal:
+                nodes_raw[nid]["category"] = "outlet"
+                nodes_raw[nid]["is_sea_outlet"] = True
+                continue
+
+            ex = nodes_raw[nid]["easting"]
+            ny = nodes_raw[nid]["northing"]
+            d_tidal = float(tidal_tree.query([ex, ny])[0]) if tidal_tree is not None else 0.0
+            is_deep_inland = False
+            if d_tidal > 10_000.0:
+                sectors: set[int] = set()
+                for i in mid_tree.query_ball_point([ex, ny], r=10_000.0):
+                    dx = mid_pts[i, 0] - ex
+                    dy = mid_pts[i, 1] - ny
+                    if dx * dx + dy * dy < 1000.0 * 1000.0:
+                        continue
+                    sec = int((np.arctan2(dy, dx) + np.pi) / (np.pi / 6.0)) % 12
+                    sectors.add(sec)
+                    if len(sectors) == 12:
+                        is_deep_inland = True
+                        break
+
+            if is_deep_inland:
+                nodes_raw[nid]["category"] = "inland_sink"
+                nodes_raw[nid]["is_sea_outlet"] = False
+                inland_sinks += 1
+            else:
+                nodes_raw[nid]["category"] = "outlet"
+                nodes_raw[nid]["is_sea_outlet"] = True
+
+    return _finalize_river_dag_and_persist(
+        store=store,
+        nodes_raw=nodes_raw,
+        links_raw=links_raw,
+        out_links=out_links,
+        in_links=in_links,
+        adj_rev=adj_rev,
+        simplify_tol_m=simplify_tol_m,
+        source="orn_v2_hybrid" if hybrid_added > 0 else "orn_v2",
+        hybrid_links_added=hybrid_added,
+        inland_sinks=inland_sinks,
+        canal_penalty=2.0,
     )
 
 
@@ -674,13 +1342,13 @@ def snap_assets_to_rivers(
         JOIN river_nodes ns ON l.start_node = ns.node_id
         JOIN river_nodes ne ON l.end_node = ne.node_id
         WHERE l.dist_to_sea_m IS NOT NULL
-          AND COALESCE(LOWER(l.form), '') NOT LIKE '%canal%'
         """
     )
     if links_df.is_empty():
         return SnapStats(0, 0, 0, 0, 0)
 
     links = links_df.to_dicts()
+    link_is_canal = ["canal" in (lk.get("form") or "").lower() for lk in links]
     sample_pts: list[tuple[float, float]] = []
     sample_meta: list[tuple[int, float]] = []  # (link_idx, remaining_dist_to_end_m)
 
@@ -734,30 +1402,47 @@ def snap_assets_to_rivers(
             a.get("wfd_waterbody_name")
         )
 
-        best_named: tuple[float, int, float] | None = None
-        best_any: tuple[float, int, float] | None = None
+        best_named_river: tuple[float, int, float] | None = None
+        best_any_river: tuple[float, int, float] | None = None
+        best_named_canal: tuple[float, int, float] | None = None
+        best_any_canal: tuple[float, int, float] | None = None
 
         for s_idx in cand_indices:
             l_idx, rem_m = sample_meta[s_idx]
             sx, sy = sample_pts[s_idx]
             dist = hypot(ae - sx, an - sy)
-            if best_any is None or dist < best_any[0]:
-                best_any = (dist, l_idx, rem_m)
-            if a_tokens and (a_tokens & link_tokens[l_idx]) and (
-                best_named is None or dist < best_named[0]
-            ):
-                best_named = (dist, l_idx, rem_m)
+            is_c = link_is_canal[l_idx]
+            name_hit = bool(a_tokens and (a_tokens & link_tokens[l_idx]))
+            if is_c:
+                if best_any_canal is None or dist < best_any_canal[0]:
+                    best_any_canal = (dist, l_idx, rem_m)
+                if name_hit and (best_named_canal is None or dist < best_named_canal[0]):
+                    best_named_canal = (dist, l_idx, rem_m)
+            else:
+                if best_any_river is None or dist < best_any_river[0]:
+                    best_any_river = (dist, l_idx, rem_m)
+                if name_hit and (best_named_river is None or dist < best_named_river[0]):
+                    best_named_river = (dist, l_idx, rem_m)
 
         chosen: tuple[float, int, float] | None = None
         name_matched = False
         conf = "medium"
-        if best_named is not None:
-            chosen = best_named
+        if best_named_river is not None:
+            chosen = best_named_river
             name_matched = True
             conf = "high"
             high_cnt += 1
-        elif best_any is not None and best_any[0] <= max_prox_snap_m:
-            chosen = best_any
+        elif best_any_river is not None and best_any_river[0] <= max_prox_snap_m:
+            chosen = best_any_river
+            conf = "medium"
+            med_cnt += 1
+        elif best_named_canal is not None:
+            chosen = best_named_canal
+            name_matched = True
+            conf = "high"
+            high_cnt += 1
+        elif best_any_canal is not None and best_any_canal[0] <= max_prox_snap_m:
+            chosen = best_any_canal
             conf = "medium"
             med_cnt += 1
         else:

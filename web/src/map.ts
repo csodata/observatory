@@ -20,6 +20,7 @@ const SELECTED_SRC = "outfalls-selected";
 const RIVER_SRC = "river-network";
 const PATH_SRC = "selected-path-to-sea";
 const PLUME_SRC = "coastal-plumes";
+const HOVER_BASIN_MOUTH_SRC = "hover-basin-mouth-src";
 
 const CLUSTER_CIRCLES = "clusters";
 const CLUSTER_COUNT = "cluster-count";
@@ -29,6 +30,9 @@ const ACTIVE_POINTS = "active-discharging";
 const SELECTED_RING = "selected-outfall-ring";
 const RIVER_BASE = "river-base";
 const RIVER_ACTIVE = "river-active";
+const RIVER_HOVER_HALO = "river-hover-halo";
+const RIVER_HOVER_LINE = "river-hover-line";
+const HOVER_BASIN_MOUTH = "hover-basin-mouth";
 const PATH_LINE = "path-to-sea-line";
 const PATH_MOUTH = "path-to-sea-mouth";
 const PLUME_HEAT = "coastal-plumes-heat";
@@ -138,6 +142,8 @@ export class ObservatoryMap {
     mouthMaxKm: 5,
   };
   private activeFeatureIds: number[] = [];
+  private hoveredBasinId: string | null = null;
+  private hoveredBasinOutlet: [number, number] | null = null;
 
   constructor(
     containerId: string,
@@ -374,6 +380,10 @@ export class ObservatoryMap {
       type: "geojson",
       data: EMPTY_FC as unknown as GeoJSON.GeoJSON,
     });
+    this.map.addSource(HOVER_BASIN_MOUTH_SRC, {
+      type: "geojson",
+      data: this.buildHoverOutletFC() as unknown as GeoJSON.GeoJSON,
+    });
 
     this.map.addLayer({
       id: PLUME_HEAT,
@@ -571,6 +581,51 @@ export class ObservatoryMap {
       },
     });
 
+    // Hovered river basin highlight (above clusters & base rivers, below active discharges)
+    this.map.addLayer({
+      id: RIVER_HOVER_HALO,
+      type: "line",
+      source: RIVER_SRC,
+      filter: ["==", ["get", "bid"], this.hoveredBasinId ?? ""],
+      layout: {
+        "line-cap": "round",
+        "line-join": "round",
+      },
+      paint: {
+        "line-color": this.theme === "dark" ? "#fde047" : "#f59e0b",
+        "line-opacity": 0.38,
+        "line-width": ["interpolate", ["linear"], ["zoom"], 5, 8, 10, 13],
+      },
+    });
+
+    this.map.addLayer({
+      id: RIVER_HOVER_LINE,
+      type: "line",
+      source: RIVER_SRC,
+      filter: ["==", ["get", "bid"], this.hoveredBasinId ?? ""],
+      layout: {
+        "line-cap": "round",
+        "line-join": "round",
+      },
+      paint: {
+        "line-color": this.theme === "dark" ? "#fef08a" : "#d97706",
+        "line-opacity": 0.98,
+        "line-width": ["interpolate", ["linear"], ["zoom"], 5, 3.0, 10, 5.2],
+      },
+    });
+
+    this.map.addLayer({
+      id: HOVER_BASIN_MOUTH,
+      type: "circle",
+      source: HOVER_BASIN_MOUTH_SRC,
+      paint: {
+        "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 6.5, 10, 9],
+        "circle-color": this.theme === "dark" ? "#fef08a" : "#d97706",
+        "circle-stroke-width": 2,
+        "circle-stroke-color": this.theme === "dark" ? "#0b1220" : "#ffffff",
+      },
+    });
+
     // Active discharges are never hidden inside clusters
     this.map.addLayer({
       id: ACTIVE_POINTS,
@@ -620,6 +675,44 @@ export class ObservatoryMap {
   clearSelection(): void {
     this.setSelection(null);
     this.clearPathToSea();
+  }
+
+  private buildHoverOutletFC(): GeoJSON.FeatureCollection {
+    if (!this.hoveredBasinId || !this.hoveredBasinOutlet) return EMPTY_FC;
+    return {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: this.hoveredBasinOutlet },
+          properties: { bid: this.hoveredBasinId },
+        },
+      ],
+    };
+  }
+
+  setHoveredBasin(basinId: string | null, outlet?: [number, number] | null): void {
+    const nextOutlet = basinId && outlet ? outlet : null;
+    const sameId = basinId === this.hoveredBasinId;
+    const sameOutlet =
+      nextOutlet?.[0] === this.hoveredBasinOutlet?.[0] &&
+      nextOutlet?.[1] === this.hoveredBasinOutlet?.[1];
+    if (sameId && sameOutlet) return;
+
+    this.hoveredBasinId = basinId;
+    this.hoveredBasinOutlet = nextOutlet;
+
+    if (!this.map.isStyleLoaded()) return;
+    const filter: maplibregl.FilterSpecification = ["==", ["get", "bid"], basinId ?? ""];
+    for (const layerId of [RIVER_HOVER_HALO, RIVER_HOVER_LINE]) {
+      if (this.map.getLayer(layerId)) {
+        this.map.setFilter(layerId, filter);
+      }
+    }
+    const mouthSrc = this.map.getSource(HOVER_BASIN_MOUTH_SRC) as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    mouthSrc?.setData(this.buildHoverOutletFC() as unknown as GeoJSON.GeoJSON);
   }
 
   setTransportData(rivers: RiverNetworkGeoJSON, timeline: TransportTimeline): void {

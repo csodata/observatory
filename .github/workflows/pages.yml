@@ -26,13 +26,19 @@ jobs:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: web/package-lock.json
-      - name: Cache OS Open Rivers GeoPackage
+      - name: Cache GB River Network GeoPackages (ORN v2 slim + OS Open Rivers)
         uses: actions/cache@v4
         with:
           path: |
             data/cache/oprvrs_gpkg_gb.zip
             data/cache/oprvrs_gb.gpkg
-          key: os-open-rivers-gb-v1
+            data/cache/orn_v2_slim.gpkg
+          key: gb-rivers-orn-v2-hybrid-v1
+      - name: Ensure disk headroom for first-time ORN extraction
+        run: |
+          if [ ! -f data/cache/orn_v2_slim.gpkg ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android || true
+          fi
       - name: Populate live, archived, EA cross-walk & legacy data
         env:
           GH_TOKEN: ${{ github.token }}
@@ -42,7 +48,7 @@ jobs:
           uv run csodata pull-snapshots --backend gh-release --repo ${{ github.repository }} --days 14 || true
           uv run csodata poll
           uv run csodata sync-ea --year all
-          uv run csodata sync-rivers || true
+          uv run csodata sync-rivers
           uv run csodata backfill-thames --since-days 90
           uv run csodata reconstruct
           uv run csodata analyze --days 7 || true
