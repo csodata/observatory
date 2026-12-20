@@ -178,7 +178,8 @@ export class ObservatoryMap {
   private searchPinFC: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
   private onSelectProtectedWater?: (props: ProtectedWaterProps) => void;
   private rainfallTimelineData: RainfallTimeline | null = null;
-  private showTimelineRain = false;
+  private showTimelineRain = true;
+  private lastOutfallFrameKey = "";
   private rainStationLinkFC: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 
   constructor(
@@ -373,7 +374,14 @@ export class ObservatoryMap {
     if (this.colorMode === "sensor_type") {
       return this.buildMatchExpr("st", SENSOR_TYPE_COLORS, mutedUnknown);
     }
-    if (layer === "active") return "#ef4444";
+    if (layer === "active") {
+      return [
+        "case",
+        ["==", ["coalesce", ["get", "_tl_off"], 0], 1],
+        this.theme === "dark" ? "#64748b" : "#94a3b8",
+        "#ef4444",
+      ] as maplibregl.ExpressionSpecification;
+    }
     if (layer === "offline") return PALETTES[this.theme].offlineFill;
     return [
       "match",
@@ -1056,11 +1064,21 @@ export class ObservatoryMap {
       type: "circle",
       source: ACTIVE_SRC,
       paint: {
-        "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 4.6, 11, 8.6],
+        "circle-radius": [
+          "case",
+          ["==", ["coalesce", ["get", "_tl_off"], 0], 1],
+          ["interpolate", ["linear"], ["zoom"], 5, 2.6, 11, 5.2],
+          ["interpolate", ["linear"], ["zoom"], 5, 4.6, 11, 8.6],
+        ],
         "circle-color": this.getPointColorExpr("active"),
-        "circle-opacity": 0.94,
-        "circle-stroke-width": 1.5,
-        "circle-stroke-color": this.colorMode === "status" ? pal.activeStroke : pal.pointStroke,
+        "circle-opacity": ["case", ["==", ["coalesce", ["get", "_tl_off"], 0], 1], 0.55, 0.94],
+        "circle-stroke-width": ["case", ["==", ["coalesce", ["get", "_tl_off"], 0], 1], 0.8, 1.5],
+        "circle-stroke-color": [
+          "case",
+          ["==", ["coalesce", ["get", "_tl_off"], 0], 1],
+          pal.pointStroke,
+          this.colorMode === "status" ? pal.activeStroke : pal.pointStroke,
+        ],
       },
     });
 
@@ -1263,6 +1281,9 @@ export class ObservatoryMap {
 
     // Update synchronised 72h rainfall grid if enabled
     this.syncTimelineRainFrame();
+
+    // Update animated CSO discharging status for active timeline frame
+    this.syncTimelineOutfalls();
 
     // Update coastal plume GeoJSON for active frame
     const pSrc = this.map.getSource(PLUME_SRC) as maplibregl.GeoJSONSource | undefined;
@@ -1539,6 +1560,56 @@ export class ObservatoryMap {
     }
   }
 
+  private syncTimelineOutfalls(): void {
+    const src = this.map.getSource(ACTIVE_SRC) as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+    const { tracerMode, frameIdx } = this.transportState;
+    const uids = this.timelineData?.outfall_uids;
+    const frames = this.timelineData?.outfall_frames;
+    const canAnimate =
+      this.colorMode === "status" &&
+      tracerMode !== "annual_2025" &&
+      Boolean(uids && frames && frames.length > 0);
+    const idx = canAnimate && frames ? Math.max(0, Math.min(frames.length - 1, frameIdx)) : -1;
+    const useLiveSnapshot = !canAnimate || !frames || idx === frames.length - 1;
+    const nextKey = useLiveSnapshot
+      ? `live:${this.colorMode}:${this.lastFiltered.length}`
+      : `tl:${idx}:${this.lastFiltered.length}`;
+    if (nextKey === this.lastOutfallFrameKey) return;
+    this.lastOutfallFrameKey = nextKey;
+
+    if (useLiveSnapshot || !uids || !frames) {
+      const { active } = this.splitFeatures(this.lastFiltered);
+      src.setData(active as unknown as GeoJSON.GeoJSON);
+      return;
+    }
+
+    const activeSet = new Set<string>();
+    for (const uIdx of frames[idx] ?? []) {
+      const uid = uids[uIdx];
+      if (uid) activeSet.add(uid);
+    }
+    const out: GeoJSON.Feature[] = [];
+    for (const f of this.lastFiltered) {
+      const isTlActive = activeSet.has(f.properties.u);
+      if (isTlActive) {
+        out.push({
+          type: "Feature",
+          geometry: f.geometry,
+          properties: { ...f.properties, _tl_off: 0 },
+        });
+      } else if (f.properties.s === "discharging") {
+        // Live-snapshot red dot that was NOT discharging at this historical hour
+        out.push({
+          type: "Feature",
+          geometry: f.geometry,
+          properties: { ...f.properties, _tl_off: 1 },
+        });
+      }
+    }
+    src.setData({ type: "FeatureCollection", features: out } as unknown as GeoJSON.GeoJSON);
+  }
+
   private syncTimelineRainFrame(): void {
     if (!this.showTimelineRain || !this.rainfallTimelineData) return;
     const src = this.map.getSource(TIMELINE_RAIN_SRC) as maplibregl.GeoJSONSource | undefined;
@@ -1698,16 +1769,15 @@ export class ObservatoryMap {
     });
 
     this.lastFiltered = matched;
+    this.lastOutfallFrameKey = "";
     this.syncRiverLayerFilter();
 
     if (this.map.getSource(CLUSTER_SRC)) {
-      const { clustered, active } = this.splitFeatures(matched);
+      const { clustered } = this.splitFeatures(matched);
       (this.map.getSource(CLUSTER_SRC) as maplibregl.GeoJSONSource).setData(
         clustered as unknown as GeoJSON.GeoJSON
       );
-      (this.map.getSource(ACTIVE_SRC) as maplibregl.GeoJSONSource).setData(
-        active as unknown as GeoJSON.GeoJSON
-      );
+      this.syncTimelineOutfalls();
     }
 
     if (fitCompany) {

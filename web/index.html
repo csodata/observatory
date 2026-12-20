@@ -481,7 +481,7 @@
                 >i</button>
               </span>
               <span class="chip-wrap">
-                <button type="button" class="chip" id="toggle-timeline-rain" aria-pressed="false">
+                <button type="button" class="chip active" id="toggle-timeline-rain" aria-pressed="true">
                   <span>Timeline rain</span>
                 </button>
                 <button
@@ -647,11 +647,10 @@
               </div>
             </section>
 
-            <section id="radar-bar" class="radar-bar hidden" role="region" aria-label="Live precipitation radar controls">
+            <section id="radar-bar" class="radar-bar hidden" role="status" aria-live="polite" aria-label="Live precipitation radar status">
               <strong>Rain radar</strong>
-              <button type="button" class="btn-ghost btn-xs" id="radar-play" aria-pressed="false">Play</button>
-              <input id="radar-slider" type="range" min="0" max="12" step="1" value="12" aria-label="Radar frame time" />
               <span id="radar-time" class="scrubber-time">&mdash;</span>
+              <span id="radar-note" class="muted-inline">(synced to timeline within live 2 h window)</span>
             </section>
 
             <section id="time-scrubber" class="time-scrubber hidden" role="region" aria-label="Pollution transport timeline">
@@ -694,7 +693,10 @@
                     <button type="button" class="explain-btn" data-explain-key="tracer_modes" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain Tracer Modes">i</button>
                   </div>
                 </div>
-                <input id="scrub-slider" type="range" min="0" max="72" value="72" step="1" aria-label="Timeline hour" />
+                <div class="timeline-ruler-wrap" id="timeline-ruler-wrap">
+                  <div class="timeline-ruler-ticks" id="timeline-ruler-ticks" aria-hidden="true"></div>
+                  <input id="scrub-slider" class="timeline-ruler-input" type="range" min="0" max="72" value="72" step="1" aria-label="Timeline hour" />
+                </div>
               </div>
             </section>
           </div>

@@ -179,7 +179,7 @@ export function createDefaultLiveState(): LiveUrlState {
     showPuffRings: false,
     showRadar: false,
     showProtectedWaters: false,
-    showTimelineRain: false,
+    showTimelineRain: true,
     tracerMode: "persistent",
     cumulative: false,
     clusterEnabled: true,
@@ -386,7 +386,8 @@ export function parseRoute(hash: string): ParsedRoute {
     if (params.get("puffs") === "1") live.showPuffRings = true;
     if (params.get("radar") === "1") live.showRadar = true;
     if (params.get("pw") === "1") live.showProtectedWaters = true;
-    if (params.get("train") === "1") live.showTimelineRain = true;
+    if (params.get("train") === "0") live.showTimelineRain = false;
+    else if (params.get("train") === "1") live.showTimelineRain = true;
 
     const tracer = params.get("tracer")?.trim() as TracerMode | undefined;
     if (tracer && VALID_TRACER_MODES.has(tracer)) {
@@ -511,7 +512,7 @@ export function serializeRoute(tab: TabId, state: FullRouteState): string {
     if (l.showPuffRings) qs.set("puffs", "1");
     if (l.showRadar) qs.set("radar", "1");
     if (l.showProtectedWaters) qs.set("pw", "1");
-    if (l.showTimelineRain) qs.set("train", "1");
+    if (!l.showTimelineRain) qs.set("train", "0");
 
     if (l.tracerMode !== "persistent") qs.set("tracer", l.tracerMode);
     if (l.cumulative) qs.set("cum", "1");

@@ -3217,38 +3217,46 @@ async function boot(): Promise<void> {
       void syncTimelineRainLayer();
     }
 
-    // RainViewer live precipitation radar overlay
+    // RainViewer live precipitation radar overlay (synced to the single main timeline)
     const radarBar = document.getElementById("radar-bar");
-    const radarPlayBtn = document.getElementById("radar-play");
-    const radarSlider = document.getElementById("radar-slider") as HTMLInputElement | null;
     const radarTimeEl = document.getElementById("radar-time");
-    let radarPlayTimer: number | null = null;
-    const stopRadarPlay = () => {
-      if (radarPlayTimer !== null) {
-        window.clearInterval(radarPlayTimer);
-        radarPlayTimer = null;
-      }
-      if (radarPlayBtn) {
-        radarPlayBtn.textContent = "Play";
-        radarPlayBtn.setAttribute("aria-pressed", "false");
-      }
-    };
+    const radarNoteEl = document.getElementById("radar-note");
     const syncRadarFrame = () => {
       const frame = radarController.getCurrentFrame();
       if (radarTimeEl) {
         radarTimeEl.textContent = frame ? radarController.formatCurrentTime() : "—";
       }
-      if (radarSlider) {
-        radarSlider.value = String(radarController.getFrameIdx());
-      }
       map.setRadarTileUrl(showRadar && frame ? frame.tileUrl : null);
+    };
+    const syncRadarToTimeline = (isoTs: string | undefined) => {
+      if (!showRadar) return;
+      const frames = radarController.getFrames();
+      if (!frames.length || !isoTs) return;
+      const targetMs = Date.parse(isoTs);
+      if (!Number.isFinite(targetMs)) return;
+      let bestIdx = frames.length - 1;
+      let bestDiff = Infinity;
+      for (let i = 0; i < frames.length; i++) {
+        const diff = Math.abs(frames[i].timeSec * 1000 - targetMs);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = i;
+        }
+      }
+      const matchedWindow = bestDiff <= 45 * 60 * 1000;
+      radarController.setFrameIdx(matchedWindow ? bestIdx : frames.length - 1);
+      syncRadarFrame();
+      if (radarNoteEl) {
+        radarNoteEl.textContent = matchedWindow
+          ? "(matched to timeline)"
+          : "(latest live 2 h radar — outside replay window)";
+      }
     };
     const syncRadarLayer = async () => {
       const btn = document.getElementById("toggle-radar");
       btn?.classList.toggle("active", showRadar);
       btn?.setAttribute("aria-pressed", String(showRadar));
       if (!showRadar) {
-        stopRadarPlay();
         radarBar?.classList.add("hidden");
         map.setRadarTileUrl(null);
         return;
@@ -3261,40 +3269,15 @@ async function boot(): Promise<void> {
         map.setRadarTileUrl(null);
         return;
       }
-      if (radarSlider) {
-        radarSlider.max = String(frames.length - 1);
-      }
       syncRadarFrame();
+      if (loadedTimeline && currentTracerMode !== "annual_2025") {
+        syncRadarToTimeline(loadedTimeline.timestamps[currentFrameIdx]);
+      }
     };
     document.getElementById("toggle-radar")?.addEventListener("click", () => {
       showRadar = !showRadar;
       void syncRadarLayer();
       scheduleUrlSync(true);
-    });
-    radarSlider?.addEventListener("input", () => {
-      stopRadarPlay();
-      radarController.setFrameIdx(Number(radarSlider.value));
-      syncRadarFrame();
-    });
-    radarPlayBtn?.addEventListener("click", () => {
-      if (radarPlayTimer !== null) {
-        stopRadarPlay();
-        return;
-      }
-      const frames = radarController.getFrames();
-      if (!frames.length) return;
-      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-      if (reduced) {
-        radarController.setFrameIdx((radarController.getFrameIdx() + 1) % frames.length);
-        syncRadarFrame();
-        return;
-      }
-      radarPlayBtn.textContent = "Pause";
-      radarPlayBtn.setAttribute("aria-pressed", "true");
-      radarPlayTimer = window.setInterval(() => {
-        radarController.setFrameIdx((radarController.getFrameIdx() + 1) % frames.length);
-        syncRadarFrame();
-      }, 450);
     });
     if (showRadar) {
       void syncRadarLayer();
@@ -3697,6 +3680,53 @@ async function boot(): Promise<void> {
           slider.max = String(Math.max(0, timeline.timestamps.length - 1));
           slider.value = String(currentFrameIdx);
 
+          const renderTimelineRuler = (timestamps: string[]) => {
+            const ticksEl = document.getElementById("timeline-ruler-ticks");
+            if (!ticksEl || timestamps.length < 2) return;
+            const total = timestamps.length - 1;
+            const dateFmt = new Intl.DateTimeFormat("en-GB", {
+              timeZone: "Europe/London",
+              day: "numeric",
+              month: "short",
+            });
+            const hourFmt = new Intl.DateTimeFormat("en-GB", {
+              timeZone: "Europe/London",
+              hour: "2-digit",
+              hour12: false,
+            });
+            const frag = document.createDocumentFragment();
+            timestamps.forEach((iso, idx) => {
+              const dt = new Date(iso);
+              const pct = (idx / total) * 100;
+              const hh = Number(hourFmt.format(dt)) % 24;
+              const isEdge = idx === 0 || idx === total;
+              const isMajor = hh === 0;
+              const isMedium = !isMajor && hh % 6 === 0;
+
+              const tick = document.createElement("span");
+              tick.className = `ruler-tick ${
+                isMajor ? "ruler-tick--major" : isMedium ? "ruler-tick--medium" : "ruler-tick--minor"
+              }`;
+              tick.style.left = `${pct}%`;
+              frag.appendChild(tick);
+
+              if (isMajor || isMedium || isEdge) {
+                // Skip cramped edge label if a midnight tick is within 4 hours
+                if (isEdge && !isMajor && !isMedium) return;
+                const lbl = document.createElement("span");
+                const edgeCls =
+                  pct < 5 ? " ruler-label--edge-start" : pct > 95 ? " ruler-label--edge-end" : "";
+                lbl.className = `ruler-label ${isMajor ? "ruler-label--major" : "ruler-label--medium"}${edgeCls}`;
+                lbl.style.left = `${pct}%`;
+                lbl.textContent = isMajor ? dateFmt.format(dt) : `${String(hh).padStart(2, "0")}:00`;
+                frag.appendChild(lbl);
+              }
+            });
+            ticksEl.innerHTML = "";
+            ticksEl.appendChild(frag);
+          };
+          renderTimelineRuler(timeline.timestamps);
+
           const syncScrubber = (syncUrl = false, immediateUrl = false) => {
             slider.value = String(currentFrameIdx);
             const tsText =
@@ -3713,6 +3743,9 @@ async function boot(): Promise<void> {
               cumulative: cumulativeMode,
               frameIdx: currentFrameIdx,
             });
+            if (currentTracerMode !== "annual_2025") {
+              syncRadarToTimeline(timeline.timestamps[currentFrameIdx]);
+            }
             if (syncUrl) {
               scheduleUrlSync(immediateUrl);
             }

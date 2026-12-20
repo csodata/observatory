@@ -16,6 +16,7 @@ from csodata.analytics.monthly_report import generate_monthly_report
 from csodata.analytics.pipeline import run_forensic_analysis
 from csodata.analytics.receptors import classify_all_assets
 from csodata.analytics.river_transport import (
+    build_outfall_frames,
     export_impacted_river_geojson,
     run_river_transport,
 )
@@ -466,6 +467,7 @@ def model_transport(
             fetch_live_marine=not offline_env,
         )
         impacted_geo = export_impacted_river_geojson(store, riv_res)
+        outfall_uids, outfall_frames = build_outfall_frames(store, riv_res.timestamps)
 
     exports_dir = data_dir / "exports"
     exports_dir.mkdir(parents=True, exist_ok=True)
@@ -505,6 +507,8 @@ def model_transport(
         "direct_coastal_sources": plume_res.get("direct_coastal_sources", 0),
         "reach_frames": reach_frames,
         "puff_frames": plume_res["puff_frames"],
+        "outfall_uids": outfall_uids,
+        "outfall_frames": outfall_frames,
         "reach_contributors": riv_res.reach_contributors,
         "river_mouths": [
             {

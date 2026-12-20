@@ -533,6 +533,8 @@ export interface TransportTimeline {
   direct_coastal_sources: number;
   reach_frames: ReachFrameTuple[][];
   puff_frames: PuffFrameTuple[][];
+  outfall_uids?: string[];
+  outfall_frames?: number[][];
   reach_contributors: Record<string, ReachContributor[]>;
   river_mouths: Array<{
     outlet_node_id: string;

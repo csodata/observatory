@@ -710,3 +710,88 @@ def export_impacted_river_geojson(
         )
 
     return {"type": "FeatureCollection", "features": features}
+
+
+def build_outfall_frames(
+    store: LakehouseStore,
+    timestamps: list[str],
+) -> tuple[list[str], list[list[int]]]:
+    """Build dictionary-encoded active discharging outfall frames matching `timestamps`.
+
+    Combines reconstructed `spill_events` overlapping `[t_start, t_end]` with live
+    `latest_obs` (`status_code = 1`) ongoing discharges across *all* outfalls (river,
+    estuarine, and coastal), returning `(outfall_uids, outfall_frames)` where each entry
+    in `outfall_frames[i]` is an index into `outfall_uids`.
+    """
+    if not timestamps:
+        return [], []
+
+    frame_dts = [ensure_utc(datetime.fromisoformat(ts)) for ts in timestamps]
+    t_start = frame_dts[0]
+    t_end = frame_dts[-1]
+    n_frames = len(frame_dts)
+
+    intervals: list[tuple[str, datetime, datetime]] = []
+    seen_ongoing: set[str] = set()
+
+    ev_df = store.query_df(
+        """
+        SELECT asset_uid, start_utc, end_utc, is_ongoing
+        FROM spill_events
+        WHERE asset_uid NOT LIKE 'southern_water_legacy:%'
+          AND start_utc <= ?
+          AND COALESCE(end_utc, ?) >= ?
+        """,
+        [t_end, t_end, t_start],
+    )
+    for row in ev_df.to_dicts():
+        s_dt = ensure_utc(row["start_utc"])
+        e_dt = ensure_utc(row["end_utc"]) if row["end_utc"] is not None else t_end
+        if row["is_ongoing"]:
+            seen_ongoing.add(row["asset_uid"])
+            e_dt = max(e_dt, t_end)
+        intervals.append((row["asset_uid"], s_dt, e_dt))
+
+    live_df = store.query_df(
+        """
+        WITH latest_obs AS (
+            SELECT
+                asset_uid,
+                status_code,
+                status_start_utc,
+                observed_at_utc,
+                ROW_NUMBER() OVER (PARTITION BY asset_uid ORDER BY observed_at_utc DESC) AS rn
+            FROM monitor_observations
+            WHERE asset_uid NOT LIKE 'southern_water_legacy:%'
+        )
+        SELECT asset_uid, COALESCE(status_start_utc, observed_at_utc) AS start_utc
+        FROM latest_obs
+        WHERE rn = 1 AND status_code = 1
+        """
+    )
+    for row in live_df.to_dicts():
+        uid = row["asset_uid"]
+        if uid in seen_ongoing or row["start_utc"] is None:
+            continue
+        intervals.append((uid, ensure_utc(row["start_utc"]), t_end))
+
+    if not intervals:
+        return [], [[] for _ in range(n_frames)]
+
+    frame_sets: list[set[int]] = [set() for _ in range(n_frames)]
+    uid_to_idx: dict[str, int] = {}
+    outfall_uids: list[str] = []
+
+    for uid, s_dt, e_dt in intervals:
+        active_any = False
+        for i, fdt in enumerate(frame_dts):
+            if s_dt <= fdt <= e_dt:
+                if uid not in uid_to_idx:
+                    uid_to_idx[uid] = len(outfall_uids)
+                    outfall_uids.append(uid)
+                frame_sets[i].add(uid_to_idx[uid])
+                active_any = True
+        if not active_any:
+            continue
+
+    return outfall_uids, [sorted(s) for s in frame_sets]
