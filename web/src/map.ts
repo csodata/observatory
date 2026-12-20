@@ -1046,10 +1046,13 @@ export class ObservatoryMap {
       source: ACTIVE_SRC,
       paint: {
         "circle-radius": [
-          "case",
-          ["==", ["coalesce", ["get", "_tl_off"], 0], 1],
-          ["interpolate", ["linear"], ["zoom"], 5, 2.6, 11, 5.2],
-          ["interpolate", ["linear"], ["zoom"], 5, 4.6, 11, 8.6],
+          "interpolate",
+          ["linear"],
+          ["zoom"],
+          5,
+          ["case", ["==", ["coalesce", ["get", "_tl_off"], 0], 1], 2.6, 4.6],
+          11,
+          ["case", ["==", ["coalesce", ["get", "_tl_off"], 0], 1], 5.2, 8.6],
         ],
         "circle-color": this.getPointColorExpr("active"),
         "circle-opacity": ["case", ["==", ["coalesce", ["get", "_tl_off"], 0], 1], 0.55, 0.94],
