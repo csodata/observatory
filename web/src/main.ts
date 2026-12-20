@@ -26,6 +26,8 @@ import { renderSortableTable } from "./table";
 import { initTheme, onThemeChange } from "./theme";
 import type {
   AnomalyReport,
+  CoastalScopeConfig,
+  CoastalScopeMode,
   CoastalStudy,
   CompanySummary,
   DisplayState,
@@ -152,7 +154,10 @@ function renderDrawer(props: OutfallProps): void {
       ? `<tr><th>Receptor ${explainBtn("hydro_receptors")}</th><td>${escapeHtml(receptorLabel)}</td></tr>`
       : "",
     props.rn
-      ? `<tr><th>Snapped River</th><td>${escapeHtml(props.rn)}${props.rk !== null && props.rk !== undefined ? ` <span class="muted-inline">(${props.rk.toFixed(1)} km to sea)</span>` : ""}</td></tr>`
+      ? `<tr><th>Snapped River ${explainBtn("river_transport_model")}</th><td>${escapeHtml(props.rn)}${props.rk !== null && props.rk !== undefined ? ` <span class="muted-inline">(${props.rk.toFixed(1)} km${props.th !== null && props.th !== undefined ? `, ~${props.th.toFixed(1)}h` : ""} to sea)</span>` : ""}</td></tr>`
+      : "",
+    !props.bw && !props.sf && props.dbw
+      ? `<tr><th>Feeds Bathing/Shellfish ${explainBtn("coastal_upstream_range")}</th><td>${escapeHtml(props.dbw)}${props.dmk !== null && props.dmk !== undefined ? ` <span class="muted-inline">(mouth ${props.dmk.toFixed(1)} km)</span>` : ""}</td></tr>`
       : "",
     props.bw ? `<tr><th>Bathing Water</th><td>${escapeHtml(props.bw)}</td></tr>` : "",
     props.sf ? `<tr><th>Shellfish Water</th><td>${escapeHtml(props.sf)}</td></tr>` : "",
@@ -285,8 +290,9 @@ function renderReachDrawer(props: RiverReachProps): void {
       <button type="button" class="drawer-close" id="drawer-close" aria-label="Close reach details">&times;</button>
     </div>
     <h3 class="drawer-title">${escapeHtml(props.n)}</h3>
-    <p class="drawer-sub">Basin: ${escapeHtml(props.bn)} &middot; ${props.dk.toFixed(1)} km to sea</p>
+    <p class="drawer-sub">Basin: ${escapeHtml(props.bn)} &middot; ${props.dk.toFixed(1)} km${props.th !== null && props.th !== undefined ? ` (~${props.th.toFixed(1)}h)` : ""} to sea</p>
     <table class="drawer-table">
+      ${props.dbw ? `<tr><th>Feeds Bathing/Shellfish ${explainBtn("coastal_upstream_range")}</th><td>${escapeHtml(props.dbw)}${props.dmk !== null && props.dmk !== undefined ? ` <span class="muted-inline">(mouth ${props.dmk.toFixed(1)} km)</span>` : ""}</td></tr>` : ""}
       <tr><th>2025 Upstream Spills</th><td>${escapeHtml((props.as ?? 0).toLocaleString())} (${escapeHtml((props.ah ?? 0).toLocaleString())} hrs)</td></tr>
       <tr><th>Upstream Outfalls</th><td>${escapeHtml((props.ao ?? 0).toLocaleString())}</td></tr>
       <tr><th>72h Peak Load</th><td>${props.pkp.toFixed(2)} (max ${props.ms} concurrent CSOs)</td></tr>
@@ -1486,8 +1492,14 @@ async function boot(): Promise<void> {
   let activeStatuses = new Set<DisplayState>(ALL_STATUSES);
   let activeQuery = "";
   let dryDayOnly = false;
-  let coastalProtectedOnly = false;
   let highSpillerOnly = false;
+  const coastalScope: CoastalScopeConfig = {
+    enabled: false,
+    mode: "direct",
+    maxHours: 12,
+    maxKm: 15,
+    mouthMaxKm: 5.0,
+  };
   let showRivers = true;
   let showPlumes = true;
   let showPuffRings = false;
@@ -1530,6 +1542,45 @@ async function boot(): Promise<void> {
     const resetBtn = document.getElementById("reset-filters")!;
     const searchInput = document.getElementById("search-box") as HTMLInputElement;
     const receptorSelect = document.getElementById("receptor-filter") as HTMLSelectElement;
+    const scopePanel = document.getElementById("coastal-scope-panel");
+    const scopeModeSel = document.getElementById("coastal-scope-mode") as HTMLSelectElement | null;
+    const upSliderRow = document.getElementById("coastal-upstream-slider-row");
+    const upLbl = document.getElementById("coastal-upstream-lbl");
+    const upVal = document.getElementById("coastal-upstream-val");
+    const upRange = document.getElementById("coastal-upstream-range") as HTMLInputElement | null;
+    const mouthSliderRow = document.getElementById("coastal-mouth-slider-row");
+    const mouthVal = document.getElementById("coastal-mouth-val");
+    const mouthRange = document.getElementById("coastal-mouth-range") as HTMLInputElement | null;
+    const scopeHint = document.getElementById("coastal-scope-hint");
+
+    const syncScopePanelUi = () => {
+      scopePanel?.classList.toggle("hidden", !coastalScope.enabled);
+      if (scopeModeSel) scopeModeSel.value = coastalScope.mode;
+      const isDirect = coastalScope.mode === "direct";
+      const isHours = coastalScope.mode === "upstream_hours";
+      const isKm = coastalScope.mode === "upstream_km";
+      upSliderRow?.classList.toggle("hidden", !isHours && !isKm);
+      mouthSliderRow?.classList.toggle("hidden", isDirect);
+      if (upRange && upLbl && upVal) {
+        if (isHours) {
+          upRange.min = "1";
+          upRange.max = "72";
+          upRange.value = String(coastalScope.maxHours);
+          upLbl.textContent = "Travel ≤";
+          upVal.textContent = `${coastalScope.maxHours}h`;
+        } else if (isKm) {
+          upRange.min = "1";
+          upRange.max = "150";
+          upRange.value = String(coastalScope.maxKm);
+          upLbl.textContent = "River ≤";
+          upVal.textContent = `${coastalScope.maxKm} km`;
+        }
+      }
+      if (mouthRange && mouthVal) {
+        mouthRange.value = String(coastalScope.mouthMaxKm);
+        mouthVal.textContent = `${coastalScope.mouthMaxKm.toFixed(1)} km`;
+      }
+    };
 
     const update = (fitCompany = false) => {
       const res = map.applyFilters(
@@ -1539,7 +1590,7 @@ async function boot(): Promise<void> {
           statuses: activeStatuses,
           query: activeQuery,
           dryDayOnly,
-          coastalProtectedOnly,
+          coastalScope,
           highSpillerOnly,
         },
         fitCompany
@@ -1550,11 +1601,24 @@ async function boot(): Promise<void> {
         activeStatuses.size !== ALL_STATUSES.length ||
         activeQuery.trim().length > 0 ||
         dryDayOnly ||
-        coastalProtectedOnly ||
+        coastalScope.enabled ||
         highSpillerOnly;
 
       renderLiveKpis(stats, res, isFiltered);
       filterCountEl.textContent = `Showing ${res.total.toLocaleString()} of ${stats.total_monitors.toLocaleString()} monitors`;
+      if (scopeHint && coastalScope.enabled) {
+        if (coastalScope.mode === "direct") {
+          scopeHint.textContent = `Direct: ${res.directCoastal.toLocaleString()} outfalls (choose an upstream range above to include feeding rivers).`;
+        } else {
+          const limTxt =
+            coastalScope.mode === "upstream_hours"
+              ? `≤${coastalScope.maxHours}h travel`
+              : coastalScope.mode === "upstream_km"
+                ? `≤${coastalScope.maxKm} km river`
+                : "full basin";
+          scopeHint.textContent = `Direct: ${res.directCoastal.toLocaleString()} · River-fed: +${res.indirectCoastal.toLocaleString()} (${limTxt}, mouth ≤${coastalScope.mouthMaxKm.toFixed(1)} km)`;
+        }
+      }
       resetBtn.classList.toggle("hidden", !isFiltered);
       emptyOverlay?.classList.toggle("hidden", res.total > 0);
       renderCompanyTable(stats, activeCompany, setCompany);
@@ -1602,12 +1666,14 @@ async function boot(): Promise<void> {
       activeStatuses = new Set(ALL_STATUSES);
       activeQuery = "";
       dryDayOnly = false;
-      coastalProtectedOnly = false;
+      coastalScope.enabled = false;
+      coastalScope.mode = "direct";
       highSpillerOnly = false;
       select.value = "all";
       receptorSelect.value = "all";
       searchInput.value = "";
       syncStatusChips();
+      syncScopePanelUi();
       ["toggle-dry-day", "toggle-coastal", "toggle-high-spiller"].forEach((id) => {
         const el = document.getElementById(id);
         el?.classList.remove("active");
@@ -1659,8 +1725,37 @@ async function boot(): Promise<void> {
       });
     };
     wireChip("toggle-dry-day", () => dryDayOnly, (v) => (dryDayOnly = v));
-    wireChip("toggle-coastal", () => coastalProtectedOnly, (v) => (coastalProtectedOnly = v));
+    wireChip(
+      "toggle-coastal",
+      () => coastalScope.enabled,
+      (v) => {
+        coastalScope.enabled = v;
+        syncScopePanelUi();
+      }
+    );
     wireChip("toggle-high-spiller", () => highSpillerOnly, (v) => (highSpillerOnly = v));
+
+    scopeModeSel?.addEventListener("change", () => {
+      coastalScope.mode = scopeModeSel.value as CoastalScopeMode;
+      syncScopePanelUi();
+      update();
+    });
+    upRange?.addEventListener("input", () => {
+      const v = Number(upRange.value);
+      if (coastalScope.mode === "upstream_hours") {
+        coastalScope.maxHours = v;
+        if (upVal) upVal.textContent = `${v}h`;
+      } else if (coastalScope.mode === "upstream_km") {
+        coastalScope.maxKm = v;
+        if (upVal) upVal.textContent = `${v} km`;
+      }
+      update();
+    });
+    mouthRange?.addEventListener("input", () => {
+      coastalScope.mouthMaxKm = Number(mouthRange.value);
+      if (mouthVal) mouthVal.textContent = `${coastalScope.mouthMaxKm.toFixed(1)} km`;
+      update();
+    });
 
     const syncTransport = () => {
       map.setTransportState({

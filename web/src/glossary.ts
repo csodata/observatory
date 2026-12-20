@@ -63,9 +63,30 @@ export const GLOSSARY = {
   flag_coastal: {
     title: "Bathing / Shellfish Receptor",
     summary:
-      "Monitors linked to a designated UK Bathing Water or Shellfish Water in regulatory annual-return crosswalks.",
-    formula: "bathing_water_name IS NOT NULL OR shellfish_water_name IS NOT NULL.",
-    methodAnchor: "method-tidal",
+      "Filters to monitors directly linked to a designated UK Bathing or Shellfish Water (~9% of UK outfalls), and optionally extends upstream along feeding rivers using travel-time (hours) or river-distance (km) ranges.",
+    formula:
+      "Direct: bathing_water_name IS NOT NULL OR shellfish_water_name IS NOT NULL. Upstream: river mouth within Mouth ≤ km AND upstream reach within selected hours/km.",
+    caveat:
+      "Full-basin mode includes ~43% of UK outfalls (including major inland catchments like the Trent and Severn). Use the 12h/24h travel-time or distance sliders to isolate acute faecal-bacteria risk.",
+    methodAnchor: "method-transport",
+  },
+  coastal_upstream_range: {
+    title: "Upstream River Scope (Hours vs. km)",
+    summary:
+      "Choose how far upstream along rivers feeding Bathing/Shellfish Waters to include CSOs: Direct only, Hydraulic Travel Time (hours to sea), River Distance (km to sea), or Full Basin.",
+    formula:
+      "Travel time = Σ (reach_length / v), where v = clip(0.35 · Q^0.34, 0.15, 1.60) m/s (Leopold–Maddock). E. coli T90 = 24h (~10% survival at 24h).",
+    caveat:
+      "Also filters the Rivers map layer so only the feeding reaches within your chosen range are shown.",
+    methodAnchor: "method-transport",
+  },
+  coastal_mouth_range: {
+    title: "Mouth-to-Beach Proximity (0–10 km)",
+    summary:
+      "Controls which river mouths count as feeding a designated Bathing or Shellfish Water. Set to 0 km for basins that directly contain a designated outfall, or 0.5–10 km to include nearby river mouths within tidal excursion.",
+    formula:
+      "0 km = basin contains ≥1 designated outfall; >0 km = nearest designated Bathing/Shellfish Water centroid within d_mouth km of the OS Open Rivers sea outlet.",
+    methodAnchor: "method-transport",
   },
   flag_high_spiller: {
     title: "High-Spilling Outfall (≥40 / yr)",
@@ -256,6 +277,35 @@ export const GLOSSARY = {
     caveat:
       "Screening-level 2D dispersion model—not a 3D bathymetric solver (e.g. TELEMAC-3D) for complex double-high-water basins like the Solent.",
     methodAnchor: "method-transport",
+  },
+  puff_contours: {
+    title: "Coastal Puff Contours",
+    summary:
+      "Overlays individual Lagrangian dispersion puff rings on top of the smooth plume heatmap to distinguish river-borne plumes from direct coastal discharges.",
+    formula:
+      "Cyan rings = plumes originating from inland river mouths · Amber rings = plumes from direct coastal/estuarine CSOs.",
+    methodAnchor: "method-transport",
+  },
+  cumulative_dose: {
+    title: "Cumulative 72h Dose Toggle",
+    summary:
+      "Switches the river and plume view between the instantaneous passing pollution wave at the selected hour and the cumulative integrated load up to that hour.",
+    formula: "Cumulative(r, t) = Σ_{τ=0..t} C(r, τ) Δτ (unit-hours of CSO load).",
+    methodAnchor: "method-transport",
+  },
+  top_basins: {
+    title: "Top River Basins & Coastal Receptors",
+    summary:
+      "Ranks UK sea-outlet river basins by 72-hour active river-borne CSO load and 2025 cumulative upstream annual hours. Click any row to fly the map to that river mouth.",
+    formula:
+      "Max CSOs = peak concurrent overlapping upstream CSOs · 72h Dose = integrated persistent load · 2025 Hrs = sum of upstream annual hours.",
+    methodAnchor: "method-transport",
+  },
+  map_dock_controls: {
+    title: "Connected Key & Timeline Dock",
+    summary:
+      "The map Key and 72-hour Transport Timeline are docked together and can be collapsed independently using the (− / +) header buttons.",
+    formula: "Minimized states are saved locally in your browser (localStorage).",
   },
 } as const satisfies Record<string, GlossaryEntry>;
 

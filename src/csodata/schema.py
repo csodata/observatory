@@ -314,9 +314,12 @@ CREATE TABLE IF NOT EXISTS river_links (
     strahler_order INTEGER NOT NULL DEFAULT 1,
     upstream_length_m DOUBLE NOT NULL DEFAULT 0.0,
     dist_to_sea_m DOUBLE,
+    travel_to_sea_h DOUBLE,
     outlet_node_id VARCHAR,
     basin_id VARCHAR,
     basin_name VARCHAR,
+    mouth_bw_sf_name VARCHAR,
+    mouth_bw_sf_km DOUBLE,
     geom_wgs84_json VARCHAR NOT NULL
 );
 
@@ -328,9 +331,12 @@ CREATE TABLE IF NOT EXISTS asset_river_snap (
     name_matched BOOLEAN NOT NULL DEFAULT FALSE,
     snap_confidence VARCHAR NOT NULL,
     dist_to_sea_km DOUBLE,
+    travel_to_sea_h DOUBLE,
     outlet_node_id VARCHAR,
     basin_id VARCHAR,
-    river_name VARCHAR
+    river_name VARCHAR,
+    downstream_bw_sf_name VARCHAR,
+    downstream_bw_sf_km DOUBLE
 );
 
 CREATE INDEX IF NOT EXISTS idx_obs_asset_time ON monitor_observations(asset_uid, observed_at_utc);

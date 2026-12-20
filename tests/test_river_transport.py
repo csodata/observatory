@@ -25,7 +25,13 @@ def _seed_two_branch_river(store: LakehouseStore) -> None:
     geom2 = json.dumps([[-1.47, 51.04], [-1.50, 50.97]])
     geom_dn = json.dumps([[-1.50, 50.97], [-1.50, 50.88]])
     store.conn.executemany(
-        "INSERT INTO river_links VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        """
+        INSERT INTO river_links (
+            link_id, start_node, end_node, next_link_id, watercourse_name, form,
+            length_m, strahler_order, upstream_length_m, dist_to_sea_m,
+            outlet_node_id, basin_id, basin_name, geom_wgs84_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
         [
             ("l1", "n1", "n_conf", "l_dn", "Upper Test", "inlandRiver", 10000.0, 1, 10000.0, 20000.0, "n_sea", "n_sea", "River Test", geom1),
             ("l2", "n2", "n_conf", "l_dn", "Tributary", "inlandRiver", 10000.0, 1, 10000.0, 20000.0, "n_sea", "n_sea", "River Test", geom2),
@@ -59,7 +65,12 @@ def _seed_two_branch_river(store: LakehouseStore) -> None:
         ]
     )
     store.conn.executemany(
-        "INSERT INTO asset_river_snap VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        """
+        INSERT INTO asset_river_snap (
+            asset_uid, link_id, snap_distance_m, chainage_m, name_matched,
+            snap_confidence, dist_to_sea_km, outlet_node_id, basin_id, river_name
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
         [
             ("a1", "l1", 20.0, 0.0, True, "high", 20.0, "n_sea", "n_sea", "Upper Test"),
             ("a2", "l2", 25.0, 0.0, True, "high", 20.0, "n_sea", "n_sea", "Tributary"),

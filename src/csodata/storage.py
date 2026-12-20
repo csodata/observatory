@@ -59,6 +59,18 @@ class LakehouseStore:
             "hydro_routing_eligible BOOLEAN DEFAULT FALSE",
         ):
             self.conn.execute(f"ALTER TABLE assets ADD COLUMN IF NOT EXISTS {col_def};")
+        for col_def in (
+            "travel_to_sea_h DOUBLE",
+            "mouth_bw_sf_name VARCHAR",
+            "mouth_bw_sf_km DOUBLE",
+        ):
+            self.conn.execute(f"ALTER TABLE river_links ADD COLUMN IF NOT EXISTS {col_def};")
+        for col_def in (
+            "travel_to_sea_h DOUBLE",
+            "downstream_bw_sf_name VARCHAR",
+            "downstream_bw_sf_km DOUBLE",
+        ):
+            self.conn.execute(f"ALTER TABLE asset_river_snap ADD COLUMN IF NOT EXISTS {col_def};")
 
     def close(self) -> None:
         self.conn.close()

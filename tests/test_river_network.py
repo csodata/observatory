@@ -154,3 +154,39 @@ def test_synthetic_gpkg_dag_and_snapping(tmp_path: Path) -> None:
         assert srow[0] == "l_main_up"
         assert srow[1] is True
         assert 3.5 <= float(srow[2]) <= 4.5
+
+        # Verify hydraulic travel_to_sea_h decreases downstream
+        tt_up = store.conn.execute(
+            "SELECT travel_to_sea_h FROM river_links WHERE link_id = 'l_main_up'"
+        ).fetchall()[0][0]
+        tt_dn = store.conn.execute(
+            "SELECT travel_to_sea_h FROM river_links WHERE link_id = 'l_main_dn'"
+        ).fetchall()[0][0]
+        assert tt_up is not None and tt_dn is not None
+        assert float(tt_up) > float(tt_dn) > 0.0
+
+        # Add a designated bathing water outfall ~1.5 km from sea outlet n_sea (435000, 115000)
+        store.upsert_assets(
+            [
+                Asset(
+                    asset_uid="sw:bw1",
+                    company="southern_water",
+                    source_asset_id="bw1",
+                    osgb_easting=436200.0,
+                    osgb_northing=114100.0,
+                    bathing_water_name="Calshot Beach",
+                    hydro_receptor_class="coastal_sea",
+                    hydro_routing_eligible=False,
+                )
+            ]
+        )
+        from csodata.ingest.rivers import link_rivers_to_protected_waters
+
+        link_res = link_rivers_to_protected_waters(store, max_mouth_km=5.0)
+        assert link_res["linked_basins"] >= 1
+        snap_bw = store.conn.execute(
+            "SELECT downstream_bw_sf_name, downstream_bw_sf_km, travel_to_sea_h FROM asset_river_snap WHERE asset_uid = 'sw:test1'"
+        ).fetchall()[0]
+        assert snap_bw[0] == "Calshot Beach"
+        assert 1.0 <= float(snap_bw[1]) <= 2.0
+        assert float(snap_bw[2]) > 0.0

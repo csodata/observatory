@@ -140,6 +140,15 @@
               <option value="lake_reservoir">Lakes &amp; Reservoirs</option>
               <option value="groundwater_land">Groundwater / Soakaways</option>
             </select>
+            <button
+              type="button"
+              class="explain-btn"
+              data-explain-key="hydro_receptors"
+              aria-haspopup="dialog"
+              aria-expanded="false"
+              aria-label="Explain Receiving Receptors"
+              title="Explain Receiving Receptors"
+            >i</button>
             <label class="sr-only" for="search-box">Search outfalls</label>
             <input
               id="search-box"
@@ -176,6 +185,50 @@
                 <span>Offline</span>
               </button>
             </div>
+          </div>
+
+          <div id="coastal-scope-panel" class="coastal-scope-panel hidden" aria-label="Bathing and shellfish river linkage scope">
+            <div class="scope-row">
+              <span class="scope-label">
+                River Linkage
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="coastal_upstream_range"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain Upstream River Scope"
+                >i</button>
+              </span>
+              <select id="coastal-scope-mode" aria-label="Bathing and shellfish upstream river scope">
+                <option value="direct">Direct outfalls only (9%)</option>
+                <option value="upstream_hours">+ Upstream by Travel Time (h)</option>
+                <option value="upstream_km">+ Upstream by Distance (km)</option>
+                <option value="full_basin">+ Full Feeding Basins (~43%)</option>
+              </select>
+            </div>
+            <div class="scope-row hidden" id="coastal-upstream-slider-row">
+              <label class="range-label" for="coastal-upstream-range">
+                <span id="coastal-upstream-lbl">Travel &le;</span>
+                <output id="coastal-upstream-val">12h</output>
+              </label>
+              <input id="coastal-upstream-range" type="range" min="1" max="72" step="1" value="12" aria-label="Upstream travel time or distance limit" />
+            </div>
+            <div class="scope-row hidden" id="coastal-mouth-slider-row">
+              <label class="range-label" for="coastal-mouth-range">
+                Mouth &le; <output id="coastal-mouth-val">5.0 km</output>
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="coastal_mouth_range"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain Mouth Proximity Range"
+                >i</button>
+              </label>
+              <input id="coastal-mouth-range" type="range" min="0" max="10" step="0.5" value="5" aria-label="Maximum distance from river mouth to bathing or shellfish water" />
+            </div>
+            <div id="coastal-scope-hint" class="scope-hint">Direct Bathing / Shellfish outfalls only.</div>
           </div>
 
           <div class="filter-group">
@@ -226,6 +279,50 @@
             </div>
           </div>
 
+          <div id="coastal-scope-panel" class="coastal-scope-panel hidden" aria-label="Bathing and shellfish river linkage scope">
+            <div class="scope-row">
+              <span class="scope-label">
+                River Linkage
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="coastal_upstream_range"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain Upstream River Scope"
+                >i</button>
+              </span>
+              <select id="coastal-scope-mode" aria-label="Bathing and shellfish upstream river scope">
+                <option value="direct">Direct outfalls only (9%)</option>
+                <option value="upstream_hours">+ Upstream by Travel Time (h)</option>
+                <option value="upstream_km">+ Upstream by Distance (km)</option>
+                <option value="full_basin">+ Full Feeding Basins (~43%)</option>
+              </select>
+            </div>
+            <div class="scope-row hidden" id="coastal-upstream-slider-row">
+              <label class="range-label" for="coastal-upstream-range">
+                <span id="coastal-upstream-lbl">Travel &le;</span>
+                <output id="coastal-upstream-val">12h</output>
+              </label>
+              <input id="coastal-upstream-range" type="range" min="1" max="72" step="1" value="12" aria-label="Upstream travel time or distance limit" />
+            </div>
+            <div class="scope-row hidden" id="coastal-mouth-slider-row">
+              <label class="range-label" for="coastal-mouth-range">
+                Mouth &le; <output id="coastal-mouth-val">5.0 km</output>
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="coastal_mouth_range"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain Mouth Proximity Range"
+                >i</button>
+              </label>
+              <input id="coastal-mouth-range" type="range" min="0" max="10" step="0.5" value="5" aria-label="Maximum distance from river mouth to bathing or shellfish water" />
+            </div>
+            <div id="coastal-scope-hint" class="scope-hint">Direct Bathing / Shellfish outfalls only.</div>
+          </div>
+
           <div class="filter-group">
             <span class="filter-label">Cluster</span>
             <div class="cluster-row">
@@ -266,6 +363,50 @@
             </div>
           </div>
 
+          <div id="coastal-scope-panel" class="coastal-scope-panel hidden" aria-label="Bathing and shellfish river linkage scope">
+            <div class="scope-row">
+              <span class="scope-label">
+                River Linkage
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="coastal_upstream_range"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain Upstream River Scope"
+                >i</button>
+              </span>
+              <select id="coastal-scope-mode" aria-label="Bathing and shellfish upstream river scope">
+                <option value="direct">Direct outfalls only (9%)</option>
+                <option value="upstream_hours">+ Upstream by Travel Time (h)</option>
+                <option value="upstream_km">+ Upstream by Distance (km)</option>
+                <option value="full_basin">+ Full Feeding Basins (~43%)</option>
+              </select>
+            </div>
+            <div class="scope-row hidden" id="coastal-upstream-slider-row">
+              <label class="range-label" for="coastal-upstream-range">
+                <span id="coastal-upstream-lbl">Travel &le;</span>
+                <output id="coastal-upstream-val">12h</output>
+              </label>
+              <input id="coastal-upstream-range" type="range" min="1" max="72" step="1" value="12" aria-label="Upstream travel time or distance limit" />
+            </div>
+            <div class="scope-row hidden" id="coastal-mouth-slider-row">
+              <label class="range-label" for="coastal-mouth-range">
+                Mouth &le; <output id="coastal-mouth-val">5.0 km</output>
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="coastal_mouth_range"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain Mouth Proximity Range"
+                >i</button>
+              </label>
+              <input id="coastal-mouth-range" type="range" min="0" max="10" step="0.5" value="5" aria-label="Maximum distance from river mouth to bathing or shellfish water" />
+            </div>
+            <div id="coastal-scope-hint" class="scope-hint">Direct Bathing / Shellfish outfalls only.</div>
+          </div>
+
           <div class="filter-group">
             <span class="filter-label">Layers</span>
             <div class="chip-group" id="transport-layer-pills">
@@ -295,9 +436,19 @@
                   aria-label="Explain Coastal Plume Model"
                 >i</button>
               </span>
-              <button type="button" class="chip" id="toggle-puff-rings" aria-pressed="false">
-                <span>Puff Contours</span>
-              </button>
+              <span class="chip-wrap">
+                <button type="button" class="chip" id="toggle-puff-rings" aria-pressed="false">
+                  <span>Puff Contours</span>
+                </button>
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="puff_contours"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain Coastal Puff Contours"
+                >i</button>
+              </span>
             </div>
           </div>
 
@@ -325,7 +476,7 @@
 
         <div class="table-card" id="basins-card" hidden>
           <div class="card-head">
-            <h2>Top River Basins &amp; Coastal Receptors</h2>
+            <h2>Top River Basins &amp; Coastal Receptors <button type="button" class="explain-btn" data-explain-key="top_basins" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain Top River Basins">i</button></h2>
             <span class="card-hint">Click any basin or beach to inspect</span>
           </div>
           <div id="basins-table"></div>
@@ -362,6 +513,14 @@
                   <span class="dock-title">Key</span>
                   <span class="dock-caret" aria-hidden="true">&minus;</span>
                 </button>
+                <button
+                  type="button"
+                  class="explain-btn dock-info"
+                  data-explain-key="map_dock_controls"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain Key and Timeline Dock"
+                >i</button>
               </div>
               <div id="legend-body" class="legend-body">
                 <div class="legend-row">
@@ -439,6 +598,7 @@
                       <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tracer="annual_2025">2025 Annual</button>
                     </div>
                     <button type="button" class="chip" id="toggle-cumulative" aria-pressed="false" title="Accumulate dose over window">Cumulative</button>
+                    <button type="button" class="explain-btn" data-explain-key="cumulative_dose" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain Cumulative Dose">i</button>
                     <button type="button" class="explain-btn" data-explain-key="tracer_modes" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain Tracer Modes">i</button>
                   </div>
                 </div>
@@ -573,7 +733,10 @@
                 fluxes and direct coastal outfalls feed a unified 2D Lagrangian Gaussian-puff
                 model (M2+S2 tides, Open-Meteo marine currents, 3% wind drift, Okubo diffusion).
                 Because EDMs report binary duration rather than volumetric flow, outputs are
-                relative CSO-hour indices and screening-level 2D plumes.
+                relative CSO-hour indices and screening-level 2D plumes. The Bathing / Shellfish
+                filter supports extending from direct coastal outfalls (9%) to upstream feeding
+                rivers by hydraulic travel time (h), river distance (km), or full basin, paired
+                with a mouth-to-receptor coastal proximity slider (0&ndash;10 km).
               </p>
             </article>
           </div>

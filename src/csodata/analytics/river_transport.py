@@ -614,8 +614,11 @@ def export_impacted_river_geojson(
             form,
             strahler_order,
             dist_to_sea_m,
+            travel_to_sea_h,
             basin_id,
             basin_name,
+            mouth_bw_sf_name,
+            mouth_bw_sf_km,
             geom_wgs84_json
         FROM river_links
         WHERE dist_to_sea_m IS NOT NULL
@@ -653,6 +656,7 @@ def export_impacted_river_geojson(
             "bn": r["basin_name"] or "Coastal Basin",
             "bid": r["basin_id"],
             "dk": round(float(r["dist_to_sea_m"]) / 1000.0, 2),
+            "th": round(float(r["travel_to_sea_h"]), 1) if r.get("travel_to_sea_h") is not None else 0.0,
             "ord": int(r["strahler_order"] or 1),
             "f": r["form"] or "inlandRiver",
             "ah": ann.get("hours", 0.0),
@@ -663,6 +667,10 @@ def export_impacted_river_geojson(
             "dp": d_series[-1] if d_series else 0.0,
             "ms": max(s_series) if s_series else 0,
         }
+        if r.get("mouth_bw_sf_km") is not None:
+            props["dmk"] = round(float(r["mouth_bw_sf_km"]), 1)
+        if r.get("mouth_bw_sf_name"):
+            props["dbw"] = str(r["mouth_bw_sf_name"])
         features.append(
             {
                 "type": "Feature",

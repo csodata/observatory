@@ -590,6 +590,11 @@ body {
 .dock-head,
 .scrubber-head {
   display: flex;
+  align-items: center;
+}
+
+.dock-info {
+  margin-right: 0.45rem;
 }
 
 .dock-toggle {
@@ -1393,4 +1398,55 @@ a {
   font-variant-numeric: tabular-nums;
   color: var(--muted);
   font-size: 0.76rem;
+}
+
+.coastal-scope-panel {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.5rem 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.coastal-scope-panel.hidden {
+  display: none;
+}
+
+.scope-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+.scope-row.hidden {
+  display: none;
+}
+
+.scope-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.scope-row select {
+  font-size: 0.78rem;
+  padding: 0.22rem 0.4rem;
+}
+
+.scope-row input[type="range"] {
+  flex: 1 1 120px;
+  accent-color: var(--accent);
+}
+
+.scope-hint {
+  font-size: 0.75rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }

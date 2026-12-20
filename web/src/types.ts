@@ -2,6 +2,15 @@ export type DisplayState = "discharging" | "recent_48h" | "not_discharging" | "o
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 export type TracerMode = "bacteria" | "persistent" | "spill_count" | "annual_2025";
+export type CoastalScopeMode = "direct" | "upstream_hours" | "upstream_km" | "full_basin";
+
+export interface CoastalScopeConfig {
+  enabled: boolean;
+  mode: CoastalScopeMode;
+  maxHours: number;
+  maxKm: number;
+  mouthMaxKm: number;
+}
 
 export interface OutfallProps {
   u: string; // asset_uid
@@ -29,7 +38,10 @@ export interface OutfallProps {
   lk?: string | null; // snapped river link_id
   rn?: string | null; // snapped river name
   rk?: number | null; // dist_to_sea_km
+  th?: number | null; // travel_to_sea_h
   bs?: string | null; // basin_id
+  dbw?: string | null; // downstream_bw_sf_name
+  dmk?: number | null; // downstream_bw_sf_km
 }
 
 export interface OutfallFeature {
@@ -266,6 +278,7 @@ export interface RiverReachProps {
   bn: string;
   bid?: string | null;
   dk: number;
+  th?: number | null;
   ord: number;
   f: string;
   ah: number;
@@ -275,6 +288,8 @@ export interface RiverReachProps {
   pkp: number;
   dp: number;
   ms: number;
+  dmk?: number | null;
+  dbw?: string | null;
 }
 
 export interface RiverReachFeature {

@@ -1,6 +1,7 @@
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import type {
+  CoastalScopeConfig,
   DisplayState,
   OutfallFeature,
   OutfallGeoJSON,
@@ -39,7 +40,7 @@ export interface FilterCriteria {
   statuses: Set<DisplayState>;
   query: string;
   dryDayOnly: boolean;
-  coastalProtectedOnly: boolean;
+  coastalScope: CoastalScopeConfig;
   highSpillerOnly: boolean;
 }
 
@@ -58,6 +59,8 @@ export interface FilterResult {
   recent_48h: number;
   not_discharging: number;
   offline: number;
+  directCoastal: number;
+  indirectCoastal: number;
 }
 
 interface MapPalette {
@@ -126,6 +129,13 @@ export class ObservatoryMap {
     tracerMode: "persistent",
     cumulative: false,
     frameIdx: 0,
+  };
+  private lastCoastalScope: CoastalScopeConfig = {
+    enabled: false,
+    mode: "direct",
+    maxHours: 12,
+    maxKm: 15,
+    mouthMaxKm: 5,
   };
   private activeFeatureIds: number[] = [];
 
@@ -589,6 +599,7 @@ export class ObservatoryMap {
 
     this.bindListenersOnce();
     this.applyTransportToMap();
+    this.syncRiverLayerFilter();
   }
 
   private syncSelectionSource(): void {
@@ -628,6 +639,29 @@ export class ObservatoryMap {
   setTransportState(next: Partial<TransportRenderState>): void {
     this.transportState = { ...this.transportState, ...next };
     this.applyTransportToMap();
+  }
+
+  private syncRiverLayerFilter(): void {
+    if (!this.map.isStyleLoaded()) return;
+    const cs = this.lastCoastalScope;
+    let filter: maplibregl.FilterSpecification | null = null;
+    if (cs.enabled && cs.mode !== "direct") {
+      const clauses: maplibregl.FilterSpecification[] = [
+        ["has", "dmk"],
+        ["<=", ["get", "dmk"], cs.mouthMaxKm],
+      ];
+      if (cs.mode === "upstream_hours") {
+        clauses.push(["<=", ["coalesce", ["get", "th"], 9999], cs.maxHours]);
+      } else if (cs.mode === "upstream_km") {
+        clauses.push(["<=", ["coalesce", ["get", "dk"], 9999], cs.maxKm]);
+      }
+      filter = ["all", ...clauses] as maplibregl.FilterSpecification;
+    }
+    for (const layerId of [RIVER_BASE, RIVER_ACTIVE]) {
+      if (this.map.getLayer(layerId)) {
+        this.map.setFilter(layerId, filter);
+      }
+    }
   }
 
   private applyTransportToMap(): void {
@@ -820,9 +854,22 @@ export class ObservatoryMap {
 
   applyFilters(criteria: FilterCriteria, fitCompany = false): FilterResult {
     if (!this.fullData) {
-      return { total: 0, discharging: 0, recent_48h: 0, not_discharging: 0, offline: 0 };
+      return {
+        total: 0,
+        discharging: 0,
+        recent_48h: 0,
+        not_discharging: 0,
+        offline: 0,
+        directCoastal: 0,
+        indirectCoastal: 0,
+      };
     }
+    this.lastCoastalScope = { ...criteria.coastalScope };
     const q = criteria.query.trim().toLowerCase();
+    const cs = criteria.coastalScope;
+
+    let directCoastal = 0;
+    let indirectCoastal = 0;
 
     const matched = this.fullData.features.filter((f) => {
       const p = f.properties;
@@ -835,16 +882,33 @@ export class ObservatoryMap {
       }
       if (!criteria.statuses.has(p.s)) return false;
       if (criteria.dryDayOnly && p.wc !== "dry_day") return false;
-      if (criteria.coastalProtectedOnly && !p.bw && !p.sf) return false;
+      const isDirect = Boolean(p.bw || p.sf);
+      let isIndirect = false;
+      if (cs.enabled && !isDirect && cs.mode !== "direct") {
+        const mouthOk = p.dmk !== undefined && p.dmk !== null && p.dmk <= cs.mouthMaxKm;
+        if (mouthOk) {
+          if (cs.mode === "upstream_hours") {
+            isIndirect = (p.th ?? 9999) <= cs.maxHours;
+          } else if (cs.mode === "upstream_km") {
+            isIndirect = (p.rk ?? 9999) <= cs.maxKm;
+          } else {
+            isIndirect = true;
+          }
+        }
+      }
+      if (cs.enabled && !isDirect && !isIndirect) return false;
       if (criteria.highSpillerOnly && (p.es ?? 0) < 40) return false;
       if (q) {
-        const hay = `${p.id} ${p.n} ${p.w} ${p.p ?? ""} ${p.co ?? ""} ${p.bw ?? ""}`.toLowerCase();
+        const hay = `${p.id} ${p.n} ${p.w} ${p.p ?? ""} ${p.co ?? ""} ${p.bw ?? ""} ${p.dbw ?? ""} ${p.rn ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
+      if (isDirect) directCoastal++;
+      else if (isIndirect) indirectCoastal++;
       return true;
     });
 
     this.lastFiltered = matched;
+    this.syncRiverLayerFilter();
 
     if (this.map.getSource(CLUSTER_SRC)) {
       const { clustered, active } = this.splitFeatures(matched);
@@ -886,6 +950,8 @@ export class ObservatoryMap {
       recent_48h,
       not_discharging,
       offline,
+      directCoastal,
+      indirectCoastal,
     };
   }
 }

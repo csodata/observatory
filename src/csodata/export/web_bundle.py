@@ -235,7 +235,10 @@ def export_web_bundles(
             s.link_id AS snap_link_id,
             s.river_name AS snap_river_name,
             s.dist_to_sea_km AS snap_dist_to_sea_km,
-            s.basin_id AS snap_basin_id
+            s.travel_to_sea_h AS snap_travel_to_sea_h,
+            s.basin_id AS snap_basin_id,
+            s.downstream_bw_sf_name AS snap_downstream_bw_sf_name,
+            s.downstream_bw_sf_km AS snap_downstream_bw_sf_km
         FROM assets a
         JOIN latest_obs o ON a.asset_uid = o.asset_uid AND o.rn = 1
         LEFT JOIN latest_ev ev ON a.asset_uid = ev.asset_uid AND ev.rn = 1
@@ -308,7 +311,10 @@ def export_web_bundles(
             "lk": row.get("snap_link_id"),
             "rn": row.get("snap_river_name"),
             "rk": row.get("snap_dist_to_sea_km"),
+            "th": round(float(row["snap_travel_to_sea_h"]), 1) if row.get("snap_travel_to_sea_h") is not None else None,
             "bs": row.get("snap_basin_id"),
+            "dbw": row.get("snap_downstream_bw_sf_name"),
+            "dmk": round(float(row["snap_downstream_bw_sf_km"]), 1) if row.get("snap_downstream_bw_sf_km") is not None else None,
         }
         for k, v in optional_map.items():
             if v is not None:

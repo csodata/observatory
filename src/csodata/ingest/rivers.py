@@ -499,6 +499,18 @@ def ingest_os_open_rivers(
             up_len[nxt] += up_len[idx]
             child_orders[nxt].append(strahler[idx])
 
+    # Reverse topological pass (sea -> headwaters) for hydraulic travel_to_sea_h
+    travel_to_sea_h: list[float | None] = [None] * len(links_raw)
+    for idx in reversed(reachable_indices):
+        lk = links_raw[idx]
+        up_m = max(100.0, float(up_len[idx] or lk["length_m"]))
+        q = float(np.clip(0.00012 * (up_m ** 0.95), 0.08, 120.0))
+        v = float(np.clip(0.35 * (q ** 0.34), 0.15, 1.60))
+        tau_h = (max(1.0, float(lk["length_m"])) / v) / 3600.0
+        nxt = lk["_nxt_idx"]
+        nxt_h = float(travel_to_sea_h[nxt]) if nxt is not None and travel_to_sea_h[nxt] is not None else 0.0
+        travel_to_sea_h[idx] = round(tau_h + nxt_h, 2)
+
     # Name each basin by its dominant main-stem watercourse near the outlet
     basin_name_votes: dict[str, Counter[str]] = defaultdict(Counter)
     for idx in reachable_indices:
@@ -559,9 +571,12 @@ def ingest_os_open_rivers(
                 "strahler_order": strahler[idx],
                 "upstream_length_m": round(up_len[idx], 1),
                 "dist_to_sea_m": lk["dist_to_sea_m"],
+                "travel_to_sea_h": travel_to_sea_h[idx],
                 "outlet_node_id": lk["outlet_node_id"],
                 "basin_id": bid,
                 "basin_name": basin_names.get(bid, f"Coastal Basin {bid[:8]}") if bid else None,
+                "mouth_bw_sf_name": None,
+                "mouth_bw_sf_km": None,
                 "geom_wgs84_json": json.dumps(wgs_coords, separators=(",", ":")),
             }
         )
@@ -577,7 +592,22 @@ def ingest_os_open_rivers(
     if link_rows:
         l_tbl = pa.Table.from_pylist(link_rows)
         store.conn.register("_tmp_rlinks", l_tbl)
-        store.conn.execute("INSERT INTO river_links SELECT * FROM _tmp_rlinks")
+        store.conn.execute(
+            """
+            INSERT INTO river_links (
+                link_id, start_node, end_node, next_link_id, watercourse_name, form,
+                length_m, strahler_order, upstream_length_m, dist_to_sea_m,
+                travel_to_sea_h, outlet_node_id, basin_id, basin_name,
+                mouth_bw_sf_name, mouth_bw_sf_km, geom_wgs84_json
+            )
+            SELECT
+                link_id, start_node, end_node, next_link_id, watercourse_name, form,
+                length_m, strahler_order, upstream_length_m, dist_to_sea_m,
+                travel_to_sea_h, outlet_node_id, basin_id, basin_name,
+                mouth_bw_sf_name, mouth_bw_sf_km, geom_wgs84_json
+            FROM _tmp_rlinks
+            """
+        )
         store.conn.unregister("_tmp_rlinks")
 
     sea_outlets = sum(1 for n in node_rows if n["is_sea_outlet"])
@@ -747,9 +777,12 @@ def snap_assets_to_rivers(
                 "name_matched": name_matched,
                 "snap_confidence": conf,
                 "dist_to_sea_km": round(dist_to_sea_km, 3),
+                "travel_to_sea_h": None,
                 "outlet_node_id": lk["outlet_node_id"],
                 "basin_id": lk["basin_id"],
                 "river_name": lk["watercourse_name"],
+                "downstream_bw_sf_name": None,
+                "downstream_bw_sf_km": None,
             }
         )
         if a["hydro_receptor_class"] == "unknown" and lk["form"] == "inlandRiver":
@@ -759,7 +792,20 @@ def snap_assets_to_rivers(
     if snaps:
         s_tbl = pa.Table.from_pylist(snaps)
         store.conn.register("_tmp_snaps", s_tbl)
-        store.conn.execute("INSERT INTO asset_river_snap SELECT * FROM _tmp_snaps")
+        store.conn.execute(
+            """
+            INSERT INTO asset_river_snap (
+                asset_uid, link_id, snap_distance_m, chainage_m, name_matched,
+                snap_confidence, dist_to_sea_km, travel_to_sea_h, outlet_node_id,
+                basin_id, river_name, downstream_bw_sf_name, downstream_bw_sf_km
+            )
+            SELECT
+                asset_uid, link_id, snap_distance_m, chainage_m, name_matched,
+                snap_confidence, dist_to_sea_km, travel_to_sea_h, outlet_node_id,
+                basin_id, river_name, downstream_bw_sf_name, downstream_bw_sf_km
+            FROM _tmp_snaps
+            """
+        )
         store.conn.unregister("_tmp_snaps")
 
     if unknown_to_river:
@@ -768,6 +814,8 @@ def snap_assets_to_rivers(
             [(uid,) for uid in unknown_to_river],
         )
 
+    link_rivers_to_protected_waters(store, max_mouth_km=10.0)
+
     return SnapStats(
         eligible_assets=len(assets_df),
         snapped_total=len(snaps),
@@ -775,3 +823,104 @@ def snap_assets_to_rivers(
         snapped_medium_conf=med_cnt,
         unsnapped=len(assets_df) - len(snaps),
     )
+
+
+def link_rivers_to_protected_waters(
+    store: LakehouseStore,
+    max_mouth_km: float = 10.0,
+) -> dict[str, int]:
+    """Link river basins & snapped outfalls to downstream Bathing/Shellfish Waters."""
+    receptors_df = store.query_df(
+        """
+        SELECT
+            COALESCE(bathing_water_name, shellfish_water_name) AS receptor_name,
+            AVG(osgb_easting) AS e,
+            AVG(osgb_northing) AS n
+        FROM assets
+        WHERE asset_uid NOT LIKE 'southern_water_legacy:%'
+          AND (bathing_water_name IS NOT NULL OR shellfish_water_name IS NOT NULL)
+          AND osgb_easting IS NOT NULL AND osgb_northing IS NOT NULL
+        GROUP BY 1
+        """
+    )
+    receptors = receptors_df.to_dicts()
+
+    direct_basin_rows = store.query_df(
+        """
+        SELECT
+            s.basin_id,
+            MIN(COALESCE(a.bathing_water_name, a.shellfish_water_name)) AS receptor_name
+        FROM asset_river_snap s
+        JOIN assets a ON s.asset_uid = a.asset_uid
+        WHERE (a.bathing_water_name IS NOT NULL OR a.shellfish_water_name IS NOT NULL)
+          AND s.basin_id IS NOT NULL
+        GROUP BY 1
+        """
+    ).to_dicts()
+    direct_basins: dict[str, str] = {
+        str(r["basin_id"]): str(r["receptor_name"]) for r in direct_basin_rows
+    }
+
+    outlets = store.query_df(
+        "SELECT node_id, easting, northing FROM river_nodes WHERE is_sea_outlet = TRUE"
+    ).to_dicts()
+
+    outlet_map: dict[str, tuple[str, float]] = {}
+    if receptors and outlets:
+        rec_tree = cKDTree(np.array([[r["e"], r["n"]] for r in receptors], dtype=float))
+        max_m = max_mouth_km * 1000.0
+        for o in outlets:
+            nid = str(o["node_id"])
+            if nid in direct_basins:
+                outlet_map[nid] = (direct_basins[nid], 0.0)
+                continue
+            d_m, idx = rec_tree.query([float(o["easting"]), float(o["northing"])])
+            if np.isfinite(d_m) and float(d_m) <= max_m:
+                outlet_map[nid] = (
+                    str(receptors[int(idx)]["receptor_name"]),
+                    round(float(d_m) / 1000.0, 2),
+                )
+    else:
+        for bid, rname in direct_basins.items():
+            outlet_map[bid] = (rname, 0.0)
+
+    store.conn.execute(
+        "UPDATE river_links SET mouth_bw_sf_name = NULL, mouth_bw_sf_km = NULL;"
+    )
+    if outlet_map:
+        updates = [(rname, km, oid) for oid, (rname, km) in outlet_map.items()]
+        store.conn.executemany(
+            """
+            UPDATE river_links
+            SET mouth_bw_sf_name = ?, mouth_bw_sf_km = ?
+            WHERE outlet_node_id = ? OR basin_id = ?
+            """,
+            [(rname, km, oid, oid) for rname, km, oid in updates],
+        )
+
+    # Propagate link travel_to_sea_h and downstream BW/SF info onto asset_river_snap
+    store.conn.execute(
+        """
+        UPDATE asset_river_snap AS s
+        SET
+            travel_to_sea_h = CASE
+                WHEN l.travel_to_sea_h IS NULL THEN NULL
+                ELSE ROUND(GREATEST(0.0, l.travel_to_sea_h * (1.0 - LEAST(1.0, s.chainage_m / GREATEST(1.0, l.length_m)) * (l.length_m / GREATEST(1.0, l.dist_to_sea_m)))), 2)
+            END,
+            downstream_bw_sf_name = l.mouth_bw_sf_name,
+            downstream_bw_sf_km = l.mouth_bw_sf_km
+        FROM river_links AS l
+        WHERE s.link_id = l.link_id
+        """
+    )
+
+    linked_assets = int(
+        store.conn.sql(
+            "SELECT COUNT(*) FROM asset_river_snap WHERE downstream_bw_sf_name IS NOT NULL"
+        ).limit(1).fetchall()[0][0]
+    )
+    return {
+        "receptors": len(receptors),
+        "linked_basins": len(outlet_map),
+        "linked_assets": linked_assets,
+    }
