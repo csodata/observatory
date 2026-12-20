@@ -1,0 +1,97 @@
+# Data visualisation
+
+Rules for maps, charts and tables. Colour roles and tokens are defined in [design-language.md](design-language.md#colour); wording in [content-style.md](content-style.md).
+
+## Choosing a form
+
+| Question | Form |
+| --- | --- |
+| Where is it happening? | Map, with a table equivalent |
+| How has it changed over years? | Column chart for annual values (one bar per year); line only for continuous time |
+| How do places compare? | Sorted horizontal bar chart or sorted table, per-monitor by default |
+| What share of a whole? | Single stacked bar with labelled segments. No pies or donuts |
+| When in the day? | Column chart by hour, shared y-axis when comparing groups, as percentage of each group's daily total |
+| How good is a model? | Calibration plot or a small table of metrics with plain-language interpretation. Not a lone AUC figure |
+
+## Charts
+
+### Anatomy
+
+Every chart has, in this order:
+
+1. **Title**: declarative, states the finding.
+2. **Subtitle**: measure, unit, scope, period, normalisation ("Spill hours per monitor, England, Wales and Scotland, 2021–2025 annual returns").
+3. **Plot** with direct labels where possible instead of a separate legend.
+4. **Annotations** for anything that changes interpretation (coverage expansions, method changes, missing years).
+5. **Source line**: dataset name, tier, build date. Example: "Source: EA, NRW and SEPA annual returns (Reported). Built 20 Dec 2026."
+6. **Explain button** after the subtitle linking to the glossary entry.
+
+The title appears once. Do not repeat the card heading inside the plot.
+
+### Rules
+
+- Column and bar charts start at zero. Line charts may not, if the axis is labelled clearly.
+- Default normalisation is the one the methods recommend. For multi-year UK comparisons that is per monitor.
+- Highlight the series the title is about; render context series in muted neutral.
+- Label values directly when there are 12 or fewer marks. Otherwise rely on axis and hover.
+- Hover and keyboard focus show the exact value with unit and denominator (already in `charts.ts`; keep it).
+- Every chart has a visually hidden summary sentence and a "Show data" toggle revealing the table it was drawn from.
+- Status colours appear in charts only when the series *is* a monitor status count.
+- Modelled series use the modelled ramp and a dashed or hatched style, with "Model estimate" in the legend label.
+
+## Map
+
+### Layers and hierarchy
+
+Draw order, top to bottom, and the weight each gets:
+
+1. Selected outfall (accent ring)
+2. Discharging monitors: largest, status red, halo. Never clustered
+3. Recent ≤48 h: amber, medium
+4. Offline: hollow ring
+5. Not discharging: small, neutral, low contrast. Clustered
+6. Clusters: neutral fill, count label in default text
+7. Modelled layers (river load, plumes, puff contours): modelled ramp, below all observed points, reduced opacity, dashed outlines where shapes are drawn
+8. Base map
+
+Observed points always draw above modelled layers, so a model estimate never hides a measurement.
+
+### Encoding
+
+- Size may encode duration of the current discharge (elapsed time), with a capped scale and a size key. Do not encode anything with size that is not in the key.
+- Do not encode by size and colour at once for the same variable.
+- Base map labels must remain legible above model layers; reduce model opacity rather than hide labels.
+
+### Key (legend)
+
+- Lists only layers currently visible.
+- Groups entries by evidence tier with a small heading: "Monitors (observed)", "Model estimates".
+- Shows the modelled ramp with its relative unit and the time window it covers.
+- Each group has one explain button.
+
+### Defaults
+
+- On first load: all statuses visible, and the river load and coastal plume model layers on (project decision, 20 Dec 2026). Because they are on by default, the key must always show the "Model estimates" group with its relative-index ramp while either layer is visible, and model layers must stay below observed points at reduced opacity.
+- When a filter yields no monitors, the empty overlay says which filter excludes them and offers reset.
+- Fly-to respects `prefers-reduced-motion`.
+
+### Table equivalent
+
+For any map filter, the outfall list (or company table) shows the same set. Screen reader users and anyone who prefers a list must reach the same information.
+
+## Tables
+
+- Sorted by the column the section is about, with the sort shown.
+- Horizontal headers. Abbreviate with the full term in the glossary and in `title`.
+- Numbers right-aligned, tabular figures, consistent decimals within a column.
+- Units in the header, not repeated in every cell: "Spill hours (h)".
+- Rows link to the map or drawer where a location exists. The affordance is stated in the card hint ("Select a row to show it on the map").
+- Colour in a cell only for status counts, using the status token, and the column header names the status so colour is never the only cue.
+
+## Copy and reuse
+
+Every chart and the outfall drawer should offer:
+
+- Copy link to this view (hash route with filters).
+- Copy citation: product name, dataset, build date, URL, and the paper DOI.
+- Download image: PNG including title, subtitle, source line and date.
