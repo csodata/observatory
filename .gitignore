@@ -20,10 +20,14 @@ web/node_modules/
 web/dist/
 web/public/data/*.geojson
 web/public/data/*.json
+web/public/data/history/
 
-# OS / Editor
+# OS / Editor / Local tools
 .DS_Store
 .env
 .env.*
 web/.env.local
 .wrangler/
+ops/cron-trigger/.wrangler/
+.claude/
+.licenses/

@@ -23,10 +23,12 @@ from csodata.analytics.wwtw_forensics import (
     estimate_spill_volume_emma,
     run_wwtw_forensics,
 )
-from csodata.ingest.consents import parse_ea_consents_zip
+from csodata.ingest.consents import parse_ea_consents_zip, parse_nrw_consents_csv
 from csodata.ingest.wwtw_flows import (
+    EA_HYDROLOGY_MEASURES_URL,
     EA_HYDROLOGY_STATIONS_URL,
     fetch_ea_hydrology_wq_samples,
+    fetch_ea_national_ammonium_sondes,
     import_ea_dwf_permits,
     import_mcerts_flow_csv,
     import_osm_quality_csv,
@@ -428,3 +430,96 @@ def test_build_wwtw_forensics_bundle_roundtrip(tmp_path: Path) -> None:
     assert bundle["budds_farm_audit"]["emma_audit"]["eastney"]["physical_consistency_flag"] == "non_physical_qt_below_qfe"
     assert len(bundle["solent_sonde_wq"]["stations"]) == 1
     assert bundle["solent_sonde_wq"]["stations"][0]["peak_nh3_eqs_ratio"] > 1.0
+
+
+def test_parse_nrw_consents_csv_merges_and_filters(tmp_path: Path) -> None:
+    """Verify parse_nrw_consents_csv merges DWF/max-flow rows and skips revoked permits."""
+    csv_path = tmp_path / "nrw_permits.csv"
+    csv_path.write_text(
+        "permit_number,permit_status,operator,site_name,discharge_type,receiving_waters,"
+        "outlet_ngr,determinand,limit_1,limit_2,effective_date\n"
+        "CG0123401,Effective,Dwr Cymru,CARDIFF WWTW,Treated Sewage,River Taff,"
+        "ST1850076000,Dry Weather Flow,55000,,2020-04-01\n"
+        "CG0123401,Effective,Dwr Cymru,CARDIFF WWTW,Treated Sewage,River Taff,"
+        "ST1850076000,Max Daily Volume,,140000,2020-04-01\n"
+        "CG9999999,Revoked,Dwr Cymru,OLD SITE,CSO,Old Stream,"
+        "ST1800075000,Dry Weather Flow,100,,2010-01-01\n",
+        encoding="utf-8",
+    )
+    recs = parse_nrw_consents_csv(csv_path)
+    assert len(recs) == 1
+    rec = recs[0]
+    assert rec.permit_ref == "CG0123401"
+    assert rec.source_agency == "NRW"
+    assert rec.dwf_consent_m3d == pytest.approx(55000.0)
+    assert rec.max_flow_m3d == pytest.approx(140000.0)
+    assert rec.receiving_water == "River Taff"
+    assert rec.lat is not None and rec.lon is not None
+
+
+@respx.mock
+async def test_fetch_ea_national_ammonium_sondes_mocked() -> None:
+    """Verify national EA Hydrology ammonium sonde discovery, dedupe, and reading fetch."""
+    respx.get(EA_HYDROLOGY_MEASURES_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        "@id": "http://environment.data.gov.uk/hydrology/id/measures/S1-amm-i-subdaily-mgL",
+                        "label": "S1 Ammonium",
+                        "station": {
+                            "@id": "http://environment.data.gov.uk/hydrology/id/stations/S1",
+                            "label": "Station One",
+                            "lat": 51.5,
+                            "long": -0.1,
+                        },
+                    },
+                    {
+                        "@id": "http://environment.data.gov.uk/hydrology/id/measures/S1-amm-duplicate",
+                        "station": {
+                            "@id": "http://environment.data.gov.uk/hydrology/id/stations/S1",
+                            "label": "Station One",
+                        },
+                    },
+                    {
+                        "@id": "http://environment.data.gov.uk/hydrology/id/measures/S2-amm-i-subdaily-mgL",
+                        "station": {
+                            "@id": "http://environment.data.gov.uk/hydrology/id/stations/S2",
+                            "label": "Station Two",
+                            "lat": 52.1,
+                            "long": -1.2,
+                        },
+                    },
+                ]
+            },
+        )
+    )
+    respx.get("https://environment.data.gov.uk/hydrology/id/measures/S1-amm-i-subdaily-mgL/readings.json").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "items": [
+                    {"dateTime": "2026-12-19T12:00:00", "value": 0.42},
+                    {"dateTime": "2026-12-19T12:15:00", "value": 0.55},
+                ]
+            },
+        )
+    )
+    respx.get("https://environment.data.gov.uk/hydrology/id/measures/S2-amm-i-subdaily-mgL/readings.json").mock(
+        return_value=httpx.Response(500, json={"error": "upstream error"})
+    )
+
+    async with httpx.AsyncClient() as client:
+        stations, samples = await fetch_ea_national_ammonium_sondes(
+            client, max_stations=10, limit_per_measure=5
+        )
+
+    assert len(stations) == 1
+    assert stations[0]["station_id"] == "S1"
+    assert stations[0]["readings_fetched"] == 2
+    assert len(samples) == 2
+    assert all(s.asset_uid == "uk_ea_sondes" for s in samples)
+    assert all(s.determinand == "ammonium" for s in samples)
+    assert all(s.unit == "mg/L" for s in samples)
+    assert sorted(s.value for s in samples) == pytest.approx([0.42, 0.55])
