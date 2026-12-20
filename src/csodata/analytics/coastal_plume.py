@@ -32,10 +32,10 @@ BACT_DECAY_NIGHT_K = math.log(10.0) / 30.0  # T90 = 30h nighttime survival
 
 @dataclass
 class LandMask:
-    """2 km OSGB36 boolean land mask derived from river network nodes."""
+    """1 km OSGB36 boolean land mask derived from river network nodes."""
 
     grid: np.ndarray  # shape (ny, nx), True = land
-    cell_m: float = 2000.0
+    cell_m: float = 1000.0
 
     def is_land(self, easting: float, northing: float) -> bool:
         ix = int(easting // self.cell_m)
@@ -51,8 +51,8 @@ class LandMask:
         iy = int(northing // self.cell_m)
         ny, nx = self.grid.shape
         gx, gy = 0.0, 0.0
-        for dy in range(-2, 3):
-            for dx in range(-2, 3):
+        for dy in range(-4, 5):
+            for dx in range(-4, 5):
                 if dx == 0 and dy == 0:
                     continue
                 jx, jy = ix + dx, iy + dy
@@ -65,9 +65,36 @@ class LandMask:
             return (0.0, -1.0)
         return (gx / mag, gy / mag)
 
+    def find_water_release(
+        self, easting: float, northing: float, nx: float, ny: float
+    ) -> tuple[float, float]:
+        """Find nearest open-water release coordinate for a coastal or mouth source."""
+        if not self.is_land(easting, northing):
+            return (easting, northing)
+        step_m = 0.5 * self.cell_m
+        for step in range(1, 11):
+            ce = easting + nx * (step * step_m)
+            cn = northing + ny * (step * step_m)
+            if not self.is_land(ce, cn):
+                return (ce, cn)
+        ix = int(easting // self.cell_m)
+        iy = int(northing // self.cell_m)
+        grid_ny, grid_nx = self.grid.shape
+        best: tuple[float, float] | None = None
+        best_d2 = float("inf")
+        for dy in range(-6, 7):
+            for dx in range(-6, 7):
+                jx, jy = ix + dx, iy + dy
+                if 0 <= jx < grid_nx and 0 <= jy < grid_ny and not self.grid[jy, jx]:
+                    d2 = float(dx * dx + dy * dy)
+                    if d2 < best_d2:
+                        best_d2 = d2
+                        best = ((jx + 0.5) * self.cell_m, (jy + 0.5) * self.cell_m)
+        return best if best is not None else (easting, northing)
 
-def build_gb_land_mask(store: LakehouseStore, cell_m: float = 2000.0) -> LandMask:
-    """Build a lightweight GB land mask from non-outlet river_nodes."""
+
+def build_gb_land_mask(store: LakehouseStore, cell_m: float = 1000.0) -> LandMask:
+    """Build a lightweight GB land mask from non-outlet river_nodes with carved sea outlets."""
     nx = int(UK_EASTING_MAX // cell_m) + 1
     ny = int(UK_NORTHING_MAX // cell_m) + 1
     grid = np.zeros((ny, nx), dtype=bool)
@@ -81,8 +108,17 @@ def build_gb_land_mask(store: LakehouseStore, cell_m: float = 2000.0) -> LandMas
             iy = int(float(r["northing"]) // cell_m)
             if 0 <= ix < nx and 0 <= iy < ny:
                 grid[iy, ix] = True
-        grid = binary_closing(grid, iterations=3)
+        grid = binary_closing(grid, iterations=2)
         grid = binary_fill_holes(grid)
+
+    outlet_rows = store.query_df(
+        "SELECT easting, northing FROM river_nodes WHERE is_sea_outlet = TRUE"
+    ).to_dicts()
+    for r in outlet_rows:
+        ix = int(float(r["easting"]) // cell_m)
+        iy = int(float(r["northing"]) // cell_m)
+        if 0 <= ix < nx and 0 <= iy < ny:
+            grid[iy, ix] = False
 
     return LandMask(grid=grid, cell_m=cell_m)
 
@@ -202,11 +238,40 @@ async def fetch_marine_and_wind_grid(
     return out
 
 
+def _coalesce_puffs_for_export(
+    puffs: list[list[Any]],
+    bin_m: float = 1500.0,
+) -> list[tuple[float, float, float, float, float, int]]:
+    """Merge nearby puffs of the same source type while conserving mass and second moment."""
+    bins: dict[tuple[int, int, int], list[list[Any]]] = {}
+    for p in puffs:
+        key = (int(math.floor(p[0] / bin_m)), int(math.floor(p[1] / bin_m)), int(p[5]))
+        bins.setdefault(key, []).append(p)
+
+    coalesced: list[tuple[float, float, float, float, float, int]] = []
+    for (_gx, _gy, is_rm), grp in bins.items():
+        tot_p = sum(float(p[3]) for p in grp)
+        tot_b = sum(float(p[2]) for p in grp)
+        if tot_p < 0.01:
+            continue
+        mx = sum(float(p[0]) * float(p[3]) for p in grp) / tot_p
+        my = sum(float(p[1]) * float(p[3]) for p in grp) / tot_p
+        var = 0.0
+        for p in grp:
+            sig_i = okubo_sigma_m(float(p[4]))
+            dx = float(p[0]) - mx
+            dy = float(p[1]) - my
+            var += float(p[3]) * (sig_i * sig_i + dx * dx + dy * dy)
+        sigma = math.sqrt(max(0.0, var / tot_p))
+        coalesced.append((mx, my, sigma, tot_b, tot_p, is_rm))
+    return coalesced
+
+
 def simulate_coastal_plumes(
     store: LakehouseStore,
     river_result: RiverTransportResult,
     fetch_live_marine: bool = True,
-    max_puffs_per_frame: int = 450,
+    max_puffs_per_frame: int = 2500,
 ) -> dict[str, Any]:
     """Run unified 2D Lagrangian puff model for direct coastal CSOs + inland river mouths."""
     timestamps = river_result.timestamps
@@ -248,14 +313,70 @@ def simulate_coastal_plumes(
         """,
         [t0 - timedelta(hours=24), t_end],
     )
+    direct_rows = direct_df.to_dicts()
+
+    seen_ongoing_direct = {
+        str(r["asset_uid"]) for r in direct_rows if r.get("is_ongoing")
+    }
+    live_direct_df = store.query_df(
+        """
+        WITH latest_obs AS (
+            SELECT
+                asset_uid,
+                observed_at_utc,
+                status_code,
+                status_start_utc,
+                ROW_NUMBER() OVER (PARTITION BY asset_uid ORDER BY observed_at_utc DESC) AS rn
+            FROM monitor_observations
+        )
+        SELECT
+            o.asset_uid,
+            COALESCE(o.status_start_utc, o.observed_at_utc) AS start_utc,
+            a.site_name,
+            a.lat,
+            a.lon,
+            a.osgb_easting,
+            a.osgb_northing,
+            a.hydro_receptor_class,
+            s.dist_to_sea_km
+        FROM latest_obs o
+        JOIN assets a ON o.asset_uid = a.asset_uid
+        LEFT JOIN asset_river_snap s ON o.asset_uid = s.asset_uid
+        WHERE o.rn = 1 AND o.status_code = 1
+          AND a.lat IS NOT NULL AND a.lon IS NOT NULL
+          AND (
+              a.hydro_receptor_class = 'coastal_sea'
+              OR (a.hydro_receptor_class = 'estuary_tidal' AND COALESCE(s.dist_to_sea_km, 0.0) <= 0.5)
+          )
+        """
+    )
+    for row in live_direct_df.to_dicts():
+        if str(row["asset_uid"]) not in seen_ongoing_direct:
+            direct_rows.append(
+                {
+                    "asset_uid": row["asset_uid"],
+                    "start_utc": row["start_utc"],
+                    "end_utc": t_end,
+                    "is_ongoing": True,
+                    "site_name": row["site_name"],
+                    "lat": row["lat"],
+                    "lon": row["lon"],
+                    "osgb_easting": row["osgb_easting"],
+                    "osgb_northing": row["osgb_northing"],
+                    "hydro_receptor_class": row["hydro_receptor_class"],
+                    "dist_to_sea_km": row["dist_to_sea_km"],
+                }
+            )
 
     direct_series: dict[str, dict[str, Any]] = {}
-    for r in direct_df.to_dicts():
+    for r in direct_rows:
         uid = str(r["asset_uid"])
         s_dt = ensure_utc(r["start_utc"])
         e_dt = ensure_utc(r["end_utc"]) or t_end
         if s_dt is None:
             continue
+        if e_dt < s_dt:
+            e_dt = s_dt
         if uid not in direct_series:
             ex, ny = r.get("osgb_easting"), r.get("osgb_northing")
             if ex is None or ny is None:
@@ -275,8 +396,12 @@ def simulate_coastal_plumes(
         arr = direct_series[uid]["flux"]
         for i, dt in enumerate(t_dts):
             assert dt is not None
-            if s_dt <= dt <= e_dt:
-                arr[i] = 1.0
+            win_start = dt - timedelta(hours=1)
+            if e_dt >= win_start and s_dt <= dt:
+                ov_s = max(s_dt, win_start)
+                ov_e = min(e_dt, dt)
+                frac = max(0.25, (ov_e - ov_s).total_seconds() / 3600.0)
+                arr[i] = max(arr[i], min(1.0, frac))
 
     # Combine with river-mouth fluxes from Phase 3
     sources: list[dict[str, Any]] = list(direct_series.values())
@@ -317,13 +442,10 @@ def simulate_coastal_plumes(
         # Alongshore tangent perpendicular to outward normal
         src["tx"] = -ny
         src["ty"] = nx
-        # Nudge initial release 800m seaward if sitting on a land cell
-        if land_mask.is_land(src["easting"], src["northing"]):
-            src["release_e"] = src["easting"] + nx * 800.0
-            src["release_n"] = src["northing"] + ny * 800.0
-        else:
-            src["release_e"] = src["easting"]
-            src["release_n"] = src["northing"]
+        # Place release in open water if source sits on a land cell
+        src["release_e"], src["release_n"] = land_mask.find_water_release(
+            src["easting"], src["northing"], nx, ny
+        )
 
     # 3. Bathing / Shellfish Water receptor points for exposure attribution
     bw_df = store.query_df(
@@ -440,30 +562,10 @@ def simulate_coastal_plumes(
                 ]
             )
 
-        # Keep puff count bounded
-        if len(puffs) > max_puffs_per_frame:
-            puffs.sort(key=lambda x: -x[3])
-            puffs = puffs[:max_puffs_per_frame]
-
-        # Vectorized OSGB36 -> WGS84 export for this frame
+        # Evaluate receptor exposure across all active puffs and coalesce for compact export
         if puffs:
             xs = np.array([p[0] for p in puffs], dtype=float)
             ys = np.array([p[1] for p in puffs], dtype=float)
-            lons, lats = transformer.transform(xs, ys)
-            frame_list: list[list[float]] = []
-            for idx_p, p in enumerate(puffs):
-                sigma = round(okubo_sigma_m(p[4]), 0)
-                frame_list.append(
-                    [
-                        round(float(lons[idx_p]), 4),
-                        round(float(lats[idx_p]), 4),
-                        sigma,
-                        round(p[2], 3),
-                        round(p[3], 3),
-                        p[5],
-                    ]
-                )
-            puff_frames.append(frame_list)
 
             # Evaluate receptor exposure at this frame
             if receptors:
@@ -486,6 +588,32 @@ def simulate_coastal_plumes(
                     for local_i, global_i in enumerate(np.flatnonzero(mask)):
                         s_name = sources[src_idx_arr[global_i]]["source_name"]
                         rec["top_sources"][s_name] = rec["top_sources"].get(s_name, 0.0) + float(w[local_i])
+
+            # Mass-conserving spatial coalescing for export so no active source is ever starved
+            bin_m = 1500.0
+            coalesced = _coalesce_puffs_for_export(puffs, bin_m=bin_m)
+            while len(coalesced) > max_puffs_per_frame and bin_m < 12000.0:
+                bin_m *= 1.5
+                coalesced = _coalesce_puffs_for_export(puffs, bin_m=bin_m)
+
+            if coalesced:
+                c_xs = np.array([c[0] for c in coalesced], dtype=float)
+                c_ys = np.array([c[1] for c in coalesced], dtype=float)
+                lons, lats = transformer.transform(c_xs, c_ys)
+                frame_list: list[list[float]] = [
+                    [
+                        round(float(lons[idx_c]), 4),
+                        round(float(lats[idx_c]), 4),
+                        round(c[2], 0),
+                        round(c[3], 3),
+                        round(c[4], 3),
+                        c[5],
+                    ]
+                    for idx_c, c in enumerate(coalesced)
+                ]
+                puff_frames.append(frame_list)
+            else:
+                puff_frames.append([])
         else:
             puff_frames.append([])
 
@@ -511,7 +639,7 @@ def simulate_coastal_plumes(
 
     return {
         "puff_frames": puff_frames,
-        "bathing_water_attribution": bw_attr[:40],
+        "bathing_water_attribution": bw_attr[:200],
         "marine_sources": len(sources),
         "river_mouth_sources": sum(1 for s in sources if s["source_type"] == "river_mouth"),
         "direct_coastal_sources": sum(1 for s in sources if s["source_type"] == "direct_coastal"),

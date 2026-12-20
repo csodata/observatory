@@ -1,0 +1,277 @@
+"""Per-entity summary index builder for deep-linked Places & Areas views."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from csodata.ingest.protected_waters import load_cached_protected_waters
+from csodata.storage import LakehouseStore
+
+
+def slugify_entity(name: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
+    return s or "unknown"
+
+
+def _norm_key(name: str) -> str:
+    return re.sub(r"\s+", " ", name.strip().lower())
+
+
+def _infer_country(companies: set[str], avg_lat: float) -> str:
+    if companies == {"welsh_water"}:
+        return "Wales"
+    if companies == {"scottish_water"}:
+        return "Scotland"
+    if avg_lat > 55.8:
+        return "Scotland"
+    return "England"
+
+
+def build_entity_index(
+    store: LakehouseStore,
+    protected_cache_path: Path | None = None,
+) -> dict[str, Any]:
+    """Build aggregated, rankable summaries across 6 entity types for entity_index.json."""
+    now_utc = datetime.now(UTC)
+    cutoff_48h = now_utc - timedelta(hours=48)
+
+    bw_class_by_key: dict[str, str] = {}
+    if protected_cache_path and protected_cache_path.exists():
+        for bw in load_cached_protected_waters(protected_cache_path):
+            nm = (bw.get("name") or "").strip()
+            cl = (bw.get("classification") or "").strip()
+            if nm and cl:
+                bw_class_by_key[_norm_key(nm)] = cl
+
+    assets_df = store.query_df(
+        """
+        WITH latest_obs AS (
+            SELECT
+                asset_uid,
+                status_code,
+                latest_event_end_utc,
+                ROW_NUMBER() OVER (PARTITION BY asset_uid ORDER BY observed_at_utc DESC) AS rn
+            FROM monitor_observations
+        )
+        SELECT
+            a.asset_uid,
+            a.company,
+            a.source_asset_id,
+            a.ea_permit_id,
+            a.lat,
+            a.lon,
+            a.constituency,
+            a.senedd_constituency,
+            a.bathing_water_name,
+            a.shellfish_water_name,
+            a.aonb_names_json,
+            a.ea_latest_year,
+            a.ea_latest_spills,
+            a.ea_latest_hours,
+            a.ea_latest_edm_pct,
+            s.river_name AS snap_river_name,
+            o.status_code,
+            o.latest_event_end_utc
+        FROM assets a
+        LEFT JOIN latest_obs o ON a.asset_uid = o.asset_uid AND o.rn = 1
+        LEFT JOIN asset_river_snap s ON a.asset_uid = s.asset_uid
+        WHERE a.asset_uid NOT LIKE 'southern_water_legacy:%'
+          AND a.lat IS NOT NULL AND a.lon IS NOT NULL
+        """
+    )
+
+    # Multi-year EA returns keyed by unique_id for YoY curves
+    ea_rows = store.query_df(
+        """
+        SELECT unique_id, annual_return_year, counted_spills_12_24hr, total_duration_hrs
+        FROM ea_annual_returns
+        WHERE annual_return_year >= 2021
+        """
+    ).to_dicts()
+    ea_by_uid: dict[str, list[tuple[int, int, float]]] = defaultdict(list)
+    for r in ea_rows:
+        ea_by_uid[str(r["unique_id"])].append(
+            (
+                int(r["annual_return_year"]),
+                int(r["counted_spills_12_24hr"] or 0),
+                float(r["total_duration_hrs"] or 0.0),
+            )
+        )
+
+    # Buckets keyed by (kind, norm_name)
+    buckets: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def _add_to_bucket(kind: str, raw_name: str, row: dict[str, Any], st_key: str | None) -> None:
+        disp = raw_name.strip()
+        if not disp or disp.lower() in ("unknown", "unnamed watercourse", "n/a", "none"):
+            return
+        nk = _norm_key(disp)
+        key = (kind, nk)
+        b = buckets.get(key)
+        if b is None:
+            b = {
+                "kind": kind,
+                "name": disp.title() if disp.isupper() else disp,
+                "assets": 0,
+                "discharging": 0,
+                "recent_48h": 0,
+                "offline": 0,
+                "low_reporting_lt50": 0,
+                "zero_reporting": 0,
+                "companies": set(),
+                "rivers": set(),
+                "min_lon": float("inf"),
+                "min_lat": float("inf"),
+                "max_lon": float("-inf"),
+                "max_lat": float("-inf"),
+                "sum_lat": 0.0,
+                "years": defaultdict(lambda: {"assets": 0, "spills": 0, "hours": 0.0}),
+                "sample_uids": [],
+            }
+            buckets[key] = b
+        elif b["name"].isupper() and not disp.isupper():
+            b["name"] = disp
+
+        b["assets"] += 1
+        if st_key:
+            b[st_key] += 1
+        edm_pct = row.get("ea_latest_edm_pct")
+        if edm_pct is not None:
+            if float(edm_pct) <= 0.0:
+                b["zero_reporting"] += 1
+            elif float(edm_pct) < 50.0:
+                b["low_reporting_lt50"] += 1
+
+        b["companies"].add(row["company"])
+        if row.get("snap_river_name"):
+            b["rivers"].add(str(row["snap_river_name"]))
+        lat = float(row["lat"])
+        lon = float(row["lon"])
+        b["min_lon"] = min(b["min_lon"], lon)
+        b["max_lon"] = max(b["max_lon"], lon)
+        b["min_lat"] = min(b["min_lat"], lat)
+        b["max_lat"] = max(b["max_lat"], lat)
+        b["sum_lat"] += lat
+        if len(b["sample_uids"]) < 15:
+            b["sample_uids"].append(row["asset_uid"])
+
+        # Add multi-year EA stats
+        src_id = str(row["source_asset_id"])
+        yr_rows = ea_by_uid.get(src_id)
+        if yr_rows:
+            for yr, sp, hr in yr_rows:
+                yobj = b["years"][yr]
+                yobj["assets"] += 1
+                yobj["spills"] += sp
+                yobj["hours"] += hr
+        elif row.get("ea_latest_year"):
+            yr = int(row["ea_latest_year"])
+            yobj = b["years"][yr]
+            yobj["assets"] += 1
+            yobj["spills"] += int(row["ea_latest_spills"] or 0)
+            yobj["hours"] += float(row["ea_latest_hours"] or 0.0)
+
+    for row in assets_df.to_dicts():
+        st = row.get("status_code")
+        ev_end = row.get("latest_event_end_utc")
+        st_key: str | None = None
+        if st is not None:
+            sti = int(st)
+            if sti == 1:
+                st_key = "discharging"
+            elif sti == -1:
+                st_key = "offline"
+            elif isinstance(ev_end, datetime) and ev_end.astimezone(UTC) >= cutoff_48h:
+                st_key = "recent_48h"
+
+        if row.get("constituency"):
+            _add_to_bucket("constituency", str(row["constituency"]), row, st_key)
+        if row.get("senedd_constituency"):
+            _add_to_bucket("senedd", str(row["senedd_constituency"]), row, st_key)
+        if row.get("bathing_water_name"):
+            _add_to_bucket("beach", str(row["bathing_water_name"]), row, st_key)
+        if row.get("shellfish_water_name"):
+            _add_to_bucket("shellfish", str(row["shellfish_water_name"]), row, st_key)
+        if row.get("snap_river_name"):
+            _add_to_bucket("river", str(row["snap_river_name"]), row, st_key)
+        raw_aonb = row.get("aonb_names_json")
+        if raw_aonb and raw_aonb != "[]":
+            try:
+                for aname in json.loads(raw_aonb):
+                    if aname:
+                        _add_to_bucket("aonb", str(aname), row, st_key)
+            except Exception:  # noqa: BLE001
+                pass
+
+    grouped: dict[str, list[dict[str, Any]]] = {
+        "constituency": [],
+        "senedd": [],
+        "beach": [],
+        "shellfish": [],
+        "river": [],
+        "aonb": [],
+    }
+
+    for (kind, nk), b in buckets.items():
+        avg_lat = b["sum_lat"] / max(1, b["assets"])
+        years_out = []
+        for yr in sorted(b["years"]):
+            y = b["years"][yr]
+            n_a = max(1, y["assets"])
+            years_out.append(
+                {
+                    "year": yr,
+                    "assets": y["assets"],
+                    "spills": y["spills"],
+                    "hours": round(y["hours"], 1),
+                    "hours_per_monitor": round(y["hours"] / n_a, 1),
+                }
+            )
+        latest = years_out[-1] if years_out else None
+        entry: dict[str, Any] = {
+            "slug": slugify_entity(b["name"]),
+            "kind": kind,
+            "name": b["name"],
+            "country": _infer_country(b["companies"], avg_lat),
+            "assets": b["assets"],
+            "discharging": b["discharging"],
+            "recent_48h": b["recent_48h"],
+            "offline": b["offline"],
+            "low_reporting_lt50": b["low_reporting_lt50"],
+            "zero_reporting": b["zero_reporting"],
+            "latest_year": latest["year"] if latest else None,
+            "latest_hours": latest["hours"] if latest else 0.0,
+            "latest_spills": latest["spills"] if latest else 0,
+            "latest_hours_per_monitor": latest["hours_per_monitor"] if latest else 0.0,
+            "years": years_out,
+            "bbox": [
+                round(b["min_lon"], 4),
+                round(b["min_lat"], 4),
+                round(b["max_lon"], 4),
+                round(b["max_lat"], 4),
+            ],
+            "companies": sorted(b["companies"]),
+        }
+        if kind == "beach" and nk in bw_class_by_key:
+            entry["classification"] = bw_class_by_key[nk]
+        if b["rivers"] and kind != "river":
+            entry["linked_rivers"] = sorted(b["rivers"])[:6]
+        grouped[kind].append(entry)
+
+    # Sort each kind by latest_hours_per_monitor desc, cap rivers to top 300 to keep JSON compact
+    for kind in grouped:
+        grouped[kind].sort(
+            key=lambda e: (-e["latest_hours_per_monitor"], -e["latest_hours"], e["name"])
+        )
+    grouped["river"] = grouped["river"][:300]
+
+    return {
+        "generated_at_utc": now_utc.isoformat(),
+        "counts": {k: len(v) for k, v in grouped.items()},
+        "entities": grouped,
+    }

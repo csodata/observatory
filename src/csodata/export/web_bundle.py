@@ -8,7 +8,19 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from csodata.analytics.audit import compute_offline_and_potential_pollution
+from csodata.export.entity_index import build_entity_index
+from csodata.export.forensic_bundles import (
+    build_duration_ecdf_latest,
+    build_monitor_activity,
+    build_notable_events,
+    build_rainfall_timeline,
+    export_outfall_history_shards,
+)
+from csodata.ingest.ea_registry import HARDWARE_FAULT_CODES
 from csodata.ingest.legacy_beachbuoy import generate_legacy_reaudit_report
+from csodata.ingest.protected_waters import build_protected_waters_geojson
+from csodata.schema import ensure_utc
 from csodata.storage import LakehouseStore
 
 
@@ -166,6 +178,16 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         comp = row.pop("company")
         top_constituencies_by_company_2025.setdefault(comp, []).append(row)
 
+    rainfall_cache = store.root_dir / "cache" / "met_office_uk_rainfall.json"
+    uk_rainfall_by_year: list[dict[str, Any]] = []
+    if rainfall_cache.exists():
+        try:
+            loaded_rain = json.loads(rainfall_cache.read_text(encoding="utf-8"))
+            if isinstance(loaded_rain, list):
+                uk_rainfall_by_year = loaded_rain
+        except Exception:  # noqa: BLE001
+            uk_rainfall_by_year = []
+
     return {
         "by_year": by_year,
         "by_company_year": by_company_year,
@@ -173,6 +195,174 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         "top_outfalls_2025": top_outfalls_2025,
         "top_constituencies_by_company_2025": top_constituencies_by_company_2025,
         "top_outfalls_by_company_2025": top_outfalls_by_company_2025,
+        "uk_rainfall_by_year": uk_rainfall_by_year,
+        "duration_ecdf_latest": build_duration_ecdf_latest(store),
+    }
+
+
+def build_monitor_hardware_summary(store: LakehouseStore) -> dict[str, Any]:
+    """Aggregate monitor fault reasons, commission vintage cohorts, and EIR sensor hardware."""
+    hw_fault_sql = ", ".join(f"'{c}'" for c in HARDWARE_FAULT_CODES)
+    base_where = "asset_uid NOT LIKE 'southern_water_legacy:%' AND lat IS NOT NULL AND lon IS NOT NULL"
+
+    counts_row = store.query_df(
+        f"""
+        SELECT
+            COUNT(*) AS total_live_assets,
+            SUM(CASE WHEN edm_commission_cohort IS NOT NULL THEN 1 ELSE 0 END) AS matched_vintage_assets,
+            SUM(CASE WHEN sensor_type IS NOT NULL THEN 1 ELSE 0 END) AS disclosed_sensor_assets,
+            SUM(CASE WHEN ea_latest_edm_reason IS NOT NULL THEN 1 ELSE 0 END) AS faulted_latest_assets
+        FROM assets
+        WHERE {base_where}
+        """
+    ).to_dicts()[0]
+
+    total_live = int(counts_row["total_live_assets"] or 0)
+    matched_vintage = int(counts_row["matched_vintage_assets"] or 0)
+    disclosed_sensors = int(counts_row["disclosed_sensor_assets"] or 0)
+    faulted_latest = int(counts_row["faulted_latest_assets"] or 0)
+
+    non_tel_all = int(
+        store.conn.sql(
+            """
+            SELECT COUNT(DISTINCT unique_id)
+            FROM ea_annual_returns
+            WHERE edm_operation_reason = 'non_telemetry_logger'
+            """
+        ).limit(1).fetchall()[0][0]
+    )
+
+    fault_reasons_latest = store.query_df(
+        f"""
+        SELECT
+            ea_latest_edm_reason AS reason,
+            COUNT(*) AS assets
+        FROM assets
+        WHERE {base_where}
+          AND ea_latest_edm_reason IS NOT NULL
+        GROUP BY ea_latest_edm_reason
+        ORDER BY assets DESC
+        """
+    ).to_dicts()
+    for row in fault_reasons_latest:
+        row["assets"] = int(row["assets"])
+        row["pct_of_faulted"] = (
+            round(row["assets"] / faulted_latest * 100.0, 1) if faulted_latest else 0.0
+        )
+
+    by_co_rows = store.query_df(
+        f"""
+        SELECT
+            company,
+            ea_latest_edm_reason AS reason,
+            COUNT(*) AS assets
+        FROM assets
+        WHERE {base_where}
+          AND ea_latest_edm_reason IS NOT NULL
+        GROUP BY company, ea_latest_edm_reason
+        ORDER BY company, assets DESC
+        """
+    ).to_dicts()
+    fault_reasons_by_company: dict[str, dict[str, int]] = {}
+    for row in by_co_rows:
+        fault_reasons_by_company.setdefault(row["company"], {})[row["reason"]] = int(row["assets"])
+
+    fault_reasons_all_years = store.query_df(
+        """
+        SELECT
+            edm_operation_reason AS reason,
+            COUNT(*) AS return_rows,
+            COUNT(DISTINCT unique_id) AS distinct_assets
+        FROM ea_annual_returns
+        WHERE edm_operation_reason IS NOT NULL
+        GROUP BY edm_operation_reason
+        ORDER BY return_rows DESC
+        """
+    ).to_dicts()
+    for row in fault_reasons_all_years:
+        row["return_rows"] = int(row["return_rows"])
+        row["distinct_assets"] = int(row["distinct_assets"])
+
+    cohort_order = ("pre_2016", "2016_2019", "2020_2021", "2022_2023", "2024_plus")
+    cohort_rows = store.query_df(
+        f"""
+        SELECT
+            edm_commission_cohort AS cohort,
+            COUNT(*) AS assets,
+            ROUND(AVG(ea_latest_edm_pct), 1) AS mean_edm_pct,
+            SUM(CASE WHEN ea_latest_edm_reason IN ({hw_fault_sql}) THEN 1 ELSE 0 END) AS hardware_fault_assets
+        FROM assets
+        WHERE {base_where}
+          AND edm_commission_cohort IS NOT NULL
+        GROUP BY edm_commission_cohort
+        """
+    ).to_dicts()
+    cohort_by_key = {r["cohort"]: r for r in cohort_rows}
+    vintage_cohorts: list[dict[str, Any]] = []
+    for c_key in cohort_order:
+        r = cohort_by_key.get(c_key)
+        if not r:
+            continue
+        cnt = int(r["assets"])
+        hw_cnt = int(r["hardware_fault_assets"] or 0)
+        vintage_cohorts.append(
+            {
+                "cohort": c_key,
+                "assets": cnt,
+                "pct": round(cnt / matched_vintage * 100.0, 1) if matched_vintage else 0.0,
+                "mean_edm_pct": float(r["mean_edm_pct"]) if r["mean_edm_pct"] is not None else None,
+                "hardware_fault_assets": hw_cnt,
+                "hardware_fault_pct": round(hw_cnt / cnt * 100.0, 2) if cnt else 0.0,
+            }
+        )
+
+    sensor_types = store.query_df(
+        f"""
+        SELECT
+            sensor_type,
+            COUNT(*) AS assets
+        FROM assets
+        WHERE {base_where}
+          AND sensor_type IS NOT NULL
+        GROUP BY sensor_type
+        ORDER BY assets DESC
+        """
+    ).to_dicts()
+    for row in sensor_types:
+        row["assets"] = int(row["assets"])
+        row["pct"] = round(row["assets"] / disclosed_sensors * 100.0, 1) if disclosed_sensors else 0.0
+
+    chronic_fault_outfalls = store.query_df(
+        f"""
+        SELECT
+            asset_uid,
+            COALESCE(site_name, source_asset_id) AS site_name,
+            company,
+            ea_fault_years AS fault_years,
+            ea_latest_edm_reason AS latest_reason,
+            ea_latest_edm_reason_raw AS latest_reason_raw,
+            ROUND(ea_latest_edm_pct, 1) AS latest_edm_pct,
+            edm_commission_label AS commission_label
+        FROM assets
+        WHERE {base_where}
+          AND ea_fault_years >= 2
+        ORDER BY ea_fault_years DESC, ea_latest_edm_pct ASC NULLS LAST
+        LIMIT 25
+        """
+    ).to_dicts()
+
+    return {
+        "total_live_assets": total_live,
+        "matched_vintage_assets": matched_vintage,
+        "disclosed_sensor_assets": disclosed_sensors,
+        "faulted_latest_assets": faulted_latest,
+        "non_telemetry_logger_all_years": non_tel_all,
+        "fault_reasons_latest": fault_reasons_latest,
+        "fault_reasons_by_company": fault_reasons_by_company,
+        "fault_reasons_all_years": fault_reasons_all_years,
+        "vintage_cohorts": vintage_cohorts,
+        "sensor_types": sensor_types,
+        "chronic_fault_outfalls": chronic_fault_outfalls,
     }
 
 
@@ -225,6 +415,25 @@ def export_web_bundles(
             a.ea_latest_spills,
             a.ea_latest_hours,
             a.ea_latest_edm_pct,
+            a.ea_latest_edm_reason,
+            a.ea_latest_edm_reason_raw,
+            a.ea_fault_years,
+            a.edm_commission_year,
+            a.edm_commission_cohort,
+            a.edm_commission_label,
+            a.sensor_type,
+            a.sensor_telemetry_mode,
+            a.sensor_manufacturer,
+            a.sensor_model,
+            a.dwf_consent_m3d,
+            a.fft_consent_ls,
+            a.storm_tank_capacity_m3,
+            a.uv_disinfection,
+            a.tanker_receiving_centre,
+            a.consent_receiving_water,
+            a.consent_coord_diff_m,
+            a.senedd_constituency,
+            a.aonb_names_json,
             o.observed_at_utc,
             o.status_code,
             o.status_start_utc,
@@ -251,6 +460,29 @@ def export_web_bundles(
 
     now_utc = datetime.now(UTC)
     cutoff_48h = now_utc - timedelta(hours=48)
+
+    # Compute per-asset offline & potential-pollution hours from monitor_observations
+    all_obs_df = store.query_df(
+        """
+        SELECT o.asset_uid, o.observed_at_utc, o.status_code
+        FROM monitor_observations o
+        JOIN assets a ON o.asset_uid = a.asset_uid
+        WHERE a.asset_uid NOT LIKE 'southern_water_legacy:%'
+        ORDER BY o.asset_uid, o.observed_at_utc
+        """
+    )
+    offline_stats = compute_offline_and_potential_pollution(
+        [
+            {
+                "asset_uid": r["asset_uid"],
+                "observed_at_utc": ensure_utc(r["observed_at_utc"]),
+                "status_code": r["status_code"],
+            }
+            for r in all_obs_df.to_dicts()
+            if r.get("observed_at_utc") is not None
+        ]
+    )
+
     features: list[dict[str, Any]] = []
     company_stats: dict[str, dict[str, Any]] = {}
 
@@ -268,6 +500,11 @@ def export_web_bundles(
             else ("offline" if st == -1 else ("recent_48h" if recent_48h else "not_discharging"))
         )
 
+        off_info = offline_stats.get(row["asset_uid"])
+        off_h = float(off_info["offline_hours"]) if off_info else 0.0
+        pp_h = float(off_info["potential_pollution_hours"]) if off_info else 0.0
+        off_int = int(off_info["offline_interrupt_count"]) if off_info else 0
+
         cs = company_stats.setdefault(
             comp,
             {
@@ -277,11 +514,17 @@ def export_web_bundles(
                 "recent_48h": 0,
                 "not_discharging": 0,
                 "offline": 0,
+                "offline_hours": 0.0,
+                "potential_pollution_hours": 0.0,
+                "offline_interrupts": 0,
                 "last_observed_utc": _iso_or_none(row.get("observed_at_utc")),
             },
         )
         cs["total"] += 1
         cs[display_state] += 1
+        cs["offline_hours"] = round(cs["offline_hours"] + off_h, 2)
+        cs["potential_pollution_hours"] = round(cs["potential_pollution_hours"] + pp_h, 2)
+        cs["offline_interrupts"] += off_int
 
         props: dict[str, Any] = {
             "u": row["asset_uid"],
@@ -292,6 +535,16 @@ def export_web_bundles(
             "s": display_state,
             "sc": st,
         }
+        aonb_list: list[str] | None = None
+        raw_ao = row.get("aonb_names_json")
+        if raw_ao and raw_ao != "[]":
+            try:
+                parsed_ao = json.loads(raw_ao)
+                if isinstance(parsed_ao, list) and parsed_ao:
+                    aonb_list = [str(x) for x in parsed_ao if x]
+            except Exception:  # noqa: BLE001
+                aonb_list = None
+
         optional_map = {
             "p": row.get("ea_permit_id"),
             "ls": _iso_or_none(row.get("latest_event_start_utc")),
@@ -315,6 +568,27 @@ def export_web_bundles(
             "bs": row.get("snap_basin_id"),
             "dbw": row.get("snap_downstream_bw_sf_name"),
             "dmk": round(float(row["snap_downstream_bw_sf_km"]), 1) if row.get("snap_downstream_bw_sf_km") is not None else None,
+            "fr": row.get("ea_latest_edm_reason"),
+            "frt": row.get("ea_latest_edm_reason_raw"),
+            "fy": int(row["ea_fault_years"]) if row.get("ea_fault_years") else None,
+            "cy": row.get("edm_commission_year"),
+            "cc": row.get("edm_commission_cohort"),
+            "cl": row.get("edm_commission_label"),
+            "st": row.get("sensor_type"),
+            "sm": row.get("sensor_telemetry_mode"),
+            "smf": row.get("sensor_manufacturer"),
+            "smd": row.get("sensor_model"),
+            "off_h": round(off_h, 1) if off_h > 0 else None,
+            "pp_h": round(pp_h, 1) if pp_h > 0 else None,
+            "dwf": round(float(row["dwf_consent_m3d"]), 1) if row.get("dwf_consent_m3d") is not None else None,
+            "fft": round(float(row["fft_consent_ls"]), 1) if row.get("fft_consent_ls") is not None else None,
+            "stk": round(float(row["storm_tank_capacity_m3"]), 0) if row.get("storm_tank_capacity_m3") is not None else None,
+            "uv": bool(row["uv_disinfection"]) if row.get("uv_disinfection") is not None else None,
+            "tnk": bool(row["tanker_receiving_centre"]) if row.get("tanker_receiving_centre") is not None else None,
+            "crw": row.get("consent_receiving_water"),
+            "cdm": round(float(row["consent_coord_diff_m"]), 0) if row.get("consent_coord_diff_m") is not None else None,
+            "scn": row.get("senedd_constituency"),
+            "ao": aonb_list,
         }
         for k, v in optional_map.items():
             if v is not None:
@@ -341,6 +615,10 @@ def export_web_bundles(
         "total_discharging": sum(c["discharging"] for c in company_stats.values()),
         "total_recent_48h": sum(c["recent_48h"] for c in company_stats.values()),
         "total_offline": sum(c["offline"] for c in company_stats.values()),
+        "total_offline_hours": round(sum(c["offline_hours"] for c in company_stats.values()), 1),
+        "total_potential_pollution_hours": round(
+            sum(c["potential_pollution_hours"] for c in company_stats.values()), 1
+        ),
         "companies": sorted(company_stats.values(), key=lambda x: -x["total"]),
     }
     summary_path = out / "summary_stats.json"
@@ -359,6 +637,7 @@ def export_web_bundles(
         ("hydro_receptors.json", "hydro_receptors_json"),
         ("river_network_impacted.geojson", "river_network_impacted_geojson"),
         ("transport_timeline.json", "transport_timeline_json"),
+        ("wwtw_forensics.json", "wwtw_forensics_json"),
     ):
         src_f = store.root_dir / "exports" / fname
         dst_f = out / fname
@@ -377,6 +656,54 @@ def export_web_bundles(
             json.dumps(ea_trends, indent=2, default=float), encoding="utf-8"
         )
         outputs["ea_trends_json"] = str(ea_trends_path)
+
+    # Export monitor hardware, fault reason & vintage diagnostics
+    hw_summary = build_monitor_hardware_summary(store)
+    hw_path = out / "monitor_hardware.json"
+    hw_path.write_text(json.dumps(hw_summary, indent=2, default=float), encoding="utf-8")
+    outputs["monitor_hardware_json"] = str(hw_path)
+
+    # Export designated bathing & shellfish waters GeoJSON
+    pw_geo = build_protected_waters_geojson(
+        store, cache_path=store.root_dir / "cache" / "protected_waters.json"
+    )
+    pw_path = out / "protected_waters.geojson"
+    pw_path.write_text(json.dumps(pw_geo, separators=(",", ":")), encoding="utf-8")
+    outputs["protected_waters_geojson"] = str(pw_path)
+
+    # Export Phase 2 forensic bundles: per-company history shards, rainfall timeline, notable events, monitor activity
+    tl_src = out / "transport_timeline.json"
+    hist_outputs = export_outfall_history_shards(store, out, offline_stats)
+    outputs.update(hist_outputs)
+
+    rain_tl = build_rainfall_timeline(store, tl_src if tl_src.exists() else None)
+    rain_tl_path = out / "rainfall_timeline.json"
+    rain_tl_path.write_text(json.dumps(rain_tl, separators=(",", ":")), encoding="utf-8")
+    outputs["rainfall_timeline_json"] = str(rain_tl_path)
+
+    notable = build_notable_events(store, tl_src if tl_src.exists() else None, offline_stats)
+    notable_path = out / "notable_events.json"
+    notable_path.write_text(json.dumps(notable, indent=2), encoding="utf-8")
+    outputs["notable_events_json"] = str(notable_path)
+
+    mon_act = build_monitor_activity(store)
+    mon_act_path = out / "monitor_activity.json"
+    mon_act_path.write_text(json.dumps(mon_act, indent=2), encoding="utf-8")
+    outputs["monitor_activity_json"] = str(mon_act_path)
+
+    # Export Phase 3 per-entity summary index
+    ent_index = build_entity_index(
+        store, protected_cache_path=store.root_dir / "cache" / "protected_waters.json"
+    )
+    ent_path = out / "entity_index.json"
+    ent_path.write_text(json.dumps(ent_index, separators=(",", ":")), encoding="utf-8")
+    outputs["entity_index_json"] = str(ent_path)
+
+    aonb_cache = store.root_dir / "cache" / "aonb_boundaries.geojson"
+    if aonb_cache.exists() and aonb_cache.stat().st_size <= 2_500_000:
+        dst_aonb = out / "aonb_boundaries.geojson"
+        shutil.copy2(aonb_cache, dst_aonb)
+        outputs["aonb_boundaries_geojson"] = str(dst_aonb)
 
     # Also export legacy re-audit JSON if legacy events exist
     reaudit_path = out / "legacy_reaudit.json"

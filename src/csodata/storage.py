@@ -17,12 +17,16 @@ import pyarrow.parquet as pq
 from csodata.schema import (
     DUCKDB_DDL,
     Asset,
+    ConsentedDischarge,
     EAAnnualReturn,
     EnvMeasurement,
     EventReceptor,
     MonitorObservation,
     RawSnapshot,
+    SensorHardwareRecord,
     SpillEvent,
+    WWTWFlowObservation,
+    WWTWQualitySample,
 )
 
 
@@ -57,8 +61,37 @@ class LakehouseStore:
             "wfd_waterbody_name VARCHAR",
             "hydro_receptor_class VARCHAR DEFAULT 'unknown'",
             "hydro_routing_eligible BOOLEAN DEFAULT FALSE",
+            "ea_latest_edm_reason VARCHAR",
+            "ea_latest_edm_reason_raw VARCHAR",
+            "ea_fault_years INTEGER DEFAULT 0",
+            "edm_commission_year INTEGER",
+            "edm_commission_cohort VARCHAR",
+            "edm_commission_label VARCHAR",
+            "sensor_type VARCHAR",
+            "sensor_telemetry_mode VARCHAR",
+            "sensor_manufacturer VARCHAR",
+            "sensor_model VARCHAR",
+            "sensor_source VARCHAR",
+            "fft_consent_ls DOUBLE",
+            "storm_tank_capacity_m3 DOUBLE",
+            "uv_disinfection BOOLEAN",
+            "tanker_receiving_centre BOOLEAN",
+            "consent_receiving_water VARCHAR",
+            "consent_coord_diff_m DOUBLE",
+            "consent_source_agency VARCHAR",
+            "senedd_constituency VARCHAR",
+            "aonb_names_json VARCHAR DEFAULT '[]'",
         ):
             self.conn.execute(f"ALTER TABLE assets ADD COLUMN IF NOT EXISTS {col_def};")
+        for col_def in (
+            "edm_operation_reason VARCHAR",
+            "edm_operation_reason_raw VARCHAR",
+            "edm_operation_action VARCHAR",
+            "edm_commission_year INTEGER",
+            "edm_commission_cohort VARCHAR",
+            "edm_commission_label VARCHAR",
+        ):
+            self.conn.execute(f"ALTER TABLE ea_annual_returns ADD COLUMN IF NOT EXISTS {col_def};")
         for col_def in (
             "travel_to_sea_h DOUBLE",
             "mouth_bw_sf_name VARCHAR",
@@ -134,21 +167,64 @@ class LakehouseStore:
         self.conn.register("_tmp_assets", table)
         self.conn.execute(
             """
-            INSERT OR REPLACE INTO assets
+            INSERT OR REPLACE INTO assets (
+                asset_uid, company, source_asset_id, ea_permit_id, site_name,
+                legacy_overflow_site_id, legacy_associated_site_id,
+                lat, lon, osgb_easting, osgb_northing, receiving_water,
+                water_type, asset_type, dwf_consent_m3d, fft_consent_ls,
+                storm_tank_capacity_m3, uv_disinfection, tanker_receiving_centre,
+                protected_designations_json, nearest_rain_gauge_id, nearest_tide_station_id,
+                constituency, local_authority, bathing_water_name, shellfish_water_name,
+                ea_latest_year, ea_latest_spills, ea_latest_hours, ea_latest_edm_pct,
+                wfd_waterbody_id, wfd_waterbody_name, hydro_receptor_class, hydro_routing_eligible,
+                ea_latest_edm_reason, ea_latest_edm_reason_raw, ea_fault_years,
+                edm_commission_year, edm_commission_cohort, edm_commission_label,
+                sensor_type, sensor_telemetry_mode, sensor_manufacturer, sensor_model, sensor_source,
+                consent_receiving_water, consent_coord_diff_m, consent_source_agency,
+                senedd_constituency, aonb_names_json
+            )
             SELECT
                 asset_uid, company, source_asset_id, ea_permit_id, site_name,
                 legacy_overflow_site_id, legacy_associated_site_id,
                 lat, lon, osgb_easting, osgb_northing, receiving_water,
-                water_type, asset_type, dwf_consent_m3d,
+                water_type, asset_type, dwf_consent_m3d, fft_consent_ls,
+                storm_tank_capacity_m3, uv_disinfection, tanker_receiving_centre,
                 protected_designations_json, nearest_rain_gauge_id, nearest_tide_station_id,
                 constituency, local_authority, bathing_water_name, shellfish_water_name,
                 ea_latest_year, ea_latest_spills, ea_latest_hours, ea_latest_edm_pct,
-                wfd_waterbody_id, wfd_waterbody_name, hydro_receptor_class, hydro_routing_eligible
+                wfd_waterbody_id, wfd_waterbody_name, hydro_receptor_class, hydro_routing_eligible,
+                ea_latest_edm_reason, ea_latest_edm_reason_raw, ea_fault_years,
+                edm_commission_year, edm_commission_cohort, edm_commission_label,
+                sensor_type, sensor_telemetry_mode, sensor_manufacturer, sensor_model, sensor_source,
+                consent_receiving_water, consent_coord_diff_m, consent_source_agency,
+                senedd_constituency, aonb_names_json
             FROM _tmp_assets
             """
         )
         self.conn.unregister("_tmp_assets")
         return len(assets)
+
+    def upsert_consented_discharges(self, records: list[ConsentedDischarge]) -> int:
+        if not records:
+            return 0
+        table = pa.Table.from_pylist([r.model_dump() for r in records])
+        self.conn.register("_tmp_consents", table)
+        self.conn.execute(
+            """
+            INSERT OR REPLACE INTO consented_discharges (
+                permit_ref, permit_version, holder, site_name, effluent_type,
+                receiving_water, ngr, lat, lon, dwf_consent_m3d, max_flow_m3d,
+                issued_date, revoked_date, source_agency
+            )
+            SELECT
+                permit_ref, permit_version, holder, site_name, effluent_type,
+                receiving_water, ngr, lat, lon, dwf_consent_m3d, max_flow_m3d,
+                issued_date, revoked_date, source_agency
+            FROM _tmp_consents
+            """
+        )
+        self.conn.unregister("_tmp_consents")
+        return len(records)
 
     def upsert_ea_annual_returns(self, returns: list[EAAnnualReturn]) -> int:
         if not returns:
@@ -157,19 +233,52 @@ class LakehouseStore:
         self.conn.register("_tmp_ea_ret", table)
         self.conn.execute(
             """
-            INSERT OR REPLACE INTO ea_annual_returns
+            INSERT OR REPLACE INTO ea_annual_returns (
+                unique_id, annual_return_year, water_company_name,
+                site_name_ea, site_name_wasc, permit_ref, asset_type,
+                bathing_water, shellfish_water, wfd_waterbody_id, wfd_waterbody_name,
+                constituency, local_authority, counted_spills_12_24hr,
+                total_duration_hrs, edm_operation_pct, longterm_avg_spills,
+                ngr_easting, ngr_northing,
+                edm_operation_reason, edm_operation_reason_raw, edm_operation_action,
+                edm_commission_year, edm_commission_cohort, edm_commission_label
+            )
             SELECT
                 unique_id, annual_return_year, water_company_name,
                 site_name_ea, site_name_wasc, permit_ref, asset_type,
                 bathing_water, shellfish_water, wfd_waterbody_id, wfd_waterbody_name,
                 constituency, local_authority, counted_spills_12_24hr,
                 total_duration_hrs, edm_operation_pct, longterm_avg_spills,
-                ngr_easting, ngr_northing
+                ngr_easting, ngr_northing,
+                edm_operation_reason, edm_operation_reason_raw, edm_operation_action,
+                edm_commission_year, edm_commission_cohort, edm_commission_label
             FROM _tmp_ea_ret
             """
         )
         self.conn.unregister("_tmp_ea_ret")
         return len(returns)
+
+    def upsert_sensor_hardware(self, records: list[SensorHardwareRecord]) -> int:
+        if not records:
+            return 0
+        table = pa.Table.from_pylist([r.model_dump() for r in records])
+        self.conn.register("_tmp_sensor_hw", table)
+        self.conn.execute(
+            """
+            INSERT OR REPLACE INTO sensor_hardware (
+                record_uid, company, unique_id, permit_ref, site_name,
+                sensor_type, raw_sensor_type, telemetry_mode, manufacturer,
+                model, mcerts_certified, installed_year, source_eir_ref, notes
+            )
+            SELECT
+                record_uid, company, unique_id, permit_ref, site_name,
+                sensor_type, raw_sensor_type, telemetry_mode, manufacturer,
+                model, mcerts_certified, installed_year, source_eir_ref, notes
+            FROM _tmp_sensor_hw
+            """
+        )
+        self.conn.unregister("_tmp_sensor_hw")
+        return len(records)
 
     def insert_observations(self, observations: list[MonitorObservation]) -> int:
         if not observations:
@@ -247,6 +356,93 @@ class LakehouseStore:
         )
         self.conn.unregister("_tmp_env")
         return len(measurements)
+
+    def upsert_wwtw_flows(self, rows: list[WWTWFlowObservation]) -> int:
+        if not rows:
+            return 0
+        table = pa.Table.from_pylist([r.model_dump() for r in rows])
+        self.conn.register("_tmp_wwtw_flows", table)
+        self.conn.execute(
+            """
+            INSERT OR REPLACE INTO wwtw_flow_timeseries (
+                asset_uid, permit_ref, stream_type, sub_catchment,
+                timestamp_utc, value, unit, uncertainty_pct, qa_flag, source_eir_ref
+            )
+            SELECT
+                asset_uid, permit_ref, stream_type, sub_catchment,
+                timestamp_utc, value, unit, uncertainty_pct, qa_flag, source_eir_ref
+            FROM _tmp_wwtw_flows
+            """
+        )
+        self.conn.unregister("_tmp_wwtw_flows")
+        return len(rows)
+
+    def upsert_wwtw_samples(self, samples: list[WWTWQualitySample]) -> int:
+        if not samples:
+            return 0
+        table = pa.Table.from_pylist([s.model_dump() for s in samples])
+        self.conn.register("_tmp_wwtw_samples", table)
+        self.conn.execute(
+            """
+            INSERT OR REPLACE INTO wwtw_quality_samples (
+                sample_uid, asset_uid, permit_ref, sample_point, sub_catchment,
+                timestamp_utc, sampling_mode, determinand, value, unit, source_ref
+            )
+            SELECT
+                sample_uid, asset_uid, permit_ref, sample_point, sub_catchment,
+                timestamp_utc, sampling_mode, determinand, value, unit, source_ref
+            FROM _tmp_wwtw_samples
+            """
+        )
+        self.conn.unregister("_tmp_wwtw_samples")
+        return len(samples)
+
+    def update_asset_wwtw_permits(self, updates: list[dict[str, Any]]) -> int:
+        """Update WwTW permit and capacity fields on assets by asset_uid or ea_permit_id."""
+        if not updates:
+            return 0
+        updated = 0
+        for row in updates:
+            uid = row.get("asset_uid")
+            permit = row.get("ea_permit_id") or row.get("permit_ref")
+            if not uid and not permit:
+                continue
+            params = [
+                row.get("dwf_consent_m3d"),
+                row.get("fft_consent_ls"),
+                row.get("storm_tank_capacity_m3"),
+                row.get("uv_disinfection"),
+                row.get("tanker_receiving_centre"),
+            ]
+            if uid:
+                res = self.conn.execute(
+                    """
+                    UPDATE assets
+                    SET dwf_consent_m3d = COALESCE(?, dwf_consent_m3d),
+                        fft_consent_ls = COALESCE(?, fft_consent_ls),
+                        storm_tank_capacity_m3 = COALESCE(?, storm_tank_capacity_m3),
+                        uv_disinfection = COALESCE(?, uv_disinfection),
+                        tanker_receiving_centre = COALESCE(?, tanker_receiving_centre)
+                    WHERE asset_uid = ?
+                    """,
+                    [*params, uid],
+                )
+            else:
+                res = self.conn.execute(
+                    """
+                    UPDATE assets
+                    SET dwf_consent_m3d = COALESCE(?, dwf_consent_m3d),
+                        fft_consent_ls = COALESCE(?, fft_consent_ls),
+                        storm_tank_capacity_m3 = COALESCE(?, storm_tank_capacity_m3),
+                        uv_disinfection = COALESCE(?, uv_disinfection),
+                        tanker_receiving_centre = COALESCE(?, tanker_receiving_centre)
+                    WHERE UPPER(TRIM(ea_permit_id)) = UPPER(TRIM(?))
+                    """,
+                    [*params, str(permit)],
+                )
+            cnt = res.fetchone()
+            updated += int(cnt[0]) if cnt and cnt[0] is not None else 0
+        return updated
 
     def query_df(self, sql: str, params: list[Any] | None = None) -> pl.DataFrame:
         """Execute SQL and return a Polars DataFrame without DB-API copy warnings."""

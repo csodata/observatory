@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 from dataclasses import dataclass
 from typing import Any
@@ -68,8 +69,23 @@ EA_OUT_FIELDS = ",".join(
         "longterm_average_spill_count_calculated",
         "ngr_easting",
         "ngr_northing",
+        "data_start_calendar_year",
+        "initial_edm_commission_date",
+        "edm_operation_reporting_percent_primary_reason_less_than_90_perc",
+        "edm_operation_action_taken_planned_status_timeframe",
     ]
 )
+
+HARDWARE_FAULT_CODES = (
+    "sensor_failure",
+    "comms_failure",
+    "telemetry_failure",
+    "power_failure",
+    "install_design",
+    "non_telemetry_logger",
+)
+
+_YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
 
 SENTINEL_NULLS = {
     "",
@@ -108,6 +124,73 @@ def _clean_float(val: Any) -> float | None:
         return float(val)
     except (TypeError, ValueError):
         return None
+
+
+def normalize_edm_fault_reason(raw: str | None) -> str | None:
+    """Normalize EA/NRW <90% operational reason strings to canonical fault codes."""
+    s = _clean_str(raw)
+    if not s:
+        return None
+    low = s.lower()
+    if "non-telemetry" in low or "non telemetry" in low:
+        return "non_telemetry_logger"
+    if "sensor failure" in low:
+        return "sensor_failure"
+    if "comms failure" in low or "communication" in low:
+        return "comms_failure"
+    if "telemetry" in low or "archiving" in low:
+        return "telemetry_failure"
+    if "power failure" in low:
+        return "power_failure"
+    if "installation" in low or "set-up" in low or "design issue" in low:
+        return "install_design"
+    if "maintenance" in low or "capital" in low:
+        return "maintenance_works"
+    if "no longer operational" in low or "permit revoked" in low:
+        return "revoked_decommissioned"
+    return "other"
+
+
+def _cohort_for_year(year: int) -> str:
+    if year < 2016:
+        return "pre_2016"
+    if year <= 2019:
+        return "2016_2019"
+    if year <= 2021:
+        return "2020_2021"
+    if year <= 2023:
+        return "2022_2023"
+    return "2024_plus"
+
+
+def parse_edm_commission(
+    data_start_year: Any = None, initial_date: Any = None
+) -> tuple[int | None, str | None, str | None]:
+    """Parse EA/Wales monitor commission metadata into (exact_year, cohort, display_label)."""
+    for raw in (data_start_year, initial_date):
+        if raw is None:
+            continue
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            y = int(round(float(raw)))
+            if 1990 <= y <= 2035:
+                return y, _cohort_for_year(y), str(y)
+            continue
+        s = _clean_str(raw)
+        if not s:
+            continue
+        low = s.lower()
+        if "not technically feasible" in low or "not required" in low:
+            continue
+        if "pre-2010" in low or "pre 2010" in low:
+            return None, "pre_2016", "Pre-2010"
+        if "pre-2016" in low or "pre 2016" in low:
+            return None, "pre_2016", "Pre-2016"
+        m = _YEAR_RE.search(s)
+        if m:
+            y = int(m.group(1))
+            if 1990 <= y <= 2035:
+                return y, _cohort_for_year(y), str(y)
+    return None, None, None
 
 
 def parse_excel_duration_hours(val: Any) -> float | None:
@@ -159,6 +242,16 @@ def parse_ea_return_record(attrs: dict[str, Any]) -> EAAnnualReturn | None:
     if not uid or year is None or not company:
         return None
 
+    reason_raw = _clean_str(
+        attrs.get("edm_operation_reporting_percent_primary_reason_less_than_90_perc")
+    )
+    reason_code = normalize_edm_fault_reason(reason_raw)
+    action_raw = _clean_str(attrs.get("edm_operation_action_taken_planned_status_timeframe"))
+    comm_year, comm_cohort, comm_label = parse_edm_commission(
+        attrs.get("data_start_calendar_year"),
+        attrs.get("initial_edm_commission_date"),
+    )
+
     return EAAnnualReturn(
         unique_id=uid,
         annual_return_year=year,
@@ -179,6 +272,12 @@ def parse_ea_return_record(attrs: dict[str, Any]) -> EAAnnualReturn | None:
         longterm_avg_spills=_clean_float(attrs.get("longterm_average_spill_count_calculated")),
         ngr_easting=_clean_float(attrs.get("ngr_easting")),
         ngr_northing=_clean_float(attrs.get("ngr_northing")),
+        edm_operation_reason=reason_code,
+        edm_operation_reason_raw=reason_raw,
+        edm_operation_action=action_raw,
+        edm_commission_year=comm_year,
+        edm_commission_cohort=comm_cohort,
+        edm_commission_label=comm_label,
     )
 
 
@@ -200,6 +299,11 @@ def parse_wales_rt_record(attrs: dict[str, Any], year: int) -> EAAnnualReturn | 
     if not uid:
         return None
 
+    reason_raw = _clean_str(attrs.get("edmOperationReason"))
+    reason_code = normalize_edm_fault_reason(reason_raw)
+    action_raw = _clean_str(attrs.get("edmOperationAction"))
+    comm_year, comm_cohort, comm_label = parse_edm_commission(attrs.get("edmCommissionYear"))
+
     return EAAnnualReturn(
         unique_id=uid,
         annual_return_year=year,
@@ -220,6 +324,12 @@ def parse_wales_rt_record(attrs: dict[str, Any], year: int) -> EAAnnualReturn | 
         longterm_avg_spills=_clean_float(attrs.get("longTermAverageSpillCount")),
         ngr_easting=_clean_float(attrs.get("Eastings")),
         ngr_northing=_clean_float(attrs.get("Northings")),
+        edm_operation_reason=reason_code,
+        edm_operation_reason_raw=reason_raw,
+        edm_operation_action=action_raw,
+        edm_commission_year=comm_year,
+        edm_commission_cohort=comm_cohort,
+        edm_commission_label=comm_label,
     )
 
 
@@ -319,14 +429,50 @@ def parse_scotland_rt_record(
 
 def apply_ea_crosswalk(store: LakehouseStore) -> tuple[int, int]:
     """2-pass UK-wide cross-walk: Pass 1 on unique_id (England/Scotland), Pass 2 on permit_ref (Wales)."""
+    hw_fault_sql = ", ".join(f"'{c}'" for c in HARDWARE_FAULT_CODES)
+
     # Pass 1: exact unique_id match (England EA + Scottish Water)
     store.conn.execute(
-        """
+        f"""
         WITH latest_ea AS (
             SELECT
                 *,
                 ROW_NUMBER() OVER (PARTITION BY unique_id ORDER BY annual_return_year DESC) AS rn
             FROM ea_annual_returns
+        ),
+        best_vintage AS (
+            SELECT
+                unique_id,
+                edm_commission_year,
+                edm_commission_cohort,
+                edm_commission_label,
+                ROW_NUMBER() OVER (PARTITION BY unique_id ORDER BY annual_return_year DESC) AS rn
+            FROM ea_annual_returns
+            WHERE edm_commission_cohort IS NOT NULL
+        ),
+        best_bathing AS (
+            SELECT
+                unique_id,
+                bathing_water,
+                ROW_NUMBER() OVER (PARTITION BY unique_id ORDER BY annual_return_year DESC) AS rn
+            FROM ea_annual_returns
+            WHERE bathing_water IS NOT NULL AND TRIM(bathing_water) <> ''
+        ),
+        best_shellfish AS (
+            SELECT
+                unique_id,
+                shellfish_water,
+                ROW_NUMBER() OVER (PARTITION BY unique_id ORDER BY annual_return_year DESC) AS rn
+            FROM ea_annual_returns
+            WHERE shellfish_water IS NOT NULL AND TRIM(shellfish_water) <> ''
+        ),
+        fault_counts AS (
+            SELECT
+                unique_id,
+                COUNT(DISTINCT annual_return_year) AS fault_years
+            FROM ea_annual_returns
+            WHERE edm_operation_reason IN ({hw_fault_sql})
+            GROUP BY unique_id
         )
         UPDATE assets AS a
         SET
@@ -335,11 +481,11 @@ def apply_ea_crosswalk(store: LakehouseStore) -> tuple[int, int]:
             asset_type = COALESCE(r.asset_type, a.asset_type),
             constituency = COALESCE(r.constituency, a.constituency),
             local_authority = COALESCE(r.local_authority, a.local_authority),
-            bathing_water_name = COALESCE(r.bathing_water, a.bathing_water_name),
-            shellfish_water_name = COALESCE(r.shellfish_water, a.shellfish_water_name),
+            bathing_water_name = COALESCE(r.bathing_water, bb.bathing_water, a.bathing_water_name),
+            shellfish_water_name = COALESCE(r.shellfish_water, bs.shellfish_water, a.shellfish_water_name),
             water_type = CASE
-                WHEN COALESCE(r.bathing_water, a.bathing_water_name) IS NOT NULL
-                  OR COALESCE(r.shellfish_water, a.shellfish_water_name) IS NOT NULL
+                WHEN COALESCE(r.bathing_water, bb.bathing_water, a.bathing_water_name) IS NOT NULL
+                  OR COALESCE(r.shellfish_water, bs.shellfish_water, a.shellfish_water_name) IS NOT NULL
                 THEN 'coastal'
                 ELSE a.water_type
             END,
@@ -348,8 +494,18 @@ def apply_ea_crosswalk(store: LakehouseStore) -> tuple[int, int]:
             ea_latest_hours = r.total_duration_hrs,
             ea_latest_edm_pct = r.edm_operation_pct,
             wfd_waterbody_id = COALESCE(r.wfd_waterbody_id, a.wfd_waterbody_id),
-            wfd_waterbody_name = COALESCE(r.wfd_waterbody_name, a.wfd_waterbody_name)
+            wfd_waterbody_name = COALESCE(r.wfd_waterbody_name, a.wfd_waterbody_name),
+            ea_latest_edm_reason = r.edm_operation_reason,
+            ea_latest_edm_reason_raw = r.edm_operation_reason_raw,
+            ea_fault_years = COALESCE(fc.fault_years, 0),
+            edm_commission_year = COALESCE(r.edm_commission_year, bv.edm_commission_year, a.edm_commission_year),
+            edm_commission_cohort = COALESCE(r.edm_commission_cohort, bv.edm_commission_cohort, a.edm_commission_cohort),
+            edm_commission_label = COALESCE(r.edm_commission_label, bv.edm_commission_label, a.edm_commission_label)
         FROM latest_ea AS r
+        LEFT JOIN best_vintage AS bv ON bv.unique_id = r.unique_id AND bv.rn = 1
+        LEFT JOIN best_bathing AS bb ON bb.unique_id = r.unique_id AND bb.rn = 1
+        LEFT JOIN best_shellfish AS bs ON bs.unique_id = r.unique_id AND bs.rn = 1
+        LEFT JOIN fault_counts AS fc ON fc.unique_id = r.unique_id
         WHERE r.rn = 1
           AND a.source_asset_id = r.unique_id
           AND a.asset_uid NOT LIKE 'southern_water_legacy:%'
@@ -358,13 +514,47 @@ def apply_ea_crosswalk(store: LakehouseStore) -> tuple[int, int]:
 
     # Pass 2: permit_ref match with OSGB nearest-neighbour tie-break (Wales & any remaining unmatched)
     store.conn.execute(
-        """
+        f"""
         WITH latest_by_uid AS (
             SELECT
                 *,
                 ROW_NUMBER() OVER (PARTITION BY unique_id ORDER BY annual_return_year DESC) AS rn
             FROM ea_annual_returns
             WHERE permit_ref IS NOT NULL
+        ),
+        best_vintage AS (
+            SELECT
+                unique_id,
+                edm_commission_year,
+                edm_commission_cohort,
+                edm_commission_label,
+                ROW_NUMBER() OVER (PARTITION BY unique_id ORDER BY annual_return_year DESC) AS rn
+            FROM ea_annual_returns
+            WHERE edm_commission_cohort IS NOT NULL
+        ),
+        best_bathing AS (
+            SELECT
+                unique_id,
+                bathing_water,
+                ROW_NUMBER() OVER (PARTITION BY unique_id ORDER BY annual_return_year DESC) AS rn
+            FROM ea_annual_returns
+            WHERE bathing_water IS NOT NULL AND TRIM(bathing_water) <> ''
+        ),
+        best_shellfish AS (
+            SELECT
+                unique_id,
+                shellfish_water,
+                ROW_NUMBER() OVER (PARTITION BY unique_id ORDER BY annual_return_year DESC) AS rn
+            FROM ea_annual_returns
+            WHERE shellfish_water IS NOT NULL AND TRIM(shellfish_water) <> ''
+        ),
+        fault_counts AS (
+            SELECT
+                unique_id,
+                COUNT(DISTINCT annual_return_year) AS fault_years
+            FROM ea_annual_returns
+            WHERE edm_operation_reason IN ({hw_fault_sql})
+            GROUP BY unique_id
         ),
         permit_matches AS (
             SELECT
@@ -374,14 +564,20 @@ def apply_ea_crosswalk(store: LakehouseStore) -> tuple[int, int]:
                 r.asset_type,
                 r.constituency,
                 r.local_authority,
-                r.bathing_water,
-                r.shellfish_water,
+                COALESCE(r.bathing_water, bb.bathing_water) AS bathing_water,
+                COALESCE(r.shellfish_water, bs.shellfish_water) AS shellfish_water,
                 r.wfd_waterbody_id,
                 r.wfd_waterbody_name,
                 r.annual_return_year,
                 r.counted_spills_12_24hr,
                 r.total_duration_hrs,
                 r.edm_operation_pct,
+                r.edm_operation_reason,
+                r.edm_operation_reason_raw,
+                COALESCE(fc.fault_years, 0) AS fault_years,
+                COALESCE(r.edm_commission_year, bv.edm_commission_year) AS comm_year,
+                COALESCE(r.edm_commission_cohort, bv.edm_commission_cohort) AS comm_cohort,
+                COALESCE(r.edm_commission_label, bv.edm_commission_label) AS comm_label,
                 ROW_NUMBER() OVER (
                     PARTITION BY a.asset_uid
                     ORDER BY
@@ -395,6 +591,10 @@ def apply_ea_crosswalk(store: LakehouseStore) -> tuple[int, int]:
                 ) AS match_rn
             FROM assets a
             JOIN latest_by_uid r ON r.rn = 1 AND a.ea_permit_id = r.permit_ref
+            LEFT JOIN best_vintage AS bv ON bv.unique_id = r.unique_id AND bv.rn = 1
+            LEFT JOIN best_bathing AS bb ON bb.unique_id = r.unique_id AND bb.rn = 1
+            LEFT JOIN best_shellfish AS bs ON bs.unique_id = r.unique_id AND bs.rn = 1
+            LEFT JOIN fault_counts AS fc ON fc.unique_id = r.unique_id
             WHERE a.ea_latest_year IS NULL
               AND a.ea_permit_id IS NOT NULL
               AND a.asset_uid NOT LIKE 'southern_water_legacy:%'
@@ -418,7 +618,13 @@ def apply_ea_crosswalk(store: LakehouseStore) -> tuple[int, int]:
             ea_latest_hours = m.total_duration_hrs,
             ea_latest_edm_pct = m.edm_operation_pct,
             wfd_waterbody_id = COALESCE(m.wfd_waterbody_id, a.wfd_waterbody_id),
-            wfd_waterbody_name = COALESCE(m.wfd_waterbody_name, a.wfd_waterbody_name)
+            wfd_waterbody_name = COALESCE(m.wfd_waterbody_name, a.wfd_waterbody_name),
+            ea_latest_edm_reason = m.edm_operation_reason,
+            ea_latest_edm_reason_raw = m.edm_operation_reason_raw,
+            ea_fault_years = m.fault_years,
+            edm_commission_year = COALESCE(m.comm_year, a.edm_commission_year),
+            edm_commission_cohort = COALESCE(m.comm_cohort, a.edm_commission_cohort),
+            edm_commission_label = COALESCE(m.comm_label, a.edm_commission_label)
         FROM permit_matches AS m
         WHERE m.match_rn = 1
           AND a.asset_uid = m.asset_uid

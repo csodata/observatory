@@ -44,6 +44,10 @@ class Asset(BaseModel):
     water_type: str = "unknown"  # coastal | estuarine | inland_river | unknown
     asset_type: str = "cso"
     dwf_consent_m3d: float | None = None
+    fft_consent_ls: float | None = None
+    storm_tank_capacity_m3: float | None = None
+    uv_disinfection: bool | None = None
+    tanker_receiving_centre: bool | None = None
     protected_designations_json: str = "[]"
     nearest_rain_gauge_id: str | None = None
     nearest_tide_station_id: str | None = None
@@ -59,6 +63,41 @@ class Asset(BaseModel):
     wfd_waterbody_name: str | None = None
     hydro_receptor_class: str = "unknown"
     hydro_routing_eligible: bool = False
+    ea_latest_edm_reason: str | None = None
+    ea_latest_edm_reason_raw: str | None = None
+    ea_fault_years: int = 0
+    edm_commission_year: int | None = None
+    edm_commission_cohort: str | None = None
+    edm_commission_label: str | None = None
+    sensor_type: str | None = None
+    sensor_telemetry_mode: str | None = None
+    sensor_manufacturer: str | None = None
+    sensor_model: str | None = None
+    sensor_source: str | None = None
+    consent_receiving_water: str | None = None
+    consent_coord_diff_m: float | None = None
+    consent_source_agency: str | None = None
+    senedd_constituency: str | None = None
+    aonb_names_json: str = "[]"
+
+
+class ConsentedDischarge(BaseModel):
+    """Public register record from EA/NRW Consented Discharges to Controlled Waters with Conditions."""
+
+    permit_ref: str
+    permit_version: str | None = None
+    holder: str | None = None
+    site_name: str | None = None
+    effluent_type: str | None = None
+    receiving_water: str | None = None
+    ngr: str | None = None
+    lat: float | None = None
+    lon: float | None = None
+    dwf_consent_m3d: float | None = None
+    max_flow_m3d: float | None = None
+    issued_date: str | None = None
+    revoked_date: str | None = None
+    source_agency: str = "EA"
 
 
 class EAAnnualReturn(BaseModel):
@@ -83,6 +122,31 @@ class EAAnnualReturn(BaseModel):
     longterm_avg_spills: float | None = None
     ngr_easting: float | None = None
     ngr_northing: float | None = None
+    edm_operation_reason: str | None = None
+    edm_operation_reason_raw: str | None = None
+    edm_operation_action: str | None = None
+    edm_commission_year: int | None = None
+    edm_commission_cohort: str | None = None
+    edm_commission_label: str | None = None
+
+
+class SensorHardwareRecord(BaseModel):
+    """Disclosed EDM sensor/logger hardware record (e.g. from EIR/FOI CSV)."""
+
+    record_uid: str
+    company: str | None = None
+    unique_id: str | None = None
+    permit_ref: str | None = None
+    site_name: str | None = None
+    sensor_type: str
+    raw_sensor_type: str | None = None
+    telemetry_mode: str | None = None
+    manufacturer: str | None = None
+    model: str | None = None
+    mcerts_certified: bool | None = None
+    installed_year: int | None = None
+    source_eir_ref: str | None = None
+    notes: str | None = None
 
 
 class RawSnapshot(BaseModel):
@@ -164,6 +228,37 @@ class EnvMeasurement(BaseModel):
     meta_json: str = "{}"
 
 
+class WWTWFlowObservation(BaseModel):
+    """MCERTS 15-minute or daily WwTW flow telemetry record (FFT, FFW, FTW, daily FE)."""
+
+    asset_uid: str
+    permit_ref: str | None = None
+    stream_type: str  # fft | ffw | ftw | fe_daily
+    sub_catchment: str = "main"
+    timestamp_utc: datetime
+    value: float
+    unit: str = "l_s"  # l_s | m3_d
+    uncertainty_pct: float = 8.0
+    qa_flag: str = "ok"  # ok | dropout | suspect | raw
+    source_eir_ref: str | None = None
+
+
+class WWTWQualitySample(BaseModel):
+    """Paired WwTW Crude Influent / Final Effluent / Receiving Water chemistry sample."""
+
+    sample_uid: str
+    asset_uid: str
+    permit_ref: str | None = None
+    sample_point: str  # crude_influent | final_effluent | storm_overflow | receiving_water
+    sub_catchment: str = "main"
+    timestamp_utc: datetime
+    sampling_mode: str = "unknown"  # grab | composite_24h | unknown
+    determinand: str
+    value: float
+    unit: str = "mg/L"
+    source_ref: str | None = None
+
+
 DUCKDB_DDL = """
 CREATE TABLE IF NOT EXISTS assets (
     asset_uid VARCHAR PRIMARY KEY,
@@ -181,6 +276,10 @@ CREATE TABLE IF NOT EXISTS assets (
     water_type VARCHAR NOT NULL DEFAULT 'unknown',
     asset_type VARCHAR NOT NULL DEFAULT 'cso',
     dwf_consent_m3d DOUBLE,
+    fft_consent_ls DOUBLE,
+    storm_tank_capacity_m3 DOUBLE,
+    uv_disinfection BOOLEAN,
+    tanker_receiving_centre BOOLEAN,
     protected_designations_json VARCHAR NOT NULL DEFAULT '[]',
     nearest_rain_gauge_id VARCHAR,
     nearest_tide_station_id VARCHAR,
@@ -195,7 +294,40 @@ CREATE TABLE IF NOT EXISTS assets (
     wfd_waterbody_id VARCHAR,
     wfd_waterbody_name VARCHAR,
     hydro_receptor_class VARCHAR NOT NULL DEFAULT 'unknown',
-    hydro_routing_eligible BOOLEAN NOT NULL DEFAULT FALSE
+    hydro_routing_eligible BOOLEAN NOT NULL DEFAULT FALSE,
+    ea_latest_edm_reason VARCHAR,
+    ea_latest_edm_reason_raw VARCHAR,
+    ea_fault_years INTEGER NOT NULL DEFAULT 0,
+    edm_commission_year INTEGER,
+    edm_commission_cohort VARCHAR,
+    edm_commission_label VARCHAR,
+    sensor_type VARCHAR,
+    sensor_telemetry_mode VARCHAR,
+    sensor_manufacturer VARCHAR,
+    sensor_model VARCHAR,
+    sensor_source VARCHAR,
+    consent_receiving_water VARCHAR,
+    consent_coord_diff_m DOUBLE,
+    consent_source_agency VARCHAR,
+    senedd_constituency VARCHAR,
+    aonb_names_json VARCHAR NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS consented_discharges (
+    permit_ref VARCHAR PRIMARY KEY,
+    permit_version VARCHAR,
+    holder VARCHAR,
+    site_name VARCHAR,
+    effluent_type VARCHAR,
+    receiving_water VARCHAR,
+    ngr VARCHAR,
+    lat DOUBLE,
+    lon DOUBLE,
+    dwf_consent_m3d DOUBLE,
+    max_flow_m3d DOUBLE,
+    issued_date VARCHAR,
+    revoked_date VARCHAR,
+    source_agency VARCHAR NOT NULL DEFAULT 'EA'
 );
 
 CREATE TABLE IF NOT EXISTS ea_annual_returns (
@@ -218,7 +350,30 @@ CREATE TABLE IF NOT EXISTS ea_annual_returns (
     longterm_avg_spills DOUBLE,
     ngr_easting DOUBLE,
     ngr_northing DOUBLE,
+    edm_operation_reason VARCHAR,
+    edm_operation_reason_raw VARCHAR,
+    edm_operation_action VARCHAR,
+    edm_commission_year INTEGER,
+    edm_commission_cohort VARCHAR,
+    edm_commission_label VARCHAR,
     PRIMARY KEY (unique_id, annual_return_year)
+);
+
+CREATE TABLE IF NOT EXISTS sensor_hardware (
+    record_uid VARCHAR PRIMARY KEY,
+    company VARCHAR,
+    unique_id VARCHAR,
+    permit_ref VARCHAR,
+    site_name VARCHAR,
+    sensor_type VARCHAR NOT NULL,
+    raw_sensor_type VARCHAR,
+    telemetry_mode VARCHAR,
+    manufacturer VARCHAR,
+    model VARCHAR,
+    mcerts_certified BOOLEAN,
+    installed_year INTEGER,
+    source_eir_ref VARCHAR,
+    notes VARCHAR
 );
 
 CREATE TABLE IF NOT EXISTS raw_snapshots (
@@ -339,12 +494,42 @@ CREATE TABLE IF NOT EXISTS asset_river_snap (
     downstream_bw_sf_km DOUBLE
 );
 
+CREATE TABLE IF NOT EXISTS wwtw_flow_timeseries (
+    asset_uid VARCHAR NOT NULL,
+    permit_ref VARCHAR,
+    stream_type VARCHAR NOT NULL,
+    sub_catchment VARCHAR NOT NULL DEFAULT 'main',
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    value DOUBLE NOT NULL,
+    unit VARCHAR NOT NULL DEFAULT 'l_s',
+    uncertainty_pct DOUBLE NOT NULL DEFAULT 8.0,
+    qa_flag VARCHAR NOT NULL DEFAULT 'ok',
+    source_eir_ref VARCHAR,
+    PRIMARY KEY (asset_uid, stream_type, sub_catchment, timestamp_utc)
+);
+
+CREATE TABLE IF NOT EXISTS wwtw_quality_samples (
+    sample_uid VARCHAR PRIMARY KEY,
+    asset_uid VARCHAR NOT NULL,
+    permit_ref VARCHAR,
+    sample_point VARCHAR NOT NULL,
+    sub_catchment VARCHAR NOT NULL DEFAULT 'main',
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    sampling_mode VARCHAR NOT NULL DEFAULT 'unknown',
+    determinand VARCHAR NOT NULL,
+    value DOUBLE NOT NULL,
+    unit VARCHAR NOT NULL DEFAULT 'mg/L',
+    source_ref VARCHAR
+);
+
 CREATE INDEX IF NOT EXISTS idx_obs_asset_time ON monitor_observations(asset_uid, observed_at_utc);
 CREATE INDEX IF NOT EXISTS idx_events_asset_start ON spill_events(asset_uid, start_utc);
 CREATE INDEX IF NOT EXISTS idx_env_station_time ON env_timeseries(station_id, parameter, timestamp_utc);
 CREATE INDEX IF NOT EXISTS idx_river_links_next ON river_links(next_link_id);
 CREATE INDEX IF NOT EXISTS idx_river_links_basin ON river_links(basin_id);
 CREATE INDEX IF NOT EXISTS idx_asset_snap_link ON asset_river_snap(link_id);
+CREATE INDEX IF NOT EXISTS idx_wwtw_flow_asset_time ON wwtw_flow_timeseries(asset_uid, stream_type, timestamp_utc);
+CREATE INDEX IF NOT EXISTS idx_wwtw_qual_asset_time ON wwtw_quality_samples(asset_uid, determinand, timestamp_utc);
 """
 
 

@@ -103,6 +103,76 @@ def reconcile_live_vs_annual(
     return rows
 
 
+def compute_offline_and_potential_pollution(
+    observations: list[dict[str, Any]],
+    max_gap_hours: float = 24.0,
+) -> dict[str, dict[str, Any]]:
+    """Per-asset offline hours and 'potential pollution' hours (offline straight after discharging).
+
+    A monitor that goes OFFLINE (-1) directly after a DISCHARGING (1) observation, with no
+    intervening NOT_DISCHARGING (0), may still be discharging while unobserved. Those offline
+    hours are counted as potential pollution hours. Each interval between consecutive polls is
+    capped at ``max_gap_hours`` so a long polling outage does not inflate totals.
+    """
+    by_asset: dict[str, list[dict[str, Any]]] = {}
+    for obs in observations:
+        by_asset.setdefault(obs["asset_uid"], []).append(obs)
+
+    out: dict[str, dict[str, Any]] = {}
+    for uid, rows in by_asset.items():
+        rows = sorted(rows, key=lambda o: o["observed_at_utc"])
+        offline_h = 0.0
+        pp_h = 0.0
+        interrupts = 0
+        periods: list[dict[str, Any]] = []
+        open_period: dict[str, Any] | None = None
+        last_non_offline: int | None = None
+
+        for i, obs in enumerate(rows):
+            st = int(obs["status_code"])
+            ts: datetime = obs["observed_at_utc"]
+            prev_st = int(rows[i - 1]["status_code"]) if i > 0 else None
+
+            if st == StatusCode.OFFLINE:
+                if open_period is None:
+                    was_dis = last_non_offline == StatusCode.DISCHARGING
+                    if prev_st == StatusCode.DISCHARGING:
+                        interrupts += 1
+                    open_period = {"start": ts, "end": ts, "was_discharging_before": was_dis}
+                if i + 1 < len(rows):
+                    nxt: datetime = rows[i + 1]["observed_at_utc"]
+                    dh = min(max(0.0, (nxt - ts).total_seconds() / 3600.0), max_gap_hours)
+                    offline_h += dh
+                    if open_period["was_discharging_before"]:
+                        pp_h += dh
+                    open_period["end"] = ts + timedelta(hours=dh)
+            else:
+                if open_period is not None:
+                    periods.append(open_period)
+                    open_period = None
+                last_non_offline = st
+
+        if open_period is not None:
+            open_period["ongoing"] = True
+            periods.append(open_period)
+
+        out[uid] = {
+            "offline_hours": round(offline_h, 2),
+            "potential_pollution_hours": round(pp_h, 2),
+            "offline_interrupt_count": interrupts,
+            "offline_periods": [
+                {
+                    "start_utc": p["start"],
+                    "end_utc": None if p.get("ongoing") else p["end"],
+                    "duration_mins": round((p["end"] - p["start"]).total_seconds() / 60.0, 1),
+                    "was_discharging_before": bool(p["was_discharging_before"]),
+                }
+                for p in periods
+            ],
+        }
+    return out
+
+
 def detect_storm_blackouts(
     observations: list[dict[str, Any]],
     hourly_rain_mm: dict[datetime, float],

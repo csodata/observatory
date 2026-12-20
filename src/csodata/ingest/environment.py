@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -15,6 +17,9 @@ EA_FLOOD_ROOT = "https://environment.data.gov.uk/flood-monitoring"
 EA_BWQ_ROOT = "https://environment.data.gov.uk/doc/bathing-water.json"
 OPEN_METEO_ARCHIVE = "https://archive-api.open-meteo.com/v1/archive"
 OPEN_METEO_FORECAST = "https://api.open-meteo.com/v1/forecast"
+MET_OFFICE_UK_RAINFALL_URL = (
+    "https://www.metoffice.gov.uk/pub/data/weather/uk/climate/datasets/Rainfall/date/UK.txt"
+)
 
 
 def _parse_iso_utc(ts: str) -> datetime:
@@ -286,3 +291,86 @@ async def fetch_ea_latest_river_flows(
             )
         )
     return out
+
+
+def parse_met_office_uk_rainfall_txt(
+    text: str,
+    from_year: int = 2020,
+) -> list[dict[str, Any]]:
+    """Parse Met Office HadUK-Grid UK.txt annual rainfall and compute % of 1991-2020 average."""
+    annual_by_year: dict[int, float] = {}
+    header_found = False
+    ann_idx = -1
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        if not header_found:
+            lowered = [p.lower() for p in parts]
+            if "year" in lowered and "ann" in lowered:
+                header_found = True
+                ann_idx = lowered.index("ann")
+            continue
+        try:
+            yr = int(parts[0])
+        except ValueError:
+            continue
+        if ann_idx < 0 or ann_idx >= len(parts):
+            continue
+        val_str = parts[ann_idx]
+        if val_str in ("---", "NA", ""):
+            continue
+        try:
+            annual_by_year[yr] = float(val_str)
+        except ValueError:
+            continue
+
+    lta_vals = [v for y, v in annual_by_year.items() if 1991 <= y <= 2020]
+    if not lta_vals:
+        return []
+    lta_mm = round(sum(lta_vals) / len(lta_vals), 1)
+
+    rows: list[dict[str, Any]] = []
+    for yr in sorted(annual_by_year):
+        if yr < from_year:
+            continue
+        mm = round(annual_by_year[yr], 1)
+        rows.append(
+            {
+                "year": yr,
+                "rainfall_mm": mm,
+                "lta_mm": lta_mm,
+                "pct_of_lta_1991_2020": round((mm / lta_mm) * 100.0, 1) if lta_mm > 0 else None,
+                "source": "Met Office HadUK-Grid (UK annual)",
+            }
+        )
+    return rows
+
+
+async def fetch_met_office_uk_rainfall(
+    client: httpx.AsyncClient,
+    cache_path: Path = Path("data/cache/met_office_uk_rainfall.json"),
+    from_year: int = 2020,
+) -> list[dict[str, Any]]:
+    """Fetch Met Office UK annual rainfall (OGL v3) with local JSON cache fallback."""
+    try:
+        resp = await client.get(MET_OFFICE_UK_RAINFALL_URL, timeout=20.0)
+        resp.raise_for_status()
+        rows = parse_met_office_uk_rainfall_txt(resp.text, from_year=from_year)
+        if rows:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+            return rows
+    except Exception:  # noqa: BLE001
+        pass
+
+    if cache_path.exists():
+        try:
+            data = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+        except Exception:  # noqa: BLE001
+            pass
+    return []

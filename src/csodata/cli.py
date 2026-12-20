@@ -19,9 +19,18 @@ from csodata.analytics.river_transport import (
     export_impacted_river_geojson,
     run_river_transport,
 )
+from csodata.analytics.spatial_and_capacity import run_paper1_supplements
+from csodata.analytics.wwtw_forensics import (
+    build_wwtw_forensics_bundle,
+    run_wwtw_forensics,
+)
 from csodata.export.fair import export_fair_bundle
 from csodata.export.web_bundle import export_web_bundles
 from csodata.ingest.adapters import ADAPTERS
+from csodata.ingest.consents import (
+    sync_ea_consented_discharges,
+    sync_nrw_consented_discharges,
+)
 from csodata.ingest.ea_registry import apply_ea_crosswalk, sync_ea_annual_returns
 from csodata.ingest.environment import (
     enrich_company_environment,
@@ -41,7 +50,15 @@ from csodata.ingest.rivers import (
     ingest_os_open_rivers,
     snap_assets_to_rivers,
 )
+from csodata.ingest.sensors import apply_sensor_crosswalk, import_sensor_csv
 from csodata.ingest.thames_history import backfill_thames_history
+from csodata.ingest.wwtw_flows import (
+    fetch_ea_hydrology_wq_samples,
+    fetch_ea_national_ammonium_sondes,
+    import_ea_dwf_permits,
+    import_mcerts_flow_csv,
+    import_osm_quality_csv,
+)
 from csodata.ml.anomaly import train_and_score_company
 from csodata.storage import LakehouseStore
 from csodata.sync import pull_from_gh_release, sync_to_gh_release, sync_to_s3
@@ -185,10 +202,39 @@ def sync_ea(
                 include_wales_scotland=not england_only,
             )
         )
+        apply_sensor_crosswalk(store)
     console.print(
         f"[green]Synced {stats.rows_stored:,} UK annual return rows; matched {stats.assets_matched:,} "
         f"live assets ({stats.coastal_assets_identified:,} coastal/shellfish).[/green]"
     )
+
+
+@app.command("import-sensors")
+def import_sensors(
+    csv_path: Path = typer.Argument(..., exists=True, readable=True, help="Path to EIR/FOI sensor CSV."),
+    company: str = typer.Option("", "--company", "-c", help="Optional company key (e.g. thames_water)."),
+    source_ref: str = typer.Option("", "--source-ref", help="EIR/FOI reference label."),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Import disclosed CSO sensor/logger hardware CSV (from EIR/FOI) and cross-walk to assets."""
+    with LakehouseStore(data_dir) as store:
+        stats = import_sensor_csv(
+            store,
+            csv_path=csv_path,
+            company=company or None,
+            source_eir_ref=source_ref or None,
+        )
+    console.print(
+        f"[green]Imported {stats.rows_stored:,} sensor records (from {stats.rows_read:,} CSV rows); "
+        f"matched {stats.assets_matched:,} live assets.[/green]"
+    )
+    if stats.by_sensor_type:
+        tbl = Table(title="Imported Sensor Types")
+        tbl.add_column("Canonical Type")
+        tbl.add_column("Count", justify="right")
+        for stype, cnt in stats.by_sensor_type.items():
+            tbl.add_row(stype, f"{cnt:,}")
+        console.print(tbl)
 
 
 @app.command("backfill-thames")
@@ -473,7 +519,7 @@ def model_transport(
             }
             for m in sorted(
                 riv_res.mouth_fluxes.values(), key=lambda x: -x["total_pers_dose"]
-            )[:50]
+            )
         ],
         "top_basins": riv_res.top_basins,
         "bathing_water_attribution": plume_res["bathing_water_attribution"],
@@ -487,6 +533,268 @@ def model_transport(
         f"{plume_res['marine_sources']:,} marine sources "
         f"({plume_res.get('river_mouth_sources', 0)} river mouths + "
         f"{plume_res.get('direct_coastal_sources', 0)} direct coastal)."
+    )
+
+
+@app.command("sync-protected-waters")
+def sync_protected_waters_cmd(
+    max_km: float = typer.Option(2.0, "--max-km", help="Max distance (km) for bathing-water proximity retrofit."),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Fetch EA Bathing Waters + Met Office UK annual rainfall and retrofit unlabelled coastal assets."""
+    import httpx
+
+    from csodata.ingest.environment import fetch_met_office_uk_rainfall
+    from csodata.ingest.protected_waters import (
+        retrofit_bathing_waters_by_proximity,
+        sync_protected_waters,
+    )
+
+    bw_cache = data_dir / "cache" / "protected_waters.json"
+    rain_cache = data_dir / "cache" / "met_office_uk_rainfall.json"
+
+    async def _fetch_all():
+        bw = await sync_protected_waters(cache_path=bw_cache)
+        headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
+        async with httpx.AsyncClient(timeout=25.0, headers=headers, follow_redirects=True) as client:
+            rain = await fetch_met_office_uk_rainfall(client, cache_path=rain_cache)
+        return bw, rain
+
+    bw_items, rain_rows = asyncio.run(_fetch_all())
+    with LakehouseStore(data_dir) as store:
+        retrofitted = retrofit_bathing_waters_by_proximity(store, bw_items, max_km=max_km)
+
+    console.print(
+        f"[green]Protected waters synced:[/green] {len(bw_items):,} bathing waters, "
+        f"{retrofitted:,} coastal/Welsh assets retrofitted (<= {max_km:.1f} km), "
+        f"{len(rain_rows)} Met Office annual rainfall years."
+    )
+
+
+@app.command("import-consents")
+def import_consents_cmd(
+    csv_path: Path = typer.Argument(..., help="Path to EA/NRW Consented Discharges CSV."),
+    agency: str = typer.Option("EA", "--agency", help="Source regulatory agency (EA or NRW)."),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Import EA/NRW Consented Discharges public register CSV and cross-walk onto assets."""
+    from csodata.ingest.consents import import_consents_csv
+
+    with LakehouseStore(data_dir) as store:
+        stats = import_consents_csv(store, csv_path, source_agency=agency)
+    console.print(
+        f"[green]Consents imported:[/green] {stats.records_loaded:,} permits loaded, "
+        f"{stats.assets_matched:,} assets matched, "
+        f"{stats.coord_discrepancies_gt_500m:,} coordinate discrepancies (>500 m)."
+    )
+
+
+@app.command("sync-boundaries")
+def sync_boundaries_cmd(
+    aonb_geojson: Path | None = typer.Option(None, "--aonb-geojson", help="Optional local AONB GeoJSON."),
+    senedd_geojson: Path | None = typer.Option(None, "--senedd-geojson", help="Optional local Senedd GeoJSON."),
+    buffer_m: float = typer.Option(200.0, "--buffer-m", help="AONB boundary buffer in metres."),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Download/load AONB (National Landscapes) and Welsh Senedd boundaries and join onto assets."""
+    from csodata.ingest.boundaries import sync_boundaries
+
+    with LakehouseStore(data_dir) as store:
+        stats = asyncio.run(
+            sync_boundaries(
+                store,
+                cache_dir=data_dir / "cache",
+                aonb_geojson=aonb_geojson,
+                senedd_geojson=senedd_geojson,
+                aonb_buffer_m=buffer_m,
+            )
+        )
+    console.print(
+        f"[green]Boundaries synced:[/green] {stats.aonb_features:,} AONBs ({stats.aonb_assets_matched:,} assets matched <= {buffer_m:.0f} m), "
+        f"{stats.senedd_features:,} Senedd constituencies ({stats.senedd_assets_matched:,} assets matched)."
+    )
+
+
+@app.command("sync-ea-consents")
+def sync_ea_consents_cmd(
+    force: bool = typer.Option(False, "--force", help="Re-download the EA Consented Discharges ZIP."),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Download/extract the official EA Consented Discharges with Conditions archive and cross-walk."""
+    with LakehouseStore(data_dir) as store:
+        stats = sync_ea_consented_discharges(store, force=force)
+    console.print(f"[green]Synced EA consents: {stats}[/green]")
+
+
+@app.command("import-dwf-permits")
+def import_dwf_permits_cmd(
+    csv_path: Path = typer.Argument(..., help="Path to EA Consented Discharges / WwTW permit CSV."),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Import WwTW DWF, FFT (PFR), storm tank capacity, and UV flags onto assets."""
+    with LakehouseStore(data_dir) as store:
+        stats = import_ea_dwf_permits(store, csv_path)
+    console.print(f"[green]Imported WwTW permits: {stats}[/green]")
+
+
+@app.command("import-mcerts")
+def import_mcerts_cmd(
+    csv_path: Path = typer.Argument(..., help="Path to 15-min MCERTS FFT/FFW or daily FE CSV."),
+    asset_uid: str | None = typer.Option(None, "--asset-uid"),
+    permit_ref: str | None = typer.Option(None, "--permit-ref"),
+    stream_type: str = typer.Option("fft", "--stream-type", help="fft | ffw | ftw | fe_daily"),
+    sub_catchment: str = typer.Option("main", "--sub-catchment"),
+    unit: str = typer.Option("l_s", "--unit", help="l_s | m3_d"),
+    source_eir_ref: str | None = typer.Option(None, "--source-eir-ref"),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Import 15-minute MCERTS flow telemetry or daily FE volumes into DuckDB."""
+    with LakehouseStore(data_dir) as store:
+        stats = import_mcerts_flow_csv(
+            store,
+            csv_path,
+            asset_uid=asset_uid,
+            permit_ref=permit_ref,
+            stream_type=stream_type,
+            sub_catchment=sub_catchment,
+            unit=unit,
+            source_eir_ref=source_eir_ref,
+        )
+    console.print(f"[green]Imported MCERTS flows: {stats}[/green]")
+
+
+@app.command("import-osm-samples")
+def import_osm_samples_cmd(
+    csv_path: Path = typer.Argument(..., help="Path to paired Crude Influent / Final Effluent OSM CSV."),
+    asset_uid: str | None = typer.Option(None, "--asset-uid"),
+    permit_ref: str | None = typer.Option(None, "--permit-ref"),
+    source_ref: str | None = typer.Option(None, "--source-ref"),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Import paired Crude Influent and Final Effluent quality samples into DuckDB."""
+    with LakehouseStore(data_dir) as store:
+        stats = import_osm_quality_csv(
+            store,
+            csv_path,
+            asset_uid=asset_uid,
+            permit_ref=permit_ref,
+            source_ref=source_ref,
+        )
+    console.print(f"[green]Imported OSM samples: {stats}[/green]")
+
+
+@app.command("analyze-wwtw")
+def analyze_wwtw_cmd(
+    asset_uid: str = typer.Option(..., "--asset-uid", help="Target WwTW asset_uid."),
+    out_json: Path = typer.Option(Path("data/exports/wwtw_forensics.json"), "--out-json"),
+    out_md: Path = typer.Option(Path("reports/wwtw_forensics.md"), "--out-md"),
+    ro_recovery: float | None = typer.Option(None, "--ro-recovery", help="Optional RO recovery (e.g. 0.75)."),
+    temp_c: float = typer.Option(10.0, "--temp-c", help="Receiving water temperature (degC)."),
+    ph: float = typer.Option(8.1, "--ph", help="Receiving water pH."),
+    salinity_psu: float = typer.Option(33.0, "--salinity-psu", help="Receiving water salinity (PSU)."),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Run hardened WwTW forensics (Q90 DWF, FFT<PFR early spills, efficacy, NH3, RO)."""
+    with LakehouseStore(data_dir) as store:
+        res = run_wwtw_forensics(
+            store,
+            asset_uid,
+            out_json=out_json,
+            out_md=out_md,
+            ro_recovery=ro_recovery,
+            temp_c=temp_c,
+            ph=ph,
+            salinity_psu=salinity_psu,
+        )
+    console.print(f"[green]WwTW forensics complete for {res['asset']['asset_uid']}[/green]")
+
+
+@app.command("analyze-spatial-capacity")
+def analyze_spatial_capacity_cmd(
+    out_json: Path = typer.Option(Path("data/exports/paper1_spatial_capacity.json"), "--out-json"),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Compute UK Global Moran's I, LISA hotspots, and WwTW DWF capacity statistics for Paper 1."""
+    with LakehouseStore(data_dir) as store:
+        res = run_paper1_supplements(store, out_json=out_json)
+    m = res["spatial_autocorrelation"]["global_morans_i_log1p_hours"]
+    d = res["dwf_capacity_covariates"]["wwtw_with_dwf"]
+    console.print(
+        f"[green]Spatial & capacity analysis complete:[/green] "
+        f"Moran I(log1p)={m['morans_i']} (z={m['z_score']}, p={m['p_value']}, n={m['n']:,}); "
+        f"WwTW DWF n={d['n']:,} (rho={d['spearman_rho_hours']}, p={d['p_value_hours']})"
+    )
+
+
+@app.command("sync-nrw-consents")
+def sync_nrw_consents_cmd(
+    force: bool = typer.Option(False, "--force", help="Re-download NRW DataMapWales permits CSV."),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Download/import NRW Wales Water Company consented discharges and cross-walk."""
+    with LakehouseStore(data_dir) as store:
+        stats = sync_nrw_consented_discharges(store, force=force)
+    console.print(f"[green]Synced NRW consents: {stats}[/green]")
+
+
+@app.command("sync-national-wq")
+def sync_national_wq_cmd(
+    max_stations: int = typer.Option(40, "--max-stations"),
+    limit: int = typer.Option(50, "--limit"),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Fetch national EA Hydrology continuous ammonium sonde readings across England."""
+    import httpx
+
+    async def _run():
+        headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
+        async with httpx.AsyncClient(timeout=30.0, headers=headers, follow_redirects=True) as client:
+            return await fetch_ea_national_ammonium_sondes(
+                client, max_stations=max_stations, limit_per_measure=limit
+            )
+
+    stations, samples = asyncio.run(_run())
+    with LakehouseStore(data_dir) as store:
+        inserted = store.upsert_wwtw_samples(samples)
+    console.print(
+        f"[green]Synced {len(stations)} national EA ammonium sondes ({inserted:,} readings).[/green]"
+    )
+
+
+@app.command("sync-solent-wq")
+def sync_solent_wq_cmd(
+    lat: float = typer.Option(50.835, "--lat"),
+    lon: float = typer.Option(-0.99, "--lon"),
+    dist_km: float = typer.Option(15.0, "--dist-km"),
+    limit: int = typer.Option(100, "--limit"),
+    out_json: Path = typer.Option(Path("data/exports/wwtw_forensics.json"), "--out-json"),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Fetch EA Hydrology continuous WQ sondes near Langstone/Chichester Harbours and build forensics JSON."""
+    import json
+
+    import httpx
+
+    async def _run():
+        headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
+        async with httpx.AsyncClient(timeout=30.0, headers=headers, follow_redirects=True) as client:
+            return await fetch_ea_hydrology_wq_samples(
+                client, lat=lat, lon=lon, dist_km=dist_km, limit_per_measure=limit
+            )
+
+    stations, samples = asyncio.run(_run())
+    cache_path = data_dir / "cache" / "solent_hydrology_wq_stations.json"
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    cache_path.write_text(json.dumps(stations, indent=2), encoding="utf-8")
+
+    with LakehouseStore(data_dir) as store:
+        inserted = store.upsert_wwtw_samples(samples)
+        bundle = build_wwtw_forensics_bundle(
+            store, solent_stations=stations, out_json=out_json
+        )
+    console.print(
+        f"[green]Synced {len(stations)} Solent WQ sondes ({inserted:,} readings) -> {out_json} "
+        f"(DWF-matched UK assets: {bundle['national_dwf_summary']['assets_with_dwf_consent']:,})[/green]"
     )
 
 

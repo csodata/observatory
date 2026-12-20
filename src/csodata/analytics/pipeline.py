@@ -13,6 +13,7 @@ import httpx
 
 from csodata.analytics.audit import (
     compute_ea_12_24_spills,
+    compute_offline_and_potential_pollution,
     detect_storm_blackouts,
     reconcile_live_vs_annual,
 )
@@ -424,6 +425,49 @@ def run_forensic_analysis(
         }
     reconciled = reconcile_live_vs_annual(live_dict, ann_dict)
 
+    # Offline & potential pollution (offline-while-discharging) across all monitor_observations
+    all_obs_df = store.query_df(
+        """
+        SELECT o.asset_uid, o.observed_at_utc, o.status_code, a.company
+        FROM monitor_observations o
+        JOIN assets a ON o.asset_uid = a.asset_uid
+        WHERE a.asset_uid NOT LIKE 'southern_water_legacy:%'
+        ORDER BY o.asset_uid, o.observed_at_utc
+        """
+    )
+    obs_records = [
+        {
+            "asset_uid": r["asset_uid"],
+            "observed_at_utc": ensure_utc(r["observed_at_utc"]),
+            "status_code": r["status_code"],
+        }
+        for r in all_obs_df.to_dicts()
+        if r.get("observed_at_utc") is not None
+    ]
+    uid_to_company = {r["asset_uid"]: r["company"] for r in all_obs_df.to_dicts()}
+    offline_stats = compute_offline_and_potential_pollution(obs_records)
+    by_company_offline: dict[str, dict[str, Any]] = {}
+    total_offline_h = 0.0
+    total_pp_h = 0.0
+    total_interrupts = 0
+    for uid, st_info in offline_stats.items():
+        oh = float(st_info["offline_hours"])
+        pph = float(st_info["potential_pollution_hours"])
+        ic = int(st_info["offline_interrupt_count"])
+        if oh == 0.0 and pph == 0.0 and ic == 0:
+            continue
+        total_offline_h += oh
+        total_pp_h += pph
+        total_interrupts += ic
+        comp = uid_to_company.get(uid, "unknown")
+        cb = by_company_offline.setdefault(
+            comp,
+            {"offline_hours": 0.0, "potential_pollution_hours": 0.0, "offline_interrupts": 0},
+        )
+        cb["offline_hours"] = round(cb["offline_hours"] + oh, 2)
+        cb["potential_pollution_hours"] = round(cb["potential_pollution_hours"] + pph, 2)
+        cb["offline_interrupts"] += ic
+
     summary = {
         "generated_at_utc": now_utc.isoformat(),
         "total_live_assets": int(ea_cov[0] or 0),
@@ -436,6 +480,10 @@ def run_forensic_analysis(
         "coastal_events_spanning_full_tidal_cycle": coastal_multi_cycle,
         "storm_blackouts_detected": len(blackouts),
         "reconciled_assets_count": len(reconciled),
+        "total_offline_hours": round(total_offline_h, 2),
+        "total_potential_pollution_hours": round(total_pp_h, 2),
+        "offline_while_discharging_events": total_interrupts,
+        "by_company_offline": by_company_offline,
     }
 
     if out_json is not None:

@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from csodata.analytics.coastal_plume import (
+    _coalesce_puffs_for_export,
     okubo_sigma_m,
     simulate_coastal_plumes,
     tidal_velocity_vector,
@@ -110,3 +111,166 @@ def test_unified_coastal_and_river_mouth_plumes(tmp_path: Path) -> None:
         assert abs(bw["direct_coastal_pct"] + bw["inland_river_pct"] - 100.0) < 0.2
         assert bw["direct_coastal_pct"] > 0.0
         assert bw["inland_river_pct"] > 0.0
+
+
+def test_small_sources_not_starved_by_large_rivers(tmp_path: Path) -> None:
+    t0 = datetime(2026, 12, 16, 0, 0, tzinfo=UTC)
+    n_hours = 36
+    timestamps = [(t0 + timedelta(hours=i)).isoformat() for i in range(n_hours)]
+
+    with LakehouseStore(tmp_path) as store:
+        store.conn.execute(
+            "INSERT INTO river_nodes VALUES ('land_n', 450000.0, 110000.0, 50.88, -1.29, 'source', FALSE)"
+        )
+        store.upsert_assets(
+            [
+                Asset(
+                    asset_uid="coast:solent1",
+                    company="southern_water",
+                    source_asset_id="sc1",
+                    site_name="Solent Direct CSO",
+                    lat=50.78,
+                    lon=-1.18,
+                    osgb_easting=458000.0,
+                    osgb_northing=98200.0,
+                    hydro_receptor_class="coastal_sea",
+                    hydro_routing_eligible=False,
+                )
+            ]
+        )
+        store.upsert_spill_events(
+            [
+                SpillEvent(
+                    event_uid="ev_solent",
+                    asset_uid="coast:solent1",
+                    start_utc=t0,
+                    end_utc=t0 + timedelta(hours=35),
+                    duration_mins=2100.0,
+                )
+            ]
+        )
+
+        riv_res = RiverTransportResult(
+            timestamps=timestamps,
+            reach_bact={},
+            reach_pers={},
+            reach_spillers={},
+            reach_cum_pers={},
+            reach_contributors={},
+            mouth_fluxes={
+                "huge_river": {
+                    "outlet_node_id": "huge_river",
+                    "basin_id": "huge_river",
+                    "basin_name": "Huge River",
+                    "easting": 250000.0,
+                    "northing": 200000.0,
+                    "lat": 51.68,
+                    "lon": -4.17,
+                    "bact_flux": [25.0 for _ in range(n_hours)],
+                    "pers_flux": [30.0 for _ in range(n_hours)],
+                    "max_spillers": 25,
+                    "total_pers_dose": 30.0 * n_hours,
+                    "top_contributors": [],
+                },
+                "small_meon": {
+                    "outlet_node_id": "small_meon",
+                    "basin_id": "small_meon",
+                    "basin_name": "River Meon",
+                    "easting": 453430.0,
+                    "northing": 102358.0,
+                    "lat": 50.8183,
+                    "lon": -1.2429,
+                    "bact_flux": [0.5 if i >= n_hours - 4 else 0.0 for i in range(n_hours)],
+                    "pers_flux": [0.8 if i >= n_hours - 4 else 0.0 for i in range(n_hours)],
+                    "max_spillers": 1,
+                    "total_pers_dose": 3.2,
+                    "top_contributors": [],
+                },
+            },
+            annual_2025={},
+            top_basins=[],
+            gauges_matched=0,
+            events_modeled=2,
+        )
+
+        # Even with a tight export cap of 20 puffs/frame, both small river and direct coastal remain
+        res = simulate_coastal_plumes(store, riv_res, fetch_live_marine=False, max_puffs_per_frame=20)
+        last_frame = res["puff_frames"][-1]
+        assert len(last_frame) > 0
+        near_small_river = [
+            p for p in last_frame if p[5] == 1 and 50.6 <= p[1] <= 51.0 and -1.6 <= p[0] <= -0.9
+        ]
+        near_direct_cso = [
+            p for p in last_frame if p[5] == 0 and 50.6 <= p[1] <= 51.0 and -1.6 <= p[0] <= -0.9
+        ]
+        assert len(near_small_river) > 0
+        assert len(near_direct_cso) > 0
+
+
+def test_land_mask_keeps_narrow_strait_open_and_advects(tmp_path: Path) -> None:
+    t0 = datetime(2026, 12, 19, 0, 0, tzinfo=UTC)
+    n_hours = 8
+    timestamps = [(t0 + timedelta(hours=i)).isoformat() for i in range(n_hours)]
+
+    with LakehouseStore(tmp_path) as store:
+        # North shore (N=104000..108000) and South shore (N=94000..98000) separated by a 4 km strait
+        for x in range(450000, 460000, 1000):
+            for y in (104000, 105000, 106000, 96000, 97000, 98000):
+                store.conn.execute(
+                    "INSERT INTO river_nodes VALUES (?, ?, ?, 50.8, -1.2, 'source', FALSE)",
+                    [f"n_{x}_{y}", float(x), float(y)],
+                )
+        # Sea outlet on the north shore edge
+        store.conn.execute(
+            "INSERT INTO river_nodes VALUES ('strait_out', 454500.0, 103200.0, 50.825, -1.227, 'outlet', TRUE)"
+        )
+
+        riv_res = RiverTransportResult(
+            timestamps=timestamps,
+            reach_bact={},
+            reach_pers={},
+            reach_spillers={},
+            reach_cum_pers={},
+            reach_contributors={},
+            mouth_fluxes={
+                "strait_out": {
+                    "outlet_node_id": "strait_out",
+                    "basin_id": "strait_out",
+                    "basin_name": "Strait River",
+                    "easting": 454500.0,
+                    "northing": 103200.0,
+                    "lat": 50.825,
+                    "lon": -1.227,
+                    "bact_flux": [1.0 if i == 0 else 0.0 for i in range(n_hours)],
+                    "pers_flux": [1.0 if i == 0 else 0.0 for i in range(n_hours)],
+                    "max_spillers": 1,
+                    "total_pers_dose": 1.0,
+                    "top_contributors": [],
+                }
+            },
+            annual_2025={},
+            top_basins=[],
+            gauges_matched=0,
+            events_modeled=1,
+        )
+
+        res = simulate_coastal_plumes(store, riv_res, fetch_live_marine=False)
+        p0 = res["puff_frames"][0][0]
+        p_end = res["puff_frames"][-1][0]
+        # Puff should advect away from its initial position rather than being frozen on land
+        assert (p0[0], p0[1]) != (p_end[0], p_end[1])
+
+
+def test_coalesce_preserves_mass_and_source_type() -> None:
+    puffs = [
+        [453400.0, 102300.0, 0.8, 1.0, 0.5, 1, 1.0, 0.0, 0.0, -1.0, 51, -1, 0],
+        [453800.0, 102500.0, 0.4, 2.0, 2.5, 1, 1.0, 0.0, 0.0, -1.0, 51, -1, 0],
+        [453500.0, 102400.0, 0.9, 1.5, 1.0, 0, 1.0, 0.0, 0.0, -1.0, 51, -1, 1],
+    ]
+    merged = _coalesce_puffs_for_export(puffs, bin_m=1500.0)
+    assert len(merged) == 2
+    by_rm = {m[5]: m for m in merged}
+    assert abs(by_rm[1][3] - 1.2) < 1e-9
+    assert abs(by_rm[1][4] - 3.0) < 1e-9
+    assert abs(by_rm[0][3] - 0.9) < 1e-9
+    assert abs(by_rm[0][4] - 1.5) < 1e-9
