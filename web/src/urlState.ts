@@ -36,7 +36,6 @@ export interface LiveUrlState {
   showRivers: boolean;
   showPlumes: boolean;
   showPuffRings: boolean;
-  showRadar: boolean;
   showProtectedWaters: boolean;
   showTimelineRain: boolean;
   tracerMode: TracerMode;
@@ -177,7 +176,6 @@ export function createDefaultLiveState(): LiveUrlState {
     showRivers: true,
     showPlumes: true,
     showPuffRings: false,
-    showRadar: false,
     showProtectedWaters: false,
     showTimelineRain: true,
     tracerMode: "persistent",
@@ -384,7 +382,6 @@ export function parseRoute(hash: string): ParsedRoute {
     if (params.get("rivers") === "0") live.showRivers = false;
     if (params.get("plumes") === "0") live.showPlumes = false;
     if (params.get("puffs") === "1") live.showPuffRings = true;
-    if (params.get("radar") === "1") live.showRadar = true;
     if (params.get("pw") === "1") live.showProtectedWaters = true;
     if (params.get("train") === "0") live.showTimelineRain = false;
     else if (params.get("train") === "1") live.showTimelineRain = true;
@@ -510,7 +507,6 @@ export function serializeRoute(tab: TabId, state: FullRouteState): string {
     if (!l.showRivers) qs.set("rivers", "0");
     if (!l.showPlumes) qs.set("plumes", "0");
     if (l.showPuffRings) qs.set("puffs", "1");
-    if (l.showRadar) qs.set("radar", "1");
     if (l.showProtectedWaters) qs.set("pw", "1");
     if (!l.showTimelineRain) qs.set("train", "0");
 

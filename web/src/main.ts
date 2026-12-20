@@ -34,7 +34,6 @@ import { renderPlacesView } from "./entities";
 import { copyCitation, downloadSvgChartAsPng } from "./exportUtils";
 import { ObservatoryMap, type FilterResult } from "./map";
 import { closePopover, explainBtn, initPopovers, openCustomPopover } from "./popover";
-import { RainRadarController } from "./radar";
 import {
   PlaceSearchIndex,
   computeNearbySummary,
@@ -121,7 +120,6 @@ const historyShardCache = new Map<string, CompanyHistoryShard | null>();
 let drawerDurationTimer: number | null = null;
 let drawerOverlapping: OutfallProps[] = [];
 const placeSearchIndex = new PlaceSearchIndex();
-const radarController = new RainRadarController();
 const riverMouthById = new Map<string, TransportTimeline["river_mouths"][number]>();
 let currentFrameIdx = 0;
 let currentTracerMode: TracerMode = "persistent";
@@ -2657,7 +2655,6 @@ async function boot(): Promise<void> {
   let showRivers = initialRoute.live.showRivers;
   let showPlumes = initialRoute.live.showPlumes;
   let showPuffRings = initialRoute.live.showPuffRings;
-  let showRadar = initialRoute.live.showRadar;
   let showProtectedWaters = initialRoute.live.showProtectedWaters;
   let showTimelineRain = initialRoute.live.showTimelineRain;
   currentTracerMode = initialRoute.live.tracerMode;
@@ -2686,7 +2683,6 @@ async function boot(): Promise<void> {
     showRivers,
     showPlumes,
     showPuffRings,
-    showRadar,
     showProtectedWaters,
     showTimelineRain,
     tracerMode: currentTracerMode,
@@ -2972,7 +2968,6 @@ async function boot(): Promise<void> {
       syncFlagBtn("toggle-rivers", showRivers);
       syncFlagBtn("toggle-plumes", showPlumes);
       syncFlagBtn("toggle-puff-rings", showPuffRings);
-      syncFlagBtn("toggle-radar", showRadar);
       syncFlagBtn("toggle-protected-waters", showProtectedWaters);
       syncFlagBtn("toggle-timeline-rain", showTimelineRain);
       document.getElementById("legend-protected-group")?.classList.toggle("hidden", !showProtectedWaters);
@@ -3217,72 +3212,6 @@ async function boot(): Promise<void> {
       void syncTimelineRainLayer();
     }
 
-    // RainViewer live precipitation radar overlay (synced to the single main timeline)
-    const radarBar = document.getElementById("radar-bar");
-    const radarTimeEl = document.getElementById("radar-time");
-    const radarNoteEl = document.getElementById("radar-note");
-    const syncRadarFrame = () => {
-      const frame = radarController.getCurrentFrame();
-      if (radarTimeEl) {
-        radarTimeEl.textContent = frame ? radarController.formatCurrentTime() : "—";
-      }
-      map.setRadarTileUrl(showRadar && frame ? frame.tileUrl : null);
-    };
-    const syncRadarToTimeline = (isoTs: string | undefined) => {
-      if (!showRadar) return;
-      const frames = radarController.getFrames();
-      if (!frames.length || !isoTs) return;
-      const targetMs = Date.parse(isoTs);
-      if (!Number.isFinite(targetMs)) return;
-      let bestIdx = frames.length - 1;
-      let bestDiff = Infinity;
-      for (let i = 0; i < frames.length; i++) {
-        const diff = Math.abs(frames[i].timeSec * 1000 - targetMs);
-        if (diff < bestDiff) {
-          bestDiff = diff;
-          bestIdx = i;
-        }
-      }
-      const matchedWindow = bestDiff <= 45 * 60 * 1000;
-      radarController.setFrameIdx(matchedWindow ? bestIdx : frames.length - 1);
-      syncRadarFrame();
-      if (radarNoteEl) {
-        radarNoteEl.textContent = matchedWindow
-          ? "(matched to timeline)"
-          : "(latest live 2 h radar — outside replay window)";
-      }
-    };
-    const syncRadarLayer = async () => {
-      const btn = document.getElementById("toggle-radar");
-      btn?.classList.toggle("active", showRadar);
-      btn?.setAttribute("aria-pressed", String(showRadar));
-      if (!showRadar) {
-        radarBar?.classList.add("hidden");
-        map.setRadarTileUrl(null);
-        return;
-      }
-      radarBar?.classList.remove("hidden");
-      if (radarTimeEl) radarTimeEl.textContent = "Loading radar…";
-      const { frames, error } = await radarController.ensureLoaded();
-      if (error || frames.length === 0) {
-        if (radarTimeEl) radarTimeEl.textContent = error ?? "Unavailable";
-        map.setRadarTileUrl(null);
-        return;
-      }
-      syncRadarFrame();
-      if (loadedTimeline && currentTracerMode !== "annual_2025") {
-        syncRadarToTimeline(loadedTimeline.timestamps[currentFrameIdx]);
-      }
-    };
-    document.getElementById("toggle-radar")?.addEventListener("click", () => {
-      showRadar = !showRadar;
-      void syncRadarLayer();
-      scheduleUrlSync(true);
-    });
-    if (showRadar) {
-      void syncRadarLayer();
-    }
-
     // Accessible place / postcode combobox + Locate me + 3 km nearby summary
     const searchList = document.getElementById("place-search-list");
     const nearbyPill = document.getElementById("nearby-summary-pill");
@@ -3502,7 +3431,6 @@ async function boot(): Promise<void> {
       showRivers = live.showRivers;
       showPlumes = live.showPlumes;
       showPuffRings = live.showPuffRings;
-      showRadar = live.showRadar;
       showProtectedWaters = live.showProtectedWaters;
       showTimelineRain = live.showTimelineRain;
       currentTracerMode = live.tracerMode;
@@ -3522,7 +3450,6 @@ async function boot(): Promise<void> {
       } else {
         syncTransport();
       }
-      void syncRadarLayer();
       void syncProtectedWatersLayer();
       void syncTimelineRainLayer();
       update(false);
@@ -3550,10 +3477,8 @@ async function boot(): Promise<void> {
 
     bootHydrating = false;
 
-    // Wire minimizable Key dock state (collapsed by default on narrow viewports so dock stays <30% of map)
+    // Wire minimizable Key (top-right, minimized by default on all viewports)
     const narrowMapMq = window.matchMedia("(max-width: 768px)");
-    const legendStoreKey = () =>
-      narrowMapMq.matches ? "csodata-legend-min-mobile" : "csodata-legend-min";
     const scrubberStoreKey = () =>
       narrowMapMq.matches ? "csodata-scrubber-min-mobile" : "csodata-scrubber-min";
     const legendEl = document.getElementById("map-legend");
@@ -3565,15 +3490,15 @@ async function boot(): Promise<void> {
       if (caret) caret.textContent = min ? "+" : "−";
       if (persist) {
         try {
-          localStorage.setItem(legendStoreKey(), min ? "1" : "0");
+          localStorage.setItem("csodata-legend-min-v2", min ? "1" : "0");
         } catch {
           // ignore storage restrictions
         }
       }
     };
-    let legendMin = narrowMapMq.matches;
+    let legendMin = true;
     try {
-      const storedLegend = localStorage.getItem(legendStoreKey());
+      const storedLegend = localStorage.getItem("csodata-legend-min-v2");
       if (storedLegend !== null) legendMin = storedLegend === "1";
     } catch {
       // ignore storage restrictions
@@ -3582,12 +3507,6 @@ async function boot(): Promise<void> {
     legendToggleBtn?.addEventListener("click", () => {
       legendMin = !legendMin;
       applyLegendMinimized(legendMin, true);
-    });
-    narrowMapMq.addEventListener("change", (ev) => {
-      if (ev.matches && !legendMin) {
-        legendMin = true;
-        applyLegendMinimized(true, false);
-      }
     });
 
     // Load hydrological receptor summary, river network, and transport timeline asynchronously
@@ -3743,9 +3662,6 @@ async function boot(): Promise<void> {
               cumulative: cumulativeMode,
               frameIdx: currentFrameIdx,
             });
-            if (currentTracerMode !== "annual_2025") {
-              syncRadarToTimeline(timeline.timestamps[currentFrameIdx]);
-            }
             if (syncUrl) {
               scheduleUrlSync(immediateUrl);
             }

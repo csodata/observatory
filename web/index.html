@@ -455,19 +455,6 @@
                 >i</button>
               </span>
               <span class="chip-wrap">
-                <button type="button" class="chip" id="toggle-radar" aria-pressed="false">
-                  <span>Rain radar</span>
-                </button>
-                <button
-                  type="button"
-                  class="explain-btn"
-                  data-explain-key="rain_radar_overlay"
-                  aria-haspopup="dialog"
-                  aria-expanded="false"
-                  aria-label="Explain Live precipitation radar"
-                >i</button>
-              </span>
-              <span class="chip-wrap">
                 <button type="button" class="chip" id="toggle-protected-waters" aria-pressed="false">
                   <span>Bathing &amp; shellfish</span>
                 </button>
@@ -551,107 +538,102 @@
 
           <aside id="drawer" class="drawer hidden" role="region" aria-label="Outfall details"></aside>
 
-          <div id="map-dock" class="map-dock" aria-label="Map key and timeline controls">
-            <section id="map-legend" class="map-legend" aria-label="Map key">
-              <div class="dock-head">
+          <section id="map-legend" class="map-legend is-minimized" aria-label="Map key">
+            <div class="dock-head">
+              <button
+                type="button"
+                id="toggle-legend"
+                class="dock-toggle"
+                aria-expanded="false"
+                aria-controls="legend-body"
+                title="Minimize or expand map key"
+              >
+                <span class="dock-title">Key</span>
+                <span class="dock-caret" aria-hidden="true">+</span>
+              </button>
+              <button
+                type="button"
+                class="explain-btn dock-info"
+                data-explain-key="map_dock_controls"
+                aria-haspopup="dialog"
+                aria-expanded="false"
+                aria-label="Explain Key and Timeline"
+              >i</button>
+            </div>
+            <div id="legend-body" class="legend-body">
+              <div class="legend-group-head">
+                <span>Monitors (observed)</span>
+              </div>
+              <div class="legend-row">
+                <span class="legend-dot" style="background:var(--red);border:1.5px solid #fee2e2"></span>
+                <span>Active discharge</span>
+              </div>
+              <div class="legend-row">
+                <span class="legend-dot" style="background:var(--amber)"></span>
+                <span>Recent &le;48 h</span>
+              </div>
+              <div class="legend-row">
+                <span class="legend-dot" style="background:var(--status-idle)"></span>
+                <span>Not discharging</span>
+              </div>
+              <div class="legend-row">
+                <span class="legend-dot legend-dot-ring" style="border-color:var(--purple)"></span>
+                <span>Offline / no data</span>
+              </div>
+              <div class="legend-row">
+                <span class="legend-dot legend-cluster-dot"></span>
+                <span>Clustered monitors</span>
                 <button
                   type="button"
-                  id="toggle-legend"
-                  class="dock-toggle"
-                  aria-expanded="true"
-                  aria-controls="legend-body"
-                  title="Minimize or expand map key"
-                >
-                  <span class="dock-title">Key</span>
-                  <span class="dock-caret" aria-hidden="true">&minus;</span>
-                </button>
-                <button
-                  type="button"
-                  class="explain-btn dock-info"
-                  data-explain-key="map_dock_controls"
+                  class="explain-btn"
+                  data-explain-key="map_clusters"
                   aria-haspopup="dialog"
                   aria-expanded="false"
-                  aria-label="Explain Key and Timeline Dock"
+                  aria-label="Explain Clustered Monitors"
                 >i</button>
               </div>
-              <div id="legend-body" class="legend-body">
+              <div class="legend-group-head">
+                <span>Model estimates (72 h)</span>
+                <button
+                  type="button"
+                  class="explain-btn"
+                  data-explain-key="coastal_plume_model"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-label="Explain Model estimates"
+                >i</button>
+              </div>
+              <div class="legend-row">
+                <span class="legend-line legend-line-model"></span>
+                <span>River load</span>
+              </div>
+              <div class="legend-row">
+                <span class="legend-dot legend-plume-swatch"></span>
+                <span>Coastal plume</span>
+              </div>
+              <div class="legend-ramp-bar" aria-hidden="true"></div>
+              <div class="legend-ramp-labels">
+                <span>Low</span>
+                <span>Relative CSO-hour index</span>
+                <span>High</span>
+              </div>
+              <div id="legend-protected-group" class="hidden">
                 <div class="legend-group-head">
-                  <span>Monitors (observed)</span>
+                  <span>Protected waters (reported)</span>
                 </div>
                 <div class="legend-row">
-                  <span class="legend-dot" style="background:var(--red);border:1.5px solid #fee2e2"></span>
-                  <span>Active discharge</span>
+                  <span class="legend-dot legend-dot-bathing"></span>
+                  <span>Bathing water</span>
                 </div>
                 <div class="legend-row">
-                  <span class="legend-dot" style="background:var(--amber)"></span>
-                  <span>Recent &le;48 h</span>
-                </div>
-                <div class="legend-row">
-                  <span class="legend-dot" style="background:var(--status-idle)"></span>
-                  <span>Not discharging</span>
-                </div>
-                <div class="legend-row">
-                  <span class="legend-dot legend-dot-ring" style="border-color:var(--purple)"></span>
-                  <span>Offline / no data</span>
-                </div>
-                <div class="legend-row">
-                  <span class="legend-dot legend-cluster-dot"></span>
-                  <span>Clustered monitors</span>
-                  <button
-                    type="button"
-                    class="explain-btn"
-                    data-explain-key="map_clusters"
-                    aria-haspopup="dialog"
-                    aria-expanded="false"
-                    aria-label="Explain Clustered Monitors"
-                  >i</button>
-                </div>
-                <div class="legend-group-head">
-                  <span>Model estimates (72 h)</span>
-                  <button
-                    type="button"
-                    class="explain-btn"
-                    data-explain-key="coastal_plume_model"
-                    aria-haspopup="dialog"
-                    aria-expanded="false"
-                    aria-label="Explain Model estimates"
-                  >i</button>
-                </div>
-                <div class="legend-row">
-                  <span class="legend-line legend-line-model"></span>
-                  <span>River load</span>
-                </div>
-                <div class="legend-row">
-                  <span class="legend-dot legend-plume-swatch"></span>
-                  <span>Coastal plume</span>
-                </div>
-                <div class="legend-ramp-bar" aria-hidden="true"></div>
-                <div class="legend-ramp-labels">
-                  <span>Low</span>
-                  <span>Relative CSO-hour index</span>
-                  <span>High</span>
-                </div>
-                <div id="legend-protected-group" class="hidden">
-                  <div class="legend-group-head">
-                    <span>Protected waters (reported)</span>
-                  </div>
-                  <div class="legend-row">
-                    <span class="legend-dot legend-dot-bathing"></span>
-                    <span>Bathing water</span>
-                  </div>
-                  <div class="legend-row">
-                    <span class="legend-dot legend-dot-shellfish"></span>
-                    <span>Shellfish water</span>
-                  </div>
+                  <span class="legend-dot legend-dot-shellfish"></span>
+                  <span>Shellfish water</span>
                 </div>
               </div>
-            </section>
+            </div>
+          </section>
 
-            <section id="radar-bar" class="radar-bar hidden" role="status" aria-live="polite" aria-label="Live precipitation radar status">
-              <strong>Rain radar</strong>
-              <span id="radar-time" class="scrubber-time">&mdash;</span>
-              <span id="radar-note" class="muted-inline">(synced to timeline within live 2 h window)</span>
-            </section>
+          <div id="map-dock" class="map-dock" aria-label="Map timeline controls">
 
             <section id="time-scrubber" class="time-scrubber hidden" role="region" aria-label="Pollution transport timeline">
               <div class="scrubber-head">
@@ -860,13 +842,13 @@
               </p>
             </article>
             <article class="info-card" id="method-rainfall-context">
-              <h3>9. Precipitation Radar &amp; Met Office Annual Rainfall Context</h3>
+              <h3>9. Synchronised Rainfall &amp; Met Office Annual Rainfall Context</h3>
               <p>
-                The live map offers an optional 2-hour precipitation radar overlay from RainViewer
-                (10-minute intervals, rendered below all observed monitor points). Multi-year UK
-                trends are paired with the official Met Office HadUK-Grid annual UK rainfall series
-                expressed as a percentage of the 1991&ndash;2020 30-year baseline (OGL v3), so drier
-                years such as 2025 are not misread as infrastructure improvement.
+                The 72-hour replay pairs modelled river and coastal transport with hourly gridded
+                rainfall (<code>rainfall_timeline.json</code>). Multi-year UK trends are paired with
+                the official Met Office HadUK-Grid annual UK rainfall series expressed as a
+                percentage of the 1991&ndash;2020 30-year baseline (OGL v3), so drier years such as
+                2025 are not misread as infrastructure improvement.
               </p>
             </article>
             <article class="info-card" id="method-protected-waters">

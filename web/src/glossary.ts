@@ -347,16 +347,6 @@ export const GLOSSARY = {
       "Shows 'Undisclosed (EIR required)' until a WaSC hardware inventory CSV is imported.",
     methodAnchor: "method-sensors",
   },
-  rain_radar_overlay: {
-    title: "Live precipitation radar",
-    summary:
-      "Recent weather radar frames over the last 2 hours (10-minute intervals) from RainViewer, shown below monitor points so you can check whether active discharges coincide with current rain.",
-    formula:
-      "Observed radar tiles from RainViewer public API (`weather-maps.json`), 13 frames spanning 120 minutes prior to load.",
-    caveat:
-      "Radar reflects precipitation aloft rather than ground gauge totals; absence of radar echo does not prove dry conditions without checking local rain gauges.",
-    methodAnchor: "method-rainfall-context",
-  },
   uk_annual_rainfall: {
     title: "UK annual rainfall (% of 1991–2020 average)",
     summary:

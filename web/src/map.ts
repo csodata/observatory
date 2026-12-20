@@ -48,8 +48,6 @@ const PATH_MOUTH = "path-to-sea-mouth";
 const PLUME_HEAT = "coastal-plumes-heat";
 const PLUME_PUFFS = "coastal-plumes-puffs";
 const PLUME_HIT = "coastal-plumes-hit";
-const RAIN_RADAR_SRC = "rain-radar-src";
-const RAIN_RADAR_LAYER = "rain-radar-layer";
 const PROTECTED_WATERS_SRC = "protected-waters-src";
 const PROTECTED_WATERS_LAYER = "protected-waters-layer";
 const SEARCH_PIN_SRC = "search-pin-src";
@@ -174,7 +172,6 @@ export class ObservatoryMap {
   private plumePopup: maplibregl.Popup | null = null;
   private protectedWatersData: ProtectedWatersGeoJSON | null = null;
   private showProtectedWaters = false;
-  private radarTileUrl: string | null = null;
   private searchPinFC: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
   private onSelectProtectedWater?: (props: ProtectedWaterProps) => void;
   private rainfallTimelineData: RainfallTimeline | null = null;
@@ -729,22 +726,6 @@ export class ObservatoryMap {
         "circle-stroke-color": rainStroke,
       },
     });
-
-    if (this.radarTileUrl) {
-      this.map.addSource(RAIN_RADAR_SRC, {
-        type: "raster",
-        tiles: [this.radarTileUrl],
-        tileSize: 256,
-        maxzoom: 7,
-        attribution: "Radar: RainViewer",
-      });
-      this.map.addLayer({
-        id: RAIN_RADAR_LAYER,
-        type: "raster",
-        source: RAIN_RADAR_SRC,
-        paint: { "raster-opacity": 0.55 },
-      });
-    }
 
     const modelPal = this.readModelPalette();
     this.map.addLayer({
@@ -1442,39 +1423,6 @@ export class ObservatoryMap {
         visible ? "visible" : "none"
       );
     }
-  }
-
-  setRadarTileUrl(url: string | null): void {
-    this.radarTileUrl = url;
-    if (!this.map.isStyleLoaded()) return;
-    if (this.map.getLayer(RAIN_RADAR_LAYER)) {
-      this.map.removeLayer(RAIN_RADAR_LAYER);
-    }
-    if (this.map.getSource(RAIN_RADAR_SRC)) {
-      this.map.removeSource(RAIN_RADAR_SRC);
-    }
-    if (!url) return;
-    this.map.addSource(RAIN_RADAR_SRC, {
-      type: "raster",
-      tiles: [url],
-      tileSize: 256,
-      maxzoom: 7,
-      attribution: "Radar: RainViewer",
-    });
-    const beforeId = this.map.getLayer(PLUME_HEAT)
-      ? PLUME_HEAT
-      : this.map.getLayer(CLUSTER_CIRCLES)
-        ? CLUSTER_CIRCLES
-        : undefined;
-    this.map.addLayer(
-      {
-        id: RAIN_RADAR_LAYER,
-        type: "raster",
-        source: RAIN_RADAR_SRC,
-        paint: { "raster-opacity": 0.55 },
-      },
-      beforeId
-    );
   }
 
   setSearchPin(lat: number, lon: number, label: string): void {
