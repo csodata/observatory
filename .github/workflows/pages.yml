@@ -4,16 +4,31 @@ on:
   push:
     branches: [main]
   schedule:
+    # Fallback only. GitHub runs scheduled workflows late or not at all under load.
     - cron: "0 */6 * * *"
   workflow_dispatch:
+  # Rebuild after every successful poll, so the site and the transport
+  # timeline reach the latest observation. The outside scheduler in
+  # ops/cron-trigger/ starts the poll on time; this chains the rebuild.
+  workflow_run:
+    workflows: ["Poll All 11 UK WaSCs"]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
   pages: write
   id-token: write
 
+# One deploy at a time. A newer trigger replaces a queued one, so a burst
+# of polls collapses into a single rebuild instead of a backlog.
+concurrency:
+  group: pages-deploy
+  cancel-in-progress: false
+
 jobs:
   build-and-deploy:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

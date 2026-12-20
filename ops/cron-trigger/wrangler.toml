@@ -1,0 +1,12 @@
+name = "csodata-cron-trigger"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+# Every 15 minutes, off the :00/:15/:30/:45 marks (UTC).
+[triggers]
+crons = ["7,22,37,52 * * * *"]
+
+[vars]
+GITHUB_REPO = "csodata/observatory"
+WORKFLOW_FILE = "poll.yml"
+GITHUB_REF = "main"
