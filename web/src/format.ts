@@ -52,15 +52,31 @@ export const RECEPTOR_LABELS: Record<string, string> = {
   unknown: "Unclassified",
 };
 
+/** Read a CSS custom property value from `:root` (for WebGL/MapLibre literals). */
+export function readCssToken(name: string, fallback = "currentColor"): string {
+  if (typeof document === "undefined") return fallback;
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+}
+
+/** Resolve a map of `var(--token)` strings into concrete CSS colour literals for WebGL. */
+export function resolveColorMap(colors: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(colors)) {
+    const m = /^var\(\s*(--[^,\s)]+)\s*\)$/.exec(v.trim());
+    out[k] = m ? readCssToken(m[1], v) : v;
+  }
+  return out;
+}
+
 export const RECEPTOR_COLORS: Record<string, string> = {
-  river: "#38bdf8",
-  drainage_channel: "#60a5fa",
-  estuary_tidal: "#14b8a6",
-  coastal_sea: "#0ea5e9",
-  canal: "#a855f7",
-  lake_reservoir: "#818cf8",
-  groundwater_land: "#f59e0b",
-  unknown: "#64748b",
+  river: "var(--cat-sky)",
+  drainage_channel: "var(--cat-blue)",
+  estuary_tidal: "var(--cat-teal)",
+  coastal_sea: "var(--cat-sky-deep)",
+  canal: "var(--cat-purple)",
+  lake_reservoir: "var(--cat-indigo)",
+  groundwater_land: "var(--cat-amber)",
+  unknown: "var(--cat-slate)",
 };
 
 export const FAULT_REASON_LABELS: Record<string, string> = {
@@ -76,15 +92,15 @@ export const FAULT_REASON_LABELS: Record<string, string> = {
 };
 
 export const FAULT_REASON_COLORS: Record<string, string> = {
-  sensor_failure: "#ef4444",
-  non_telemetry_logger: "#e879f9",
-  comms_failure: "#f59e0b",
-  telemetry_failure: "#fb923c",
-  power_failure: "#eab308",
-  install_design: "#06b6d4",
-  maintenance_works: "#64748b",
-  revoked_decommissioned: "#475569",
-  other: "#94a3b8",
+  sensor_failure: "var(--cat-red)",
+  non_telemetry_logger: "var(--cat-fuchsia)",
+  comms_failure: "var(--cat-amber)",
+  telemetry_failure: "var(--cat-orange-soft)",
+  power_failure: "var(--cat-yellow)",
+  install_design: "var(--cat-cyan)",
+  maintenance_works: "var(--cat-slate)",
+  revoked_decommissioned: "var(--cat-slate-dark)",
+  other: "var(--cat-slate-light)",
 };
 
 export const VINTAGE_COHORT_LABELS: Record<string, string> = {
@@ -96,11 +112,11 @@ export const VINTAGE_COHORT_LABELS: Record<string, string> = {
 };
 
 export const VINTAGE_COHORT_COLORS: Record<string, string> = {
-  pre_2016: "#c026d3",
-  "2016_2019": "#f59e0b",
-  "2020_2021": "#38bdf8",
-  "2022_2023": "#14b8a6",
-  "2024_plus": "#22c55e",
+  pre_2016: "var(--cat-fuchsia-deep)",
+  "2016_2019": "var(--cat-amber)",
+  "2020_2021": "var(--cat-sky)",
+  "2022_2023": "var(--cat-teal)",
+  "2024_plus": "var(--cat-green)",
 };
 
 export const SENSOR_TYPE_LABELS: Record<string, string> = {
@@ -118,17 +134,17 @@ export const SENSOR_TYPE_LABELS: Record<string, string> = {
 };
 
 export const SENSOR_TYPE_COLORS: Record<string, string> = {
-  ultrasonic: "#38bdf8",
-  radar: "#22c55e",
-  float_switch: "#ef4444",
-  tilt_switch: "#f97316",
-  optical: "#e879f9",
-  pressure_transducer: "#14b8a6",
-  conductivity_probe: "#eab308",
-  pump_run: "#818cf8",
-  flow_meter: "#06b6d4",
-  hybrid: "#ec4899",
-  other: "#94a3b8",
+  ultrasonic: "var(--cat-sky)",
+  radar: "var(--cat-green)",
+  float_switch: "var(--cat-red)",
+  tilt_switch: "var(--cat-orange)",
+  optical: "var(--cat-fuchsia)",
+  pressure_transducer: "var(--cat-teal)",
+  conductivity_probe: "var(--cat-yellow)",
+  pump_run: "var(--cat-indigo)",
+  flow_meter: "var(--cat-cyan)",
+  hybrid: "var(--cat-pink)",
+  other: "var(--cat-slate-light)",
 };
 
 export function escapeHtml(value: unknown): string {

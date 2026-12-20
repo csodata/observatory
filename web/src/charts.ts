@@ -133,7 +133,7 @@ export function renderDiurnalChartSvg(opts: DiurnalChartOptions): string {
   const height = 236;
   const padL = 62;
   const padR = 16;
-  const padT = 36;
+  const padT = 26;
   const padB = 34;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
@@ -198,10 +198,10 @@ export function renderDiurnalChartSvg(opts: DiurnalChartOptions): string {
 
   return `
     <div class="chart-wrap">
+      ${title ? `<h4 class="chart-plot-title">${escapeHtml(title)}</h4>` : ""}
       <div class="chart-readout" aria-live="polite">Hover or focus any hour for count &amp; % share</div>
       <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeHtml(title || yUnit)}">
-        ${title ? `<text x="${padL}" y="16" fill="var(--text)" font-size="12.5" font-weight="600">${escapeHtml(title)}</text>` : ""}
-        <text x="${padL}" y="${padT - 12}" fill="var(--muted)" font-size="10.5" text-anchor="start">${escapeHtml(yUnit)}</text>
+        <text x="${padL}" y="${padT - 10}" fill="var(--muted)" font-size="10.5" text-anchor="start">${escapeHtml(yUnit)}</text>
         ${gridLines}
         ${bars}
       </svg>
@@ -225,7 +225,7 @@ export function renderDiurnalComparisonSvg(opts: DiurnalComparisonOptions): stri
   const height = 244;
   const padL = 56;
   const padR = 16;
-  const padT = 40;
+  const padT = 26;
   const padB = 34;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
@@ -288,6 +288,7 @@ export function renderDiurnalComparisonSvg(opts: DiurnalComparisonOptions): stri
 
   return `
     <div class="chart-wrap">
+      <h4 class="chart-plot-title">${escapeHtml(title)}</h4>
       <div class="chart-readout-row">
         <span class="chart-readout" aria-live="polite">Normalized to % of daily onsets (shared Y-axis) — hover or focus any hour</span>
         <span class="chart-legend-inline">
@@ -296,8 +297,7 @@ export function renderDiurnalComparisonSvg(opts: DiurnalComparisonOptions): stri
         </span>
       </div>
       <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeHtml(title)}">
-        <text x="${padL}" y="18" fill="var(--text)" font-size="13" font-weight="600">${escapeHtml(title)}</text>
-        <text x="8" y="${padT - 12}" fill="var(--muted)" font-size="10.5" text-anchor="start">% of day</text>
+        <text x="8" y="${padT - 10}" fill="var(--muted)" font-size="10.5" text-anchor="start">% of day</text>
         ${gridLines}
         ${bars}
       </svg>

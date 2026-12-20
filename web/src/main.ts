@@ -821,7 +821,7 @@ function renderReceptorCard(
 
   const barSegs = data.breakdown
     .map((b) => {
-      const color = RECEPTOR_COLORS[b.receptor_class] ?? "#64748b";
+      const color = RECEPTOR_COLORS[b.receptor_class] ?? "var(--cat-slate)";
       const label = RECEPTOR_LABELS[b.receptor_class] ?? b.receptor_class;
       return `<span style="width:${b.pct}%;background:${color}" title="${escapeHtml(label)}: ${b.assets.toLocaleString()} (${b.pct}%)"></span>`;
     })
@@ -829,7 +829,7 @@ function renderReceptorCard(
 
   const rowsHtml = data.breakdown
     .map((b) => {
-      const color = RECEPTOR_COLORS[b.receptor_class] ?? "#64748b";
+      const color = RECEPTOR_COLORS[b.receptor_class] ?? "var(--cat-slate)";
       const label = RECEPTOR_LABELS[b.receptor_class] ?? b.receptor_class;
       const active = activeReceptor === b.receptor_class ? " active" : "";
       return `
@@ -1105,12 +1105,12 @@ function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null):
       >i</button>
     </div>
     <div class="legend-row">
-      <span class="legend-line" style="background:linear-gradient(90deg,#38bdf8,#f59e0b,#ef4444,#e879f9)"></span>
-      <span>River Load</span>
+      <span class="legend-line legend-line-model"></span>
+      <span>River load</span>
     </div>
     <div class="legend-row">
-      <span class="legend-dot" style="background:radial-gradient(circle,#ef4444 20%,rgba(56,189,248,0.45) 75%,transparent 100%)"></span>
-      <span>Coastal Plume</span>
+      <span class="legend-dot legend-plume-swatch"></span>
+      <span>Coastal plume</span>
     </div>
     <div id="legend-protected-group" class="${protectedWatersVisible ? "" : "hidden"}">
       <div class="legend-group-head">
@@ -1130,7 +1130,7 @@ function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null):
   if (mode === "status") {
     body.innerHTML = `
       <div class="legend-row">
-        <span class="legend-dot" style="background:var(--red);border:1.5px solid #fee2e2"></span>
+        <span class="legend-dot" style="background:var(--red);border:1.5px solid var(--map-active-stroke)"></span>
         <span>Active Discharge</span>
       </div>
       <div class="legend-row">
@@ -1157,7 +1157,7 @@ function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null):
       .map(
         ([k, lbl]) => `
         <div class="legend-row">
-          <span class="legend-dot" style="background:${FAULT_REASON_COLORS[k] ?? "#94a3b8"}"></span>
+          <span class="legend-dot" style="background:${FAULT_REASON_COLORS[k] ?? "var(--cat-slate-light)"}"></span>
           <span>${escapeHtml(lbl)}</span>
         </div>`
       )
@@ -1165,7 +1165,7 @@ function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null):
     body.innerHTML = `
       ${rows}
       <div class="legend-row">
-        <span class="legend-dot" style="background:#475569"></span>
+        <span class="legend-dot" style="background:var(--cat-slate-dark)"></span>
         <span>&ge;90% Uptime / No Fault</span>
       </div>
       ${baseFooter}
@@ -1178,7 +1178,7 @@ function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null):
       .map(
         ([k, lbl]) => `
         <div class="legend-row">
-          <span class="legend-dot" style="background:${VINTAGE_COHORT_COLORS[k] ?? "#475569"}"></span>
+          <span class="legend-dot" style="background:${VINTAGE_COHORT_COLORS[k] ?? "var(--cat-slate-dark)"}"></span>
           <span>${escapeHtml(lbl)}</span>
         </div>`
       )
@@ -1186,7 +1186,7 @@ function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null):
     body.innerHTML = `
       ${rows}
       <div class="legend-row">
-        <span class="legend-dot" style="background:#475569"></span>
+        <span class="legend-dot" style="background:var(--cat-slate-dark)"></span>
         <span>Unknown / Unmatched</span>
       </div>
       ${baseFooter}
@@ -1201,7 +1201,7 @@ function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null):
           .map(
             (s) => `
           <div class="legend-row">
-            <span class="legend-dot" style="background:${SENSOR_TYPE_COLORS[s.sensor_type] ?? "#94a3b8"}"></span>
+            <span class="legend-dot" style="background:${SENSOR_TYPE_COLORS[s.sensor_type] ?? "var(--cat-slate-light)"}"></span>
             <span>${escapeHtml(SENSOR_TYPE_LABELS[s.sensor_type] ?? s.sensor_type)}</span>
           </div>`
           )
@@ -1211,7 +1211,7 @@ function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null):
           .map(
             ([k, lbl]) => `
           <div class="legend-row">
-            <span class="legend-dot" style="background:${SENSOR_TYPE_COLORS[k] ?? "#94a3b8"}"></span>
+            <span class="legend-dot" style="background:${SENSOR_TYPE_COLORS[k] ?? "var(--cat-slate-light)"}"></span>
             <span>${escapeHtml(lbl)}</span>
           </div>`
           )
@@ -1219,7 +1219,7 @@ function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null):
   body.innerHTML = `
     ${sensorRows}
     <div class="legend-row">
-      <span class="legend-dot" style="background:#475569"></span>
+      <span class="legend-dot" style="background:var(--cat-slate-dark)"></span>
       <span>Undisclosed (EIR needed)</span>
     </div>
     ${baseFooter}
@@ -1276,8 +1276,19 @@ function renderForensicsTab(
             <div class="kpi-sub">${((dry / Math.max(1, matched)) * 100).toFixed(1)}% of weather-matched</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">Storm / Low-Rain / Infil. ${explainBtn("weather_attribution")}</div>
-            <div class="kpi-value">${storm.toLocaleString()} / ${lowRain.toLocaleString()} / ${infTail.toLocaleString()}</div>
+            <div class="kpi-label">Storm events ${explainBtn("weather_attribution")}</div>
+            <div class="kpi-value">${storm.toLocaleString()}</div>
+            <div class="kpi-sub">${((storm / Math.max(1, matched)) * 100).toFixed(1)}% of weather-matched</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Low-rain events ${explainBtn("weather_attribution")}</div>
+            <div class="kpi-value">${lowRain.toLocaleString()}</div>
+            <div class="kpi-sub">${((lowRain / Math.max(1, matched)) * 100).toFixed(1)}% of weather-matched</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Infiltration-tail events ${explainBtn("weather_attribution")}</div>
+            <div class="kpi-value">${infTail.toLocaleString()}</div>
+            <div class="kpi-sub">${((infTail / Math.max(1, matched)) * 100).toFixed(1)}% of weather-matched</div>
           </div>
           <div class="kpi">
             <div class="kpi-label">Coastal &ge;1 Tidal Cycle ${explainBtn("m2_tidal_cycle")}</div>
@@ -1343,12 +1354,12 @@ function renderForensicsTab(
         </div>
         <div class="kpi-strip">
           <div class="kpi">
-            <div class="kpi-label">Held-Out ROC-AUC ${explainBtn("ml_roc_auc")}</div>
-            <div class="kpi-value">${roc !== undefined ? roc.toFixed(4) : "&mdash;"}</div>
+            <div class="kpi-label">Held-out ROC-AUC ${explainBtn("ml_roc_auc")}</div>
+            <div class="kpi-value">${roc !== undefined ? roc.toFixed(2) : "&mdash;"}</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">Brier Score ${explainBtn("ml_brier")}</div>
-            <div class="kpi-value">${brier !== undefined ? brier.toFixed(4) : "&mdash;"}</div>
+            <div class="kpi-label">Brier score ${explainBtn("ml_brier")}</div>
+            <div class="kpi-value">${brier !== undefined ? brier.toFixed(2) : "&mdash;"}</div>
           </div>
           <div class="kpi">
             <div class="kpi-label">Assets Modeled</div>
@@ -1393,7 +1404,7 @@ function renderForensicsTab(
     const faultTotal = Math.max(1, hw.faulted_latest_assets);
     const faultBarSegs = hw.fault_reasons_latest
       .map((r) => {
-        const col = FAULT_REASON_COLORS[r.reason] ?? "#94a3b8";
+        const col = FAULT_REASON_COLORS[r.reason] ?? "var(--cat-slate-light)";
         const lbl = FAULT_REASON_LABELS[r.reason] ?? r.reason;
         const w = (r.assets / faultTotal) * 100;
         return `<span style="width:${w.toFixed(2)}%;background:${col}" title="${escapeHtml(lbl)}: ${r.assets.toLocaleString()} (${r.pct_of_faulted}%)"></span>`;
@@ -1403,7 +1414,7 @@ function renderForensicsTab(
     const faultRowsHtml = hw.fault_reasons_latest.length
       ? hw.fault_reasons_latest
           .map((r) => {
-            const col = FAULT_REASON_COLORS[r.reason] ?? "#94a3b8";
+            const col = FAULT_REASON_COLORS[r.reason] ?? "var(--cat-slate-light)";
             const lbl = FAULT_REASON_LABELS[r.reason] ?? r.reason;
             return `
               <button type="button" class="receptor-row fault-filter-row" data-fault="${escapeHtml(r.reason)}">
@@ -1420,7 +1431,7 @@ function renderForensicsTab(
     const vintageRowsHtml = hw.vintage_cohorts.length
       ? hw.vintage_cohorts
           .map((c) => {
-            const col = VINTAGE_COHORT_COLORS[c.cohort] ?? "#475569";
+            const col = VINTAGE_COHORT_COLORS[c.cohort] ?? "var(--cat-slate-dark)";
             const lbl = VINTAGE_COHORT_LABELS[c.cohort] ?? c.cohort;
             return `
               <button type="button" class="receptor-row vintage-filter-row" data-cohort="${escapeHtml(c.cohort)}">
@@ -1443,7 +1454,7 @@ function renderForensicsTab(
                 (s) => `
               <div class="receptor-row" style="cursor:default">
                 <span class="receptor-row-left">
-                  <i class="legend-swatch" style="background:${SENSOR_TYPE_COLORS[s.sensor_type] ?? "#94a3b8"}"></i>
+                  <i class="legend-swatch" style="background:${SENSOR_TYPE_COLORS[s.sensor_type] ?? "var(--cat-slate-light)"}"></i>
                   <span>${escapeHtml(SENSOR_TYPE_LABELS[s.sensor_type] ?? s.sensor_type)}</span>
                 </span>
                 <span class="receptor-row-right">${s.assets.toLocaleString()} (${s.pct}%)</span>

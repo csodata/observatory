@@ -2,6 +2,8 @@ import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
   FAULT_REASON_COLORS,
+  readCssToken,
+  resolveColorMap,
   SENSOR_TYPE_COLORS,
   VINTAGE_COHORT_COLORS,
 } from "./format";
@@ -101,31 +103,6 @@ interface MapPalette {
   selectedOuter: string;
   selectedInner: string;
 }
-
-const PALETTES: Record<ResolvedTheme, MapPalette> = {
-  dark: {
-    clusterFill: "#334155",
-    clusterStroke: "#64748b",
-    clusterText: "#f1f5f9",
-    pointStroke: "#0b1220",
-    activeStroke: "#fee2e2",
-    offlineFill: "#0b1220",
-    offlineStroke: "#a855f7",
-    selectedOuter: "#38bdf8",
-    selectedInner: "#ffffff",
-  },
-  light: {
-    clusterFill: "#475569",
-    clusterStroke: "#ffffff",
-    clusterText: "#ffffff",
-    pointStroke: "#ffffff",
-    activeStroke: "#7f1d1d",
-    offlineFill: "#ffffff",
-    offlineStroke: "#7e22ce",
-    selectedOuter: "#0284c7",
-    selectedInner: "#0f172a",
-  },
-};
 
 const EMPTY_FC: OutfallGeoJSON = { type: "FeatureCollection", features: [] };
 
@@ -342,13 +319,28 @@ export class ObservatoryMap {
     };
   }
 
+  private readMapPalette(): MapPalette {
+    return {
+      clusterFill: readCssToken("--cluster-fill"),
+      clusterStroke: readCssToken("--map-cluster-stroke"),
+      clusterText: readCssToken("--map-cluster-text"),
+      pointStroke: readCssToken("--map-point-stroke"),
+      activeStroke: readCssToken("--map-active-stroke"),
+      offlineFill: readCssToken("--map-offline-fill"),
+      offlineStroke: readCssToken("--map-offline-stroke"),
+      selectedOuter: readCssToken("--map-selected-outer"),
+      selectedInner: readCssToken("--map-selected-inner"),
+    };
+  }
+
   private buildMatchExpr(
     prop: string,
     palette: Record<string, string>,
     fallback: string
   ): maplibregl.ExpressionSpecification {
+    const resolved = resolveColorMap(palette);
     const pairs: unknown[] = [];
-    for (const [k, v] of Object.entries(palette)) {
+    for (const [k, v] of Object.entries(resolved)) {
       pairs.push(k, v);
     }
     return [
@@ -360,8 +352,8 @@ export class ObservatoryMap {
   }
 
   private getPointColorExpr(layer: "unclustered" | "active" | "offline"): maplibregl.ExpressionSpecification | string {
-    const mutedHealthy = this.theme === "dark" ? "#334155" : "#cbd5e1";
-    const mutedUnknown = this.theme === "dark" ? "#475569" : "#94a3b8";
+    const mutedHealthy = readCssToken("--map-muted-healthy");
+    const mutedUnknown = readCssToken("--map-muted-unknown");
     if (this.colorMode === "fault_reason") {
       return this.buildMatchExpr("fr", FAULT_REASON_COLORS, mutedHealthy);
     }
@@ -375,17 +367,17 @@ export class ObservatoryMap {
       return [
         "case",
         ["==", ["coalesce", ["get", "_tl_off"], 0], 1],
-        this.theme === "dark" ? "#64748b" : "#94a3b8",
-        "#ef4444",
+        readCssToken("--map-status-idle"),
+        readCssToken("--red"),
       ] as maplibregl.ExpressionSpecification;
     }
-    if (layer === "offline") return PALETTES[this.theme].offlineFill;
+    if (layer === "offline") return this.readMapPalette().offlineFill;
     return [
       "match",
       ["get", "s"],
       "recent_48h",
-      "#f59e0b",
-      this.theme === "dark" ? "#64748b" : "#94a3b8",
+      readCssToken("--amber"),
+      readCssToken("--map-status-idle"),
     ] as maplibregl.ExpressionSpecification;
   }
 
@@ -404,7 +396,7 @@ export class ObservatoryMap {
       );
     }
 
-    const pal = PALETTES[this.theme];
+    const pal = this.readMapPalette();
     if (this.map.getLayer(UNCLUSTERED_POINTS)) {
       this.map.setPaintProperty(UNCLUSTERED_POINTS, "circle-color", this.getPointColorExpr("unclustered"));
       this.map.setPaintProperty(
@@ -433,22 +425,21 @@ export class ObservatoryMap {
   }
 
   private readModelPalette() {
-    const cs = getComputedStyle(document.documentElement);
-    const val = (name: string, fallback: string) => cs.getPropertyValue(name).trim() || fallback;
+    const val = (name: string) => readCssToken(name, "transparent");
     return {
-      model0: val("--model-0", "rgba(14,165,233,0)"),
-      model1: val("--model-1", "rgba(14,165,233,0.5)"),
-      model2: val("--model-2", "rgba(56,189,248,0.72)"),
-      model3: val("--model-3", "rgba(99,102,241,0.86)"),
-      model4: val("--model-4", "rgba(232,121,249,0.94)"),
-      solid1: val("--model-1-solid", "#0ea5e9"),
-      solid2: val("--model-2-solid", "#38bdf8"),
-      solid3: val("--model-3-solid", "#6366f1"),
-      solid4: val("--model-4-solid", "#e879f9"),
-      puffRiver: val("--model-puff-river", "#38bdf8"),
-      puffCoastal: val("--model-puff-coastal", "#818cf8"),
-      path: val("--model-path", "#22d3ee"),
-      surface: val("--surface", "#ffffff"),
+      model0: val("--model-0"),
+      model1: val("--model-1"),
+      model2: val("--model-2"),
+      model3: val("--model-3"),
+      model4: val("--model-4"),
+      solid1: val("--model-1-solid"),
+      solid2: val("--model-2-solid"),
+      solid3: val("--model-3-solid"),
+      solid4: val("--model-4-solid"),
+      puffRiver: val("--model-puff-river"),
+      puffCoastal: val("--model-puff-coastal"),
+      path: val("--model-path"),
+      surface: val("--surface"),
     };
   }
 
@@ -605,7 +596,7 @@ export class ObservatoryMap {
   private renderLayers(): void {
     if (!this.fullData) return;
     const { clustered, active } = this.splitFeatures(this.lastFiltered);
-    const pal = PALETTES[this.theme];
+    const pal = this.readMapPalette();
 
     if (this.map.getSource(CLUSTER_SRC)) {
       (this.map.getSource(CLUSTER_SRC) as maplibregl.GeoJSONSource).setData(
@@ -1005,7 +996,7 @@ export class ObservatoryMap {
         "line-join": "round",
       },
       paint: {
-        "line-color": this.theme === "dark" ? "#fde047" : "#f59e0b",
+        "line-color": readCssToken("--map-hover-halo"),
         "line-opacity": 0.38,
         "line-width": ["interpolate", ["linear"], ["zoom"], 5, 8, 10, 13],
       },
@@ -1021,7 +1012,7 @@ export class ObservatoryMap {
         "line-join": "round",
       },
       paint: {
-        "line-color": this.theme === "dark" ? "#fef08a" : "#d97706",
+        "line-color": readCssToken("--map-hover-line"),
         "line-opacity": 0.98,
         "line-width": ["interpolate", ["linear"], ["zoom"], 5, 3.0, 10, 5.2],
       },
@@ -1033,9 +1024,9 @@ export class ObservatoryMap {
       source: HOVER_BASIN_MOUTH_SRC,
       paint: {
         "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 6.5, 10, 9],
-        "circle-color": this.theme === "dark" ? "#fef08a" : "#d97706",
+        "circle-color": readCssToken("--map-hover-line"),
         "circle-stroke-width": 2,
-        "circle-stroke-color": this.theme === "dark" ? "#0b1220" : "#ffffff",
+        "circle-stroke-color": readCssToken("--map-hover-stroke"),
       },
     });
 
