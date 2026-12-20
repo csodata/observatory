@@ -252,6 +252,29 @@ Formal spatial autocorrelation analysis confirms strong, statistically significa
 
 Linking `2,691` English WwTW storm-tank/inlet overflows (and `835` network overflows) to EA-permitted `dwf_consent_m3d` confirms that **WwTW bottlenecks spill substantially longer than network overflows** (`n = 3,004` WwTWs, mean `366.3` h vs `n = 10,928` network overflows, mean `69.1` h; Mann–Whitney $U = 25,944,643$, $p < 10^{-300}$). Across DWF-matched WwTWs, permitted plant size exhibits only a weak positive correlation with spill hours (Spearman $\rho = 0.0467, p = 0.0154$; non-significant for spill count, $\rho = -0.025, p = 0.194$). Mean spill duration remains elevated across every works scale—`342.5` h for `<100` m³/d (`n = 473`), `392.7` h for `100–999` m³/d (`n = 1,067`), `334.7` h for `1,000–9,999` m³/d (`n = 835`), and `314.6` h (median `215.4` h) for major regional works `≥10,000` m³/d (`n = 316`)—demonstrating that chronic WwTW overflow duration is systemic across works of all sizes rather than confined to small rural plants.
 
+### 3.7 Gridded ERA5 rainfall normalisation by WaSC and river basin (2025)
+
+Matching `17,607` geocoded 2025 UK annual return assets (across all 12 entities, including `41` Hafren Dyfrdwy assets with non-null durations) to an asset-weighted `0.5° × 0.5°` Open-Meteo ERA5 daily precipitation grid (`169` cells) demonstrates that regional rainfall explains **`65.3%` of between-company variance** in mean spill hours per asset (`OLS`: slope `+25.3` h per `100` mm, $R^2 = 0.6534$, Pearson $r = 0.8083$, $p = 0.00146$; Spearman $\rho = 0.7832$, $p = 0.00259$). Normalising for precipitation substantially re-orders company rankings (**Table 6**): **Thames Water rises from `#5` raw (`186.2` h/asset on just `646.7` mm) to `#1` both per `1,000` mm (`288.0` h/`1,000` mm) and by OLS residual (`+97.8` h above rainfall-expected)**, while **United Utilities drops from `#6` raw (`144.3` h/asset on `1,243.5` mm) to `#10` per `1,000` mm (`116.0` h/`1,000` mm) and `#12` by OLS residual (`−95.1` h)**. **Southern Water** shifts from `#9` raw to `#4` on OLS residual (`+6.5` h on `737.3` mm), whereas **Dŵr Cymru Welsh Water (`+68.1` h)** and **South West Water (`+36.9` h)** remain substantially above rainfall-expected even after accounting for their western precipitation.
+
+**Table 6.** 2025 UK company spill duration rankings before and after asset-weighted ERA5 (`0.5°`) rainfall normalisation (`n = 12` entities).
+
+| Rank (`h/1,000 mm`) | Raw Rank | Residual Rank | Company | Assets (`n`) | ERA5 Rain (`mm`) | Mean Duration (`h`/asset) | `h / 1,000 mm` | OLS Residual (`h`/asset) |
+| ---: | ---: | ---: | :--- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 5 | 1 | Thames Water | 579 | 646.7 | 186.2 | 288.0 | +97.8 |
+| 2 | 1 | 2 | Dŵr Cymru Welsh Water | 2,162 | 1,402.9 | 347.9 | 248.0 | +68.1 |
+| 3 | 2 | 3 | South West Water | 1,357 | 1,336.6 | 299.9 | 224.4 | +36.9 |
+| 4 | 4 | 5 | Hafren Dyfrdwy | 41 | 1,055.2 | 197.5 | 187.1 | +5.7 |
+| 5 | 3 | 8 | Scottish Water | 1,287 | 1,198.4 | 215.0 | 179.4 | −13.0 |
+| 6 | 7 | 7 | Wessex Water | 1,332 | 883.3 | 143.1 | 162.1 | −5.2 |
+| 7 | 9 | 4 | Southern Water | 975 | 737.3 | 117.8 | 159.8 | +6.5 |
+| 8 | 8 | 9 | Yorkshire Water | 2,176 | 888.2 | 131.4 | 147.9 | −18.1 |
+| 9 | 12 | 6 | Anglian Water | 1,438 | 603.8 | 73.6 | 121.9 | −4.0 |
+| 10 | 6 | 12 | United Utilities | 2,270 | 1,243.5 | 144.3 | 116.0 | −95.1 |
+| 11 | 10 | 10 | Severn Trent Water | 2,431 | 750.0 | 82.4 | 109.9 | −32.1 |
+| 12 | 11 | 11 | Northumbrian Water | 1,559 | 798.9 | 79.4 | 99.4 | −47.5 |
+
+At the catchment scale across **`64` OS Open Rivers / ORN basins (`≥20` matched assets)**, ERA5 precipitation explains **`51.6%` of cross-basin variance** with a nearly identical slope (`+26.29` h per `100` mm, $R^2 = 0.5157$, Pearson $r = 0.7181$, $p = 2.40 \times 10^{-11}$; Spearman $\rho = 0.7049$, $p = 7.99 \times 10^{-11}$). The five largest positive residual basins (spilling substantially more than rainfall alone predicts) are **River Axe (`+321.2` h, `n = 33`)**, **River Dart (`+257.0` h, `n = 41`)**, **Ulverston Channel (`+216.1` h, `n = 24`)**, **River Tamar (`+165.5` h, `n = 127`)**, and **River Arun (`+153.2` h, `n = 42`)**; the five lowest negative residual basins are **River Irvine (`−186.0` h, `n = 55`)**, **River Plym (`−143.1` h, `n = 42`)**, **River Ribble (`−141.1` h, `n = 347`)**, **River Fal (`−130.2` h, `n = 40`)**, and **Seaton Burn (`−112.3` h, `n = 20`)**. *(Note: raw `unique_id` matching across all five years `2021–2025` yields only `n = 49` assets due to identifier churn, so monthly/fuzzy-matched longitudinal ERA5 normalisation remains optional refinement.)*
+
 ---
 
 ## 4. Discussion
@@ -275,7 +298,7 @@ These findings resonate directly with Ford, Boakes *et al.*$^{7}$ and Ford, Sing
 ### 4.4 Limitations and pre-submission work (`[DATA NEEDED]`)
 
 Several limitations of this first draft define the immediate pre-submission work programme:
-1. **`[DATA NEEDED]` Gridded rainfall normalisation:** Company and regional differences in 2021–2025 spill hours reflect both infrastructure capacity and regional rainfall. Integrating annual and monthly gridded rainfall (Met Office HadUK-Grid or ERA5) by WaSC and OS Open Rivers basin will allow formal rainfall-normalised performance rankings (`spill hours per mm` / residualised regressions).
+1. **Gridded rainfall normalisation *(Resolved in §3.7)*:** Asset-weighted `0.5°` Open-Meteo ERA5 annual precipitation (`169` cells, `2021–2025`) is now integrated across all `12` UK entities ($R^2 = 0.6534, p = 0.00146$) and `64` OS Open Rivers / ORN basins (`≥20` assets, $R^2 = 0.5157, p = 2.40 \times 10^{-11}$). Cross-checking against Met Office HadUK-Grid `1 km` monthly grids and fuzzy-matched five-year longitudinal IDs remains optional refinement.
 2. **Formal spatial autocorrelation *(Resolved in §§2.6, 3.6)*:** UK-wide Global Moran’s *I* (`0.2036`, $p = 0.002$) and LISA hotspots (`23.83%` `HH` in Wales vs `4.51%` in England) are now quantified across `n = 17,629` assets; catchment-level WFD polygon aggregation remains optional.
 3. **WwTW capacity covariates *(Resolved in §§2.6, 3.6)*:** EA `dwf_consent_m3d` is now linked across `2,691` English WwTWs (`3,526` English assets total); adding Flow-to-Full-Treatment (`FFT`) / population-equivalent covariates via EIR remains desirable for sub-set deep-dives.
 4. **`[DATA NEEDED]` Continuous live telemetry accumulation:** Our live cross-company telemetry check currently rests on two snapshot runs (`2026-12-19`). Allowing the automated 15-minute `csodata` poller to accumulate across winter and summer seasons will enable a definitive test of MNAR monitor failure, storm-correlated blackouts, and silent retrospective timestamp edits.
