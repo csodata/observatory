@@ -302,10 +302,13 @@ export const GLOSSARY = {
     methodAnchor: "method-transport",
   },
   map_dock_controls: {
-    title: "Connected Key & Timeline Dock",
+    title: "Map Key & Timeline Freshness",
     summary:
-      "The map Key and 72-hour Transport Timeline are docked together and can be collapsed independently using the (− / +) header buttons.",
-    formula: "Minimized states are saved locally in your browser (localStorage).",
+      "The map Key (top-right, collapsed by default) and the 72-hour Transport Timeline (bottom) can be expanded or collapsed independently using their (+ / −) buttons.",
+    formula:
+      "Live monitor points reflect the 15-minute poll snapshot timestamp shown in the header. The Timeline replays hourly rounded river-transport, coastal-plume, rainfall, and active-outfall frames (`transport_timeline.json`, `rainfall_timeline.json`), so its end time can lag the latest poll snapshot.",
+    caveat:
+      "Each layer carries its own timestamp; do not assume the hourly model window matches the exact minute of the live poll snapshot. Collapsed states are saved locally in your browser (separate mobile/desktop preference for the timeline).",
   },
   map_color_mode: {
     title: "Map Colour Mode (Status vs. Monitor Metadata)",

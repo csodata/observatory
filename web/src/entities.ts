@@ -122,6 +122,7 @@ export function renderPlacesView(opts: {
             </div>
             <div class="trends-controls">
               <button type="button" class="btn-primary btn-sm" id="entity-show-map">Show on live map</button>
+              <button type="button" class="btn-ghost btn-sm" id="entity-copy-link">Copy link</button>
               <button type="button" class="btn-ghost btn-sm" id="entity-download-card">Download card (PNG)</button>
               <button type="button" class="btn-ghost btn-sm" id="entity-copy-cite">Copy citation</button>
               ${externalLinksHtml}
@@ -187,6 +188,7 @@ export function renderPlacesView(opts: {
                   <div class="chart-actions-btns">
                     <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
                     <button type="button" class="btn-ghost btn-xs" id="entity-chart-png">Download PNG</button>
+                    <button type="button" class="btn-ghost btn-xs" id="entity-chart-cite">Copy citation</button>
                   </div>
                 </div>
                 <div id="${tableId}" class="chart-data-panel hidden">
@@ -211,6 +213,11 @@ export function renderPlacesView(opts: {
           </div>
           <div id="entity-outfalls-table"></div>
         </div>
+
+        <div class="chart-actions" style="border-top:none;padding-top:0">
+          <span class="muted-inline">How this was made: <a href="#methods">Methods &amp; data</a></span>
+          <a class="btn-ghost btn-xs" href="./data/entity_index.json" download>Download entity_index.json</a>
+        </div>
       `;
 
       const chartEl = document.getElementById("entity-yoy-chart");
@@ -222,6 +229,19 @@ export function renderPlacesView(opts: {
         render();
       });
       document.getElementById("entity-show-map")?.addEventListener("click", () => onShowOnMap(selected));
+      document.getElementById("entity-copy-link")?.addEventListener("click", async (ev) => {
+        const btn = ev.currentTarget as HTMLButtonElement;
+        try {
+          await navigator.clipboard.writeText(window.location.href);
+          const prev = btn.textContent;
+          btn.textContent = "Copied link";
+          window.setTimeout(() => {
+            if (prev) btn.textContent = prev;
+          }, 1800);
+        } catch {
+          btn.textContent = "Copy failed";
+        }
+      });
       document.getElementById("entity-download-card")?.addEventListener("click", () => {
         downloadEntitySummaryCardPng(selected, bundle.generated_at_utc, window.location.href);
       });
@@ -247,6 +267,17 @@ export function renderPlacesView(opts: {
             filename: `${selected.kind}-${selected.slug}-trend`,
           });
         }
+      });
+      document.getElementById("entity-chart-cite")?.addEventListener("click", (ev) => {
+        void copyCitation(
+          {
+            title: chartTitle,
+            source: "EA, NRW & SEPA annual returns",
+            tier: "Reported",
+            buildDateIso: bundle.generated_at_utc,
+          },
+          ev.currentTarget as HTMLButtonElement
+        );
       });
       document.querySelectorAll<HTMLButtonElement>("#entity-norm-pills .seg-btn").forEach((b) => {
         b.addEventListener("click", () => {

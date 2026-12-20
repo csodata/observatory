@@ -3567,6 +3567,11 @@ async function boot(): Promise<void> {
         const slider = document.getElementById("scrub-slider") as HTMLInputElement | null;
         const timeEl = document.getElementById("scrub-time");
         const timeMiniEl = document.getElementById("scrub-time-mini");
+        const freshnessEl = document.getElementById("scrub-freshness");
+        if (freshnessEl && timeline.timestamps.length > 0) {
+          const endIso = timeline.timestamps[timeline.timestamps.length - 1];
+          freshnessEl.textContent = `Model window to ${formatUkDateTime(endIso)} (${timeline.timestamps.length - 1} h)`;
+        }
         const playBtn = document.getElementById("scrub-play");
         const speedSel = document.getElementById("scrub-speed") as HTMLSelectElement | null;
         let playTimer: number | null = null;
