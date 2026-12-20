@@ -963,7 +963,7 @@ function renderLiveKpis(stats: SummaryStats, filtered?: FilterResult, isFiltered
       ${sub(stats.total_discharging)}
     </div>
     <div class="kpi">
-      <div class="kpi-label">Recent &le;48h ${explainBtn("status_recent_48h")}</div>
+      <div class="kpi-label">Recent &le;48 h ${explainBtn("status_recent_48h")}</div>
       <div class="kpi-value status-text-recent">${recent.toLocaleString()}</div>
       ${sub(stats.total_recent_48h)}
     </div>
@@ -977,6 +977,19 @@ function renderLiveKpis(stats: SummaryStats, filtered?: FilterResult, isFiltered
       <div class="kpi-value">${stats.companies.length} / 11</div>
     </div>
   `;
+
+  const compactSummary = document.getElementById("live-compact-summary");
+  if (compactSummary) {
+    compactSummary.innerHTML = `
+      <span class="compact-stat"><strong class="status-text-discharging">${discharging.toLocaleString()}</strong> discharging</span>
+      <span class="compact-sep" aria-hidden="true">&middot;</span>
+      <span class="compact-stat"><strong class="status-text-recent">${recent.toLocaleString()}</strong> recent &le;48 h</span>
+      <span class="compact-sep" aria-hidden="true">&middot;</span>
+      <span class="compact-stat"><strong class="status-text-offline">${offline.toLocaleString()}</strong> offline</span>
+      <span class="compact-sep" aria-hidden="true">&middot;</span>
+      <span class="compact-stat">${total.toLocaleString()} of ${stats.total_monitors.toLocaleString()} monitors</span>
+    `;
+  }
 }
 
 function renderCompanyTable(
@@ -2540,7 +2553,7 @@ async function boot(): Promise<void> {
     }
   });
 
-  const widescreenMq = window.matchMedia("(min-width: 1080px)");
+  const widescreenMq = window.matchMedia("(min-width: 1280px)");
   const syncTopbarHeight = () => {
     const topbar = document.querySelector<HTMLElement>(".topbar");
     if (topbar) {
@@ -2731,6 +2744,39 @@ async function boot(): Promise<void> {
 
     const filterCountEl = document.getElementById("filter-count")!;
     const resetBtn = document.getElementById("reset-filters")!;
+    const openFiltersBtn = document.getElementById("open-filters-btn") as HTMLButtonElement | null;
+    const closeFiltersBtn = document.getElementById("close-filters-btn") as HTMLButtonElement | null;
+    const filterBarEl = document.getElementById("live-filter-bar");
+    const filterBackdropEl = document.getElementById("filter-sheet-backdrop");
+
+    const setFilterSheetOpen = (open: boolean) => {
+      if (!filterBarEl) return;
+      filterBarEl.classList.toggle("is-sheet-open", open);
+      filterBackdropEl?.classList.toggle("hidden", !open);
+      openFiltersBtn?.setAttribute("aria-expanded", String(open));
+      if (open) {
+        closeFiltersBtn?.focus();
+      } else if (document.activeElement && filterBarEl.contains(document.activeElement)) {
+        openFiltersBtn?.focus();
+      }
+    };
+    openFiltersBtn?.addEventListener("click", () => {
+      const isOpen = filterBarEl?.classList.contains("is-sheet-open") ?? false;
+      setFilterSheetOpen(!isOpen);
+    });
+    closeFiltersBtn?.addEventListener("click", () => setFilterSheetOpen(false));
+    filterBackdropEl?.addEventListener("click", () => setFilterSheetOpen(false));
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && filterBarEl?.classList.contains("is-sheet-open")) {
+        setFilterSheetOpen(false);
+      }
+    });
+    widescreenMq.addEventListener("change", () => {
+      if (widescreenMq.matches) {
+        setFilterSheetOpen(false);
+      }
+      map.resize();
+    });
     const searchInput = document.getElementById("search-box") as HTMLInputElement;
     const receptorSelect = document.getElementById("receptor-filter") as HTMLSelectElement;
     const scopePanel = document.getElementById("coastal-scope-panel");
@@ -2801,6 +2847,20 @@ async function boot(): Promise<void> {
 
       renderLiveKpis(stats, res, isFiltered);
       filterCountEl.textContent = `Showing ${res.total.toLocaleString()} of ${stats.total_monitors.toLocaleString()} monitors`;
+      if (openFiltersBtn) {
+        const sheetActiveCount =
+          (activeCompany !== "all" ? 1 : 0) +
+          (activeReceptor !== "all" ? 1 : 0) +
+          (activeFaultReason !== "all" ? 1 : 0) +
+          (activeVintageCohort !== "all" ? 1 : 0) +
+          (activeStatuses.size !== ALL_STATUSES.length ? 1 : 0) +
+          (dryDayOnly ? 1 : 0) +
+          (coastalScope.enabled ? 1 : 0) +
+          (highSpillerOnly ? 1 : 0);
+        openFiltersBtn.textContent =
+          sheetActiveCount > 0 ? `Filters (${sheetActiveCount} active)` : "Filters";
+        openFiltersBtn.classList.toggle("has-active", sheetActiveCount > 0);
+      }
       if (scopeHint && coastalScope.enabled) {
         if (coastalScope.mode === "direct") {
           scopeHint.textContent = `Direct: ${res.directCoastal.toLocaleString()} outfalls (choose an upstream range above to include feeding rivers).`;
@@ -3507,30 +3567,34 @@ async function boot(): Promise<void> {
 
     bootHydrating = false;
 
-    // Wire minimizable Key dock state
+    // Wire minimizable Key dock state (collapsed by default on narrow viewports so dock stays <30% of map)
+    const narrowMapMq = window.matchMedia("(max-width: 768px)");
     const legendEl = document.getElementById("map-legend");
     const legendToggleBtn = document.getElementById("toggle-legend");
-    const applyLegendMinimized = (min: boolean) => {
+    const applyLegendMinimized = (min: boolean, persist = true) => {
       legendEl?.classList.toggle("is-minimized", min);
       legendToggleBtn?.setAttribute("aria-expanded", String(!min));
       const caret = legendToggleBtn?.querySelector(".dock-caret");
       if (caret) caret.textContent = min ? "+" : "−";
-      try {
-        localStorage.setItem("csodata-legend-min", min ? "1" : "0");
-      } catch {
-        // ignore storage restrictions
+      if (persist) {
+        try {
+          localStorage.setItem("csodata-legend-min", min ? "1" : "0");
+        } catch {
+          // ignore storage restrictions
+        }
       }
     };
-    let legendMin = false;
+    let legendMin = narrowMapMq.matches;
     try {
-      legendMin = localStorage.getItem("csodata-legend-min") === "1";
+      const storedLegend = localStorage.getItem("csodata-legend-min");
+      if (storedLegend !== null) legendMin = storedLegend === "1";
     } catch {
-      legendMin = false;
+      // ignore storage restrictions
     }
-    applyLegendMinimized(legendMin);
+    applyLegendMinimized(legendMin, false);
     legendToggleBtn?.addEventListener("click", () => {
       legendMin = !legendMin;
-      applyLegendMinimized(legendMin);
+      applyLegendMinimized(legendMin, true);
     });
 
     // Load hydrological receptor summary, river network, and transport timeline asynchronously
@@ -3588,27 +3652,30 @@ async function boot(): Promise<void> {
           scrubber.classList.remove("hidden");
           mapDock?.classList.add("has-scrubber");
 
-          const applyScrubberMinimized = (min: boolean) => {
+          const applyScrubberMinimized = (min: boolean, persist = true) => {
             scrubber.classList.toggle("is-minimized", min);
             scrubberToggleBtn?.setAttribute("aria-expanded", String(!min));
             const caret = scrubberToggleBtn?.querySelector(".dock-caret");
             if (caret) caret.textContent = min ? "+" : "−";
-            try {
-              localStorage.setItem("csodata-scrubber-min", min ? "1" : "0");
-            } catch {
-              // ignore storage restrictions
+            if (persist) {
+              try {
+                localStorage.setItem("csodata-scrubber-min", min ? "1" : "0");
+              } catch {
+                // ignore storage restrictions
+              }
             }
           };
-          let scrubberMin = false;
+          let scrubberMin = narrowMapMq.matches;
           try {
-            scrubberMin = localStorage.getItem("csodata-scrubber-min") === "1";
+            const storedScrub = localStorage.getItem("csodata-scrubber-min");
+            if (storedScrub !== null) scrubberMin = storedScrub === "1";
           } catch {
-            scrubberMin = false;
+            // ignore storage restrictions
           }
-          applyScrubberMinimized(scrubberMin);
+          applyScrubberMinimized(scrubberMin, false);
           scrubberToggleBtn?.addEventListener("click", () => {
             scrubberMin = !scrubberMin;
-            applyScrubberMinimized(scrubberMin);
+            applyScrubberMinimized(scrubberMin, true);
           });
 
           slider.max = String(Math.max(0, timeline.timestamps.length - 1));

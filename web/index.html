@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>csodata v2 — UK Forensic &amp; Coastal CSO Observatory</title>
+    <title>UK Storm Overflow Observatory</title>
     <script>
       (function () {
         try {
@@ -21,8 +21,8 @@
         <div class="brand">
           <span class="brand-dot" aria-hidden="true"></span>
           <div>
-            <h1>csodata v2</h1>
-            <p class="subtitle">UK Forensic &amp; Coastal Storm Overflow Observatory</p>
+            <h1>UK Storm Overflow Observatory</h1>
+            <p class="subtitle">Live storm overflow discharges, multi-year trends and data-quality checks across all 11 UK water companies.</p>
           </div>
         </div>
         <div class="topbar-utils">
@@ -65,7 +65,7 @@
           aria-selected="true"
           aria-controls="tab-live"
         >
-          Live UK Map
+          Right now
         </button>
         <button
           type="button"
@@ -76,18 +76,7 @@
           aria-selected="false"
           aria-controls="tab-places"
         >
-          Places &amp; Areas
-        </button>
-        <button
-          type="button"
-          class="tab"
-          role="tab"
-          id="tabbtn-forensics"
-          data-tab="forensics"
-          aria-selected="false"
-          aria-controls="tab-forensics"
-        >
-          Forensics &amp; ML
+          Places &amp; areas
         </button>
         <button
           type="button"
@@ -98,18 +87,18 @@
           aria-selected="false"
           aria-controls="tab-trends"
         >
-          5-Year UK Trends
+          Trends 2021&ndash;25
         </button>
         <button
           type="button"
           class="tab"
           role="tab"
-          id="tabbtn-reaudit"
-          data-tab="reaudit"
+          id="tabbtn-forensics"
+          data-tab="forensics"
           aria-selected="false"
-          aria-controls="tab-reaudit"
+          aria-controls="tab-forensics"
         >
-          2020&ndash;23 Re-Audit
+          Can the data be trusted?
         </button>
         <button
           type="button"
@@ -120,7 +109,18 @@
           aria-selected="false"
           aria-controls="tab-coastal"
         >
-          Coastal &amp; Solent
+          Coastal waters
+        </button>
+        <button
+          type="button"
+          class="tab"
+          role="tab"
+          id="tabbtn-reaudit"
+          data-tab="reaudit"
+          aria-selected="false"
+          aria-controls="tab-reaudit"
+        >
+          Southern Water 2020&ndash;23 audit
         </button>
         <button
           type="button"
@@ -131,7 +131,7 @@
           aria-selected="false"
           aria-controls="tab-methods"
         >
-          Data &amp; Methods
+          Methods and data
         </button>
       </nav>
     </header>
@@ -144,10 +144,64 @@
         aria-labelledby="tabbtn-live"
       >
         <div class="live-shell">
+          <div class="live-top-controls">
+            <div id="live-compact-bar" class="live-compact-bar" aria-label="Live monitor summary and filters">
+              <div id="live-compact-summary" class="live-compact-summary" aria-live="polite">
+                Loading monitors&hellip;
+              </div>
+              <button
+                type="button"
+                id="open-filters-btn"
+                class="btn-ghost live-filters-btn"
+                aria-haspopup="dialog"
+                aria-expanded="false"
+                aria-controls="live-filter-bar"
+              >
+                Filters
+              </button>
+            </div>
+            <label class="sr-only" for="search-box">Search postcode, beach, river, constituency, or outfall</label>
+            <div class="place-search-wrap" id="place-search-wrap">
+              <div class="place-search-box">
+                <input
+                  id="search-box"
+                  type="search"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded="false"
+                  aria-controls="place-search-list"
+                  placeholder="Postcode, beach, river or town..."
+                />
+                <ul id="place-search-list" class="place-search-list hidden" role="listbox" aria-label="Matching places and outfalls"></ul>
+              </div>
+              <button
+                type="button"
+                id="locate-me-btn"
+                class="btn-ghost btn-sm locate-btn"
+                title="Centre map on your current location and count monitors within 3 km"
+              >
+                Locate me
+              </button>
+            </div>
+            <div id="nearby-summary-pill" class="nearby-summary-pill hidden" aria-live="polite"></div>
+          </div>
+
           <div class="live-sidebar">
             <div id="kpi-strip" class="kpi-strip"></div>
 
-            <div class="filter-bar" aria-label="Map filters">
+            <div id="filter-sheet-backdrop" class="filter-sheet-backdrop hidden" aria-hidden="true"></div>
+            <div id="live-filter-bar" class="filter-bar" aria-label="Map filters">
+              <div class="filter-sheet-head">
+                <h2>Filters</h2>
+                <button
+                  type="button"
+                  id="close-filters-btn"
+                  class="btn-ghost btn-sm"
+                  aria-label="Close filters"
+                >
+                  Done
+                </button>
+              </div>
           <div class="filter-scope">
             <label class="sr-only" for="company-filter">Water company</label>
             <select id="company-filter">
@@ -173,30 +227,6 @@
               aria-label="Explain Receiving Receptors"
               title="Explain Receiving Receptors"
             >i</button>
-            <label class="sr-only" for="search-box">Search postcode, place, bathing water, river, or outfall</label>
-            <div class="place-search-wrap" id="place-search-wrap">
-              <div class="place-search-box">
-                <input
-                  id="search-box"
-                  type="search"
-                  role="combobox"
-                  aria-autocomplete="list"
-                  aria-expanded="false"
-                  aria-controls="place-search-list"
-                  placeholder="Postcode, beach, river, constituency, or outfall..."
-                />
-                <ul id="place-search-list" class="place-search-list hidden" role="listbox" aria-label="Matching places and outfalls"></ul>
-              </div>
-              <button
-                type="button"
-                id="locate-me-btn"
-                class="btn-ghost btn-sm locate-btn"
-                title="Centre map on your current location and count monitors within 3 km"
-              >
-                Locate me
-              </button>
-            </div>
-            <div id="nearby-summary-pill" class="nearby-summary-pill hidden" aria-live="polite"></div>
           </div>
 
           <div class="filter-group">
@@ -970,6 +1000,14 @@ duckdb data/csodata.duckdb -c "
         </div>
       </section>
     </main>
+
+    <footer class="site-footer">
+      <p>
+        <strong>UK Storm Overflow Observatory</strong> &middot; built with <code>csodata v2</code> open lakehouse &middot;
+        Baseline study: Ford, Boakes, Richardson &amp; Owens (2025),
+        <a href="https://doi.org/10.1039/D4EW00693C" target="_blank" rel="noreferrer">10.1039/D4EW00693C</a>.
+      </p>
+    </footer>
 
     <script type="module" src="/src/main.ts"></script>
   </body>
