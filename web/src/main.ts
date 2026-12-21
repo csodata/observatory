@@ -1080,37 +1080,13 @@ function renderFreshnessPill(stats: SummaryStats): void {
   });
 }
 
-function renderLiveKpis(stats: SummaryStats, filtered?: FilterResult, isFiltered = false): void {
-  const kpi = document.getElementById("kpi-strip")!;
+// One status summary line for the live map. It replaced a row of status cards
+// that repeated the same counts (ux-review-2026-12-21.md, finding 9).
+function renderLiveSummary(stats: SummaryStats, filtered?: FilterResult): void {
   const total = filtered ? filtered.total : stats.total_monitors;
   const discharging = filtered ? filtered.discharging : stats.total_discharging;
   const recent = filtered ? filtered.recent_48h : stats.total_recent_48h;
   const offline = filtered ? filtered.offline : stats.total_offline;
-  const sub = (ukVal: number) =>
-    isFiltered ? `<div class="kpi-sub">of ${ukVal.toLocaleString()} UK</div>` : "";
-
-  kpi.innerHTML = `
-    <div class="kpi">
-      <div class="kpi-label">${isFiltered ? "Matching monitors" : "UK monitors"}</div>
-      <div class="kpi-value">${total.toLocaleString()}</div>
-      ${sub(stats.total_monitors)}
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">Discharging ${explainBtn("status_discharging")}</div>
-      <div class="kpi-value status-text-discharging">${discharging.toLocaleString()}</div>
-      ${sub(stats.total_discharging)}
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">Recent ≤48 h ${explainBtn("status_recent_48h")}</div>
-      <div class="kpi-value status-text-recent">${recent.toLocaleString()}</div>
-      ${sub(stats.total_recent_48h)}
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">Offline / no data ${explainBtn("status_offline")}</div>
-      <div class="kpi-value status-text-offline">${offline.toLocaleString()}</div>
-      ${sub(stats.total_offline)}
-    </div>
-  `;
 
   const compactSummary = document.getElementById("live-compact-summary");
   if (compactSummary) {
@@ -3605,7 +3581,7 @@ async function boot(): Promise<void> {
         coastalScope.enabled ||
         highSpillerOnly;
 
-      renderLiveKpis(stats, res, isFiltered);
+      renderLiveSummary(stats, res);
       filterCountEl.textContent = `Showing ${res.total.toLocaleString()} of ${stats.total_monitors.toLocaleString()} monitors`;
       if (openFiltersBtn) {
         const sheetActiveCount =

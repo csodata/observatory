@@ -182,9 +182,26 @@ export function renderPlacesView(opts: {
         };
       });
 
+      const firstYear = selected.years[0]?.year ?? selected.latest_year ?? 2025;
+      const lastYear = selected.latest_year ?? firstYear;
+      const yearSpan = firstYear === lastYear ? `${lastYear}` : `${firstYear}–${lastYear}`;
       const chartTitle = isPerMon
-        ? `${selected.name}: annual spill hours per monitor (${selected.years[0]?.year ?? 2021}–${selected.latest_year ?? 2025})`
-        : `${selected.name}: total annual spill hours (${selected.years[0]?.year ?? 2021}–${selected.latest_year ?? 2025})`;
+        ? `${selected.name}: annual spill hours per monitor (${yearSpan})`
+        : `${selected.name}: total annual spill hours (${yearSpan})`;
+
+      // Monitors are placed by their current constituency, so earlier years use
+      // today's boundaries. Years with far fewer matched monitors are flagged.
+      const latestAssets = selected.years[selected.years.length - 1]?.assets ?? 0;
+      const thinYears = selected.years
+        .filter((y) => latestAssets > 0 && y.assets < latestAssets * 0.5)
+        .map((y) => `${y.year} (${y.assets.toLocaleString()} of ${latestAssets.toLocaleString()} monitors)`);
+      const boundaryNote =
+        selected.kind === "constituency" || selected.kind === "senedd"
+          ? ` Every year is counted on ${selected.kind === "senedd" ? "the May 2026 Senedd" : "the 2024 Westminster"} boundaries, using each monitor's present constituency.`
+          : "";
+      const thinNote = thinYears.length
+        ? ` Fewer monitors are matched to annual returns in ${thinYears.join(", ")}, so ${thinYears.length === 1 ? "that year is" : "those years are"} less comparable.`
+        : "";
 
       const tableId = `ent-yoy-tbl-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -237,7 +254,7 @@ export function renderPlacesView(opts: {
           <div class="card-head">
             <div>
               <h2 style="margin:0">${escapeHtml(chartTitle)}</h2>
-              <p class="footnote" style="margin:0.2rem 0 0">Annual audited returns (${selected.years[0]?.year ?? 2021}&ndash;${selected.latest_year ?? 2025}). Default normalisation is per monitor.</p>
+              <p class="footnote" style="margin:0.2rem 0 0">Annual returns (${escapeHtml(yearSpan)}). Default normalisation is per monitor.${escapeHtml(boundaryNote)}${escapeHtml(thinNote)}</p>
             </div>
             <div class="segmented" id="entity-norm-pills" role="radiogroup" aria-label="Normalisation">
               <button type="button" class="seg-btn${isPerMon ? " active" : ""}" role="radio" aria-checked="${isPerMon}" data-enorm="per_monitor">Per monitor</button>

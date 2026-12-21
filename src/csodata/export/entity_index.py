@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from csodata.export.annual_returns import AnnualReturnIndex
 from csodata.export.constituency_names import ConstituencyResolver, senedd_2026_for
 from csodata.ingest.protected_waters import load_cached_protected_waters
 from csodata.storage import LakehouseStore
@@ -99,23 +100,16 @@ def build_entity_index(
         """
     )
 
-    # Multi-year EA returns keyed by unique_id for YoY curves
-    ea_rows = store.query_df(
-        """
-        SELECT unique_id, annual_return_year, counted_spills_12_24hr, total_duration_hrs
-        FROM ea_annual_returns
-        WHERE annual_return_year >= 2021
-        """
-    ).to_dicts()
-    ea_by_uid: dict[str, list[tuple[int, int, float]]] = defaultdict(list)
-    for r in ea_rows:
-        ea_by_uid[str(r["unique_id"])].append(
-            (
-                int(r["annual_return_year"]),
-                int(r["counted_spills_12_24hr"] or 0),
-                float(r["total_duration_hrs"] or 0.0),
-            )
-        )
+    # Multi-year annual returns for year-by-year curves (feed ID, else unique permit)
+    returns_index = AnnualReturnIndex(
+        store.query_df(
+            """
+            SELECT unique_id, permit_ref, annual_return_year, counted_spills_12_24hr, total_duration_hrs
+            FROM ea_annual_returns
+            WHERE annual_return_year >= 2021
+            """
+        ).to_dicts()
+    )
 
     # Buckets keyed by (kind, norm_name)
     buckets: dict[tuple[str, str], dict[str, Any]] = {}
@@ -184,14 +178,13 @@ def build_entity_index(
             b["sample_uids"].append(row["asset_uid"])
 
         # Add multi-year EA stats
-        src_id = str(row["source_asset_id"])
-        yr_rows = ea_by_uid.get(src_id)
+        yr_rows = returns_index.rows_for(str(row["source_asset_id"]), row.get("ea_permit_id"))
         if yr_rows:
-            for yr, sp, hr in yr_rows:
-                yobj = b["years"][yr]
+            for r in yr_rows:
+                yobj = b["years"][int(r["annual_return_year"])]
                 yobj["assets"] += 1
-                yobj["spills"] += sp
-                yobj["hours"] += hr
+                yobj["spills"] += int(r["counted_spills_12_24hr"] or 0)
+                yobj["hours"] += float(r["total_duration_hrs"] or 0.0)
         elif row.get("ea_latest_year"):
             yr = int(row["ea_latest_year"])
             yobj = b["years"][yr]
