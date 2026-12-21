@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import math
 from collections import defaultdict
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from csodata.export.annual_returns import AnnualReturnIndex
 from csodata.schema import ensure_utc
 from csodata.storage import LakehouseStore
 
@@ -92,6 +94,16 @@ def build_duration_ecdf_latest(store: LakehouseStore) -> list[dict[str, Any]]:
     return out
 
 
+def _ea_rec(r: Mapping[str, Any]) -> list[Any]:
+    """Compact [year, spills, hours, % working] row for a history shard."""
+    return [
+        int(r["annual_return_year"]),
+        int(r["counted_spills_12_24hr"]) if r["counted_spills_12_24hr"] is not None else None,
+        round(float(r["total_duration_hrs"]), 1) if r["total_duration_hrs"] is not None else None,
+        round(float(r["edm_operation_pct"]), 1) if r["edm_operation_pct"] is not None else None,
+    ]
+
+
 def export_outfall_history_shards(
     store: LakehouseStore,
     out_dir: Path,
@@ -133,19 +145,7 @@ def export_outfall_history_shards(
         ORDER BY annual_return_year
         """
     ).to_dicts()
-    ea_by_uid: dict[str, list[list[Any]]] = defaultdict(list)
-    ea_by_permit: dict[str, list[list[Any]]] = defaultdict(list)
-    for r in ea_rows:
-        rec = [
-            int(r["annual_return_year"]),
-            int(r["counted_spills_12_24hr"]) if r["counted_spills_12_24hr"] is not None else None,
-            round(float(r["total_duration_hrs"]), 1) if r["total_duration_hrs"] is not None else None,
-            round(float(r["edm_operation_pct"]), 1) if r["edm_operation_pct"] is not None else None,
-        ]
-        if r.get("unique_id"):
-            ea_by_uid[str(r["unique_id"])].append(rec)
-        if r.get("permit_ref"):
-            ea_by_permit[str(r["permit_ref"])].append(rec)
+    returns_index = AnnualReturnIndex(ea_rows)
 
     # Recent reconstructed/backfilled events (last 365 days)
     cutoff_365 = now_utc - timedelta(days=365)
@@ -201,15 +201,8 @@ def export_outfall_history_shards(
             src_id = str(a["source_asset_id"])
             permit = str(a["ea_permit_id"]) if a.get("ea_permit_id") else None
 
-            ea_yrs = ea_by_uid.get(src_id)
-            if not ea_yrs and permit:
-                # Deduplicate by year when matching by permit_ref
-                seen_y: set[int] = set()
-                ea_yrs = []
-                for rec in ea_by_permit.get(permit, []):
-                    if rec[0] not in seen_y:
-                        seen_y.add(rec[0])
-                        ea_yrs.append(rec)
+            # Feed ID, else a permit that names exactly one annual-return record.
+            ea_yrs = [_ea_rec(r) for r in returns_index.rows_for(src_id, permit)]
 
             evs = events_by_asset.get(uid, [])
             compact_evs: list[list[Any]] = []

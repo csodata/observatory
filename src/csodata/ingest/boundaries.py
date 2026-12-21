@@ -18,6 +18,10 @@ AONB_ENGLAND_URL = (
     "Areas_of_Outstanding_Natural_Beauty_England/FeatureServer/0/query"
     "?where=1%3D1&outFields=NAME&f=geojson&outSR=4326&geometryPrecision=4&maxAllowableOffset=0.001"
 )
+# Withdrawn by ONS (returns "Invalid URL" as of Dec 2026), and these 2022
+# constituencies were replaced in May 2026. Web exports now derive the 2026
+# Senedd constituency from the Westminster seat: see
+# csodata.export.constituency_names.SENEDD_2026_BY_WESTMINSTER_2024.
 SENEDD_WALES_URL = (
     "https://services1.arcgis.com/ESMARspQHYMw9BZ9/arcgis/rest/services/"
     "Senedd_Cymru_Constituencies_December_2022_WA_BGC/FeatureServer/0/query"

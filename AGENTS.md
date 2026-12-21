@@ -20,7 +20,7 @@ cd web && npm run dev
 
 Before changing anything in `web/`, read the documents in [`docs/design/`](docs/design/README.md). They are the source of truth for how the site looks, reads and behaves.
 
-1. Read [purpose-and-audiences.md](docs/design/purpose-and-audiences.md) and name, in your summary or PR, which question the change serves.
+1. Read [purpose-and-audiences.md](docs/design/purpose-and-audiences.md) and [personas-and-tasks.md](docs/design/personas-and-tasks.md). Name, in your summary or PR, which question and which persona task IDs the change serves.
 2. Follow [design-language.md](docs/design/design-language.md) for colour roles, evidence tiers, disclosure, layout and components.
 3. Follow [content-style.md](docs/design/content-style.md) for every visible string, glossary entry, number, unit and timestamp.
 4. Follow [data-visualisation.md](docs/design/data-visualisation.md) for charts, map layers, the map key and tables.

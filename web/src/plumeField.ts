@@ -293,6 +293,13 @@ export function resolveRamp(ramp: PlumeRamp): Array<[number, [number, number, nu
   });
 }
 
+/**
+ * Image pixels per grid cell along each axis. The hatch is drawn on these
+ * sub-pixels so its lines are a fraction of a cell wide: drawn per cell, a
+ * 1-cell hatch line reads as diagonal banding in the data at close zoom.
+ */
+export const PLUME_SUPERSAMPLE = 3;
+/** Hatch period in sub-pixels (5 / 3 ≈ 1.7 cells, lines 1/3 of a cell wide). */
 const HATCH_SPACING = 5;
 const BASE_OPACITY = 0.75;
 const HATCH_BOOST = 1.35;
@@ -303,7 +310,11 @@ const COLOUR_DECADES = 2.5;
 
 /**
  * Paint one window's values into an ImageData using the modelled ramp, with a
- * diagonal hatch (modelled-tier styling) and reduced opacity.
+ * fine diagonal hatch (modelled-tier styling) and reduced opacity.
+ *
+ * `image` must be `width * PLUME_SUPERSAMPLE` by `height * PLUME_SUPERSAMPLE`.
+ * `originCol` and `originRow` are the window's offset on the global grid, so
+ * hatch lines run on unbroken across window edges.
  */
 export function paintWindow(
   values: Float32Array,
@@ -311,10 +322,16 @@ export function paintWindow(
   height: number,
   vRef: number,
   ramp: Array<[number, [number, number, number, number]]>,
-  image: ImageData
+  image: ImageData,
+  originCol = 0,
+  originRow = 0
 ): void {
+  const s = PLUME_SUPERSAMPLE;
   const px = image.data;
+  const stride = width * s;
   px.fill(0);
+  // Phase of the hatch at this window's top-left sub-pixel.
+  const phase0 = (((originCol + originRow) * s) % HATCH_SPACING + HATCH_SPACING) % HATCH_SPACING;
   for (let i = 0; i < values.length; i++) {
     const v = values[i];
     if (v <= 0) continue;
@@ -325,16 +342,27 @@ export function paintWindow(
     const [p0, c0] = ramp[k - 1];
     const [p1, c1] = ramp[k];
     const f = p1 > p0 ? (t - p0) / (p1 - p0) : 0;
+    const r = c0[0] + (c1[0] - c0[0]) * f;
+    const g = c0[1] + (c1[1] - c0[1]) * f;
+    const b = c0[2] + (c1[2] - c0[2]) * f;
+    const a = (c0[3] + (c1[3] - c0[3]) * f) * BASE_OPACITY;
+    // Keep faint tails visible enough to read the extent.
+    const floor = 40 * BASE_OPACITY;
+    const aPlain = Math.min(255, Math.max(a, floor));
+    const aHatch = Math.min(255, Math.max(a * HATCH_BOOST, floor));
     const x = i % width;
     const y = (i - x) / width;
-    const hatch = (x + y) % HATCH_SPACING === 0 ? HATCH_BOOST : 1;
-    const o = i * 4;
-    px[o] = c0[0] + (c1[0] - c0[0]) * f;
-    px[o + 1] = c0[1] + (c1[1] - c0[1]) * f;
-    px[o + 2] = c0[2] + (c1[2] - c0[2]) * f;
-    const alpha = (c0[3] + (c1[3] - c0[3]) * f) * BASE_OPACITY * hatch;
-    // Keep faint tails visible enough to read the extent.
-    px[o + 3] = Math.min(255, Math.max(alpha, 40 * BASE_OPACITY));
+    for (let sy = 0; sy < s; sy++) {
+      const Y = y * s + sy;
+      let o = (Y * stride + x * s) * 4;
+      for (let sx = 0; sx < s; sx++, o += 4) {
+        const X = x * s + sx;
+        px[o] = r;
+        px[o + 1] = g;
+        px[o + 2] = b;
+        px[o + 3] = (phase0 + X + Y) % HATCH_SPACING === 0 ? aHatch : aPlain;
+      }
+    }
   }
   void height;
 }

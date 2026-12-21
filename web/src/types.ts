@@ -95,6 +95,12 @@ export interface CompanySummary {
 
 export interface SummaryStats {
   generated_at_utc: string;
+  /** Identifier of this data build, cited with every figure. */
+  dataset_version?: string;
+  /** Latest poll in the ledger. Older builds omit it; fall back to generated_at_utc. */
+  observed_at_utc?: string | null;
+  ledger_start_utc?: string | null;
+  ledger_poll_count?: number;
   total_monitors: number;
   total_discharging: number;
   total_recent_48h: number;
@@ -232,6 +238,7 @@ export interface EATrends {
   }>;
   top_outfalls_2025: Array<{
     unique_id: string;
+    permit_ref?: string | null;
     site_name: string;
     company: string;
     constituency: string | null;
@@ -253,6 +260,7 @@ export interface EATrends {
     string,
     Array<{
       unique_id: string;
+      permit_ref?: string | null;
       site_name: string;
       company: string;
       constituency: string | null;
@@ -366,6 +374,8 @@ export interface EntitySummary {
   bbox: [number, number, number, number];
   companies: string[];
   linked_rivers?: string[];
+  /** Set when the name is a pre-2024 Westminster boundary (Welsh Water records). */
+  boundary?: "pre-2024";
 }
 
 export interface EntityIndexBundle {
@@ -527,6 +537,7 @@ export interface TransportTimeline {
   timestamps: string[];
   flow_mode: string;
   gauges_matched: number;
+  gauges_with_history?: number;
   events_modeled: number;
   marine_sources: number;
   river_mouth_sources: number;

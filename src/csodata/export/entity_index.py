@@ -9,6 +9,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from csodata.export.annual_returns import AnnualReturnIndex
+from csodata.export.constituency_names import ConstituencyResolver, senedd_2026_for
 from csodata.ingest.protected_waters import load_cached_protected_waters
 from csodata.storage import LakehouseStore
 
@@ -20,6 +22,18 @@ def slugify_entity(name: str) -> str:
 
 def _norm_key(name: str) -> str:
     return re.sub(r"\s+", " ", name.strip().lower())
+
+
+def split_water_names(raw: object) -> list[str]:
+    """Split a "A; B; C" designated-water field into distinct names."""
+    if not raw:
+        return []
+    seen: list[str] = []
+    for part in str(raw).split(";"):
+        name = part.strip()
+        if name and name not in seen:
+            seen.append(name)
+    return seen
 
 
 def _infer_country(companies: set[str], avg_lat: float) -> str:
@@ -86,28 +100,28 @@ def build_entity_index(
         """
     )
 
-    # Multi-year EA returns keyed by unique_id for YoY curves
-    ea_rows = store.query_df(
-        """
-        SELECT unique_id, annual_return_year, counted_spills_12_24hr, total_duration_hrs
-        FROM ea_annual_returns
-        WHERE annual_return_year >= 2021
-        """
-    ).to_dicts()
-    ea_by_uid: dict[str, list[tuple[int, int, float]]] = defaultdict(list)
-    for r in ea_rows:
-        ea_by_uid[str(r["unique_id"])].append(
-            (
-                int(r["annual_return_year"]),
-                int(r["counted_spills_12_24hr"] or 0),
-                float(r["total_duration_hrs"] or 0.0),
-            )
-        )
+    # Multi-year annual returns for year-by-year curves (feed ID, else unique permit)
+    returns_index = AnnualReturnIndex(
+        store.query_df(
+            """
+            SELECT unique_id, permit_ref, annual_return_year, counted_spills_12_24hr, total_duration_hrs
+            FROM ea_annual_returns
+            WHERE annual_return_year >= 2021
+            """
+        ).to_dicts()
+    )
 
     # Buckets keyed by (kind, norm_name)
     buckets: dict[tuple[str, str], dict[str, Any]] = {}
 
-    def _add_to_bucket(kind: str, raw_name: str, row: dict[str, Any], st_key: str | None) -> None:
+    def _add_to_bucket(
+        kind: str,
+        raw_name: str,
+        row: dict[str, Any],
+        st_key: str | None,
+        country: str | None = None,
+        current_boundary: bool | None = None,
+    ) -> None:
         disp = raw_name.strip()
         if not disp or disp.lower() in ("unknown", "unnamed watercourse", "n/a", "none"):
             return
@@ -133,6 +147,8 @@ def build_entity_index(
                 "sum_lat": 0.0,
                 "years": defaultdict(lambda: {"assets": 0, "spills": 0, "hours": 0.0}),
                 "sample_uids": [],
+                "country": country,
+                "current_boundary": current_boundary,
             }
             buckets[key] = b
         elif b["name"].isupper() and not disp.isupper():
@@ -162,14 +178,13 @@ def build_entity_index(
             b["sample_uids"].append(row["asset_uid"])
 
         # Add multi-year EA stats
-        src_id = str(row["source_asset_id"])
-        yr_rows = ea_by_uid.get(src_id)
+        yr_rows = returns_index.rows_for(str(row["source_asset_id"]), row.get("ea_permit_id"))
         if yr_rows:
-            for yr, sp, hr in yr_rows:
-                yobj = b["years"][yr]
+            for r in yr_rows:
+                yobj = b["years"][int(r["annual_return_year"])]
                 yobj["assets"] += 1
-                yobj["spills"] += sp
-                yobj["hours"] += hr
+                yobj["spills"] += int(r["counted_spills_12_24hr"] or 0)
+                yobj["hours"] += float(r["total_duration_hrs"] or 0.0)
         elif row.get("ea_latest_year"):
             yr = int(row["ea_latest_year"])
             yobj = b["years"][yr]
@@ -177,7 +192,12 @@ def build_entity_index(
             yobj["spills"] += int(row["ea_latest_spills"] or 0)
             yobj["hours"] += float(row["ea_latest_hours"] or 0.0)
 
-    for row in assets_df.to_dicts():
+    asset_rows = assets_df.to_dicts()
+    resolver = ConstituencyResolver(
+        (r.get("constituency"), r.get("company")) for r in asset_rows
+    )
+
+    for row in asset_rows:
         st = row.get("status_code")
         ev_end = row.get("latest_event_end_utc")
         obs_dt = (
@@ -196,14 +216,22 @@ def build_entity_index(
             elif isinstance(ev_end, datetime) and ev_end.astimezone(UTC) >= cutoff_48h:
                 st_key = "recent_48h"
 
+        senedd: str | None = None
         if row.get("constituency"):
-            _add_to_bucket("constituency", str(row["constituency"]), row, st_key)
-        if row.get("senedd_constituency"):
-            _add_to_bucket("senedd", str(row["senedd_constituency"]), row, st_key)
-        if row.get("bathing_water_name"):
-            _add_to_bucket("beach", str(row["bathing_water_name"]), row, st_key)
-        if row.get("shellfish_water_name"):
-            _add_to_bucket("shellfish", str(row["shellfish_water_name"]), row, st_key)
+            co_name, co_country, co_current = resolver.resolve(str(row["constituency"]))
+            _add_to_bucket("constituency", co_name, row, st_key, co_country, co_current)
+            # Senedd constituencies since May 2026 are pairs of Westminster seats.
+            if co_current and co_country == "Wales":
+                senedd = senedd_2026_for(co_name)
+        # A spatial join from supplied Senedd boundaries takes precedence.
+        senedd = str(row["senedd_constituency"]) if row.get("senedd_constituency") else senedd
+        if senedd:
+            _add_to_bucket("senedd", senedd, row, st_key, "Wales", True)
+        # Some records name several waters in one field ("A; B"). Each water is
+        # its own place, so count the monitor towards each of them.
+        for kind, field in (("beach", "bathing_water_name"), ("shellfish", "shellfish_water_name")):
+            for name in split_water_names(row.get(field)):
+                _add_to_bucket(kind, name, row, st_key)
         if row.get("snap_river_name"):
             _add_to_bucket("river", str(row["snap_river_name"]), row, st_key)
         raw_aonb = row.get("aonb_names_json")
@@ -244,7 +272,7 @@ def build_entity_index(
             "slug": slugify_entity(b["name"]),
             "kind": kind,
             "name": b["name"],
-            "country": _infer_country(b["companies"], avg_lat),
+            "country": b["country"] or _infer_country(b["companies"], avg_lat),
             "assets": b["assets"],
             "discharging": b["discharging"],
             "recent_48h": b["recent_48h"],
@@ -264,6 +292,8 @@ def build_entity_index(
             ],
             "companies": sorted(b["companies"]),
         }
+        if b["current_boundary"] is False:
+            entry["boundary"] = "pre-2024"
         if kind == "beach" and nk in bw_class_by_key:
             entry["classification"] = bw_class_by_key[nk]
         if b["rivers"] and kind != "river":

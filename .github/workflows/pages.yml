@@ -58,6 +58,15 @@ jobs:
           key: amm15-${{ github.run_id }}
           restore-keys: |
             amm15-
+      # Hourly EA river flow per gauge, one file per day. Finished days are reused;
+      # the current day is fetched again at most once an hour.
+      - name: Restore EA river flow history cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data/cache/ea_flow
+          key: ea-flow-${{ github.run_id }}
+          restore-keys: |
+            ea-flow-
       - name: Ensure disk headroom for first-time ORN extraction
         run: |
           if [ ! -f data/cache/orn_v2_slim.gpkg ]; then
@@ -96,6 +105,17 @@ jobs:
         with:
           path: data/cache/amm15
           key: ${{ steps.amm15key.outputs.key }}
+      - name: Name EA river flow cache for this hour
+        id: flowkey
+        if: always()
+        run: echo "key=ea-flow-$(date -u +%Y%m%d%H)" >> "$GITHUB_OUTPUT"
+      - name: Save EA river flow history cache
+        if: always() && hashFiles('data/cache/ea_flow/*.json.gz') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: data/cache/ea_flow
+          key: ${{ steps.flowkey.outputs.key }}
       - name: Build static web observatory
         working-directory: web
         env:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from csodata.analytics.monthly_report import generate_monthly_report
 from csodata.analytics.pipeline import run_forensic_analysis
 from csodata.analytics.receptors import classify_all_assets
 from csodata.analytics.river_transport import (
+    ROUTING_LOOKBACK_HOURS,
     build_outfall_frames,
     export_impacted_river_geojson,
     run_river_transport,
@@ -42,7 +44,10 @@ from csodata.ingest.consents import (
 from csodata.ingest.ea_registry import apply_ea_crosswalk, sync_ea_annual_returns
 from csodata.ingest.environment import (
     enrich_company_environment,
+    fetch_ea_flow_history,
     fetch_ea_latest_river_flows,
+    fetch_ea_river_flow_stations,
+    flow_station_coords,
 )
 from csodata.ingest.legacy_beachbuoy import (
     DEFAULT_LEGACY_URL,
@@ -489,13 +494,36 @@ def model_transport(
     import httpx
 
     flow_readings = []
+    flow_history = []
+    # The model window ends at the latest monitor observation, which can be older than now.
+    with LakehouseStore(data_dir) as store:
+        row = store.conn.execute("SELECT MAX(observed_at_utc) FROM monitor_observations").fetchone()
+    model_end = row[0] if row and row[0] else datetime.now(UTC)
     if not offline_env:
         async def _get_flows():
             headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
-            async with httpx.AsyncClient(timeout=25.0, headers=headers, follow_redirects=True) as c:
-                return await fetch_ea_latest_river_flows(c)
+            async with httpx.AsyncClient(timeout=60.0, headers=headers, follow_redirects=True) as c:
+                try:
+                    stations = await fetch_ea_river_flow_stations(c, limit=1500)
+                except httpx.HTTPError:
+                    stations = []
+                latest = await fetch_ea_latest_river_flows(c, stations=stations or None)
+                # Hourly gauge flows from the earliest routed release to now, so river
+                # speed follows the hydrograph instead of one reading.
+                history = await fetch_ea_flow_history(
+                    c,
+                    model_end - timedelta(hours=hours + ROUTING_LOOKBACK_HOURS + 2),
+                    datetime.now(UTC),
+                    data_dir / "cache" / "ea_flow",
+                    flow_station_coords(stations),
+                )
+                return latest, history
 
-        flow_readings = asyncio.run(_get_flows())
+        flow_readings, flow_history = asyncio.run(_get_flows())
+        console.print(
+            f"EA flow: {len(flow_readings)} latest readings, "
+            f"{len({m.station_id for m in flow_history})} gauges with hourly history"
+        )
 
     with LakehouseStore(data_dir) as store:
         if flow_readings:
@@ -504,7 +532,7 @@ def model_transport(
             store,
             hours=hours,
             flow_mode=flow_mode,
-            flow_readings=flow_readings,
+            flow_readings=flow_history + flow_readings,
         )
         plume_res = simulate_coastal_plumes(
             store,
@@ -548,6 +576,7 @@ def model_transport(
         "timestamps": riv_res.timestamps,
         "flow_mode": flow_mode,
         "gauges_matched": riv_res.gauges_matched,
+        "gauges_with_history": riv_res.gauges_with_history,
         "events_modeled": riv_res.events_modeled,
         "marine_sources": plume_res["marine_sources"],
         "river_mouth_sources": plume_res.get("river_mouth_sources", 0),
@@ -910,6 +939,62 @@ def rainfall_normalise(
         f"(cells={payload['n_grid_cells']}, target={payload['target_year']}, "
         f"company R²={ols['r_squared']}, p={ols['p_value']}, "
         f"basins={payload['basin_2025']['all_basins_count']})"
+    )
+
+
+
+@app.command("archive-release")
+def archive_release(
+    site_data_url: str = typer.Option(
+        "https://csodata.github.io/observatory/data", help="Published site data folder to archive."
+    ),
+    out_dir: Path = typer.Option(Path("dist/archive"), help="Where to write the zip and release notes."),
+    latest_file: Path = typer.Option(
+        Path("archive/zenodo_latest.json"), help="Remembers the latest Zenodo deposition between runs."
+    ),
+    month: str | None = typer.Option(None, help="Label, YYYY-MM. Defaults to the current UTC month."),
+) -> None:
+    """Zip the live site data for the month and, if ZENODO_TOKEN is set, deposit it on Zenodo."""
+    import json as _json
+    import os
+
+    import httpx
+    import yaml
+
+    from csodata.export.archive import (
+        build_archive,
+        deposit_to_zenodo,
+        save_latest,
+        zenodo_metadata,
+    )
+
+    label = month or datetime.now(UTC).strftime("%Y-%m")
+    with httpx.Client(timeout=120.0, follow_redirects=True) as client:
+        result = build_archive(site_data_url, label, out_dir, client)
+        console.print(f"Archived {len(result.files)} files, dataset version {result.dataset_version}: {result.zip_path}")
+
+        doi_line = "No Zenodo deposit (ZENODO_TOKEN not set)."
+        token = os.environ.get("ZENODO_TOKEN", "").strip()
+        if token:
+            citation = yaml.safe_load(Path("CITATION.cff").read_text(encoding="utf-8")) if Path("CITATION.cff").exists() else {}
+            latest_id = None
+            if latest_file.exists():
+                latest_id = _json.loads(latest_file.read_text(encoding="utf-8")).get("latest_deposition_id")
+            record = deposit_to_zenodo(
+                result.zip_path,
+                zenodo_metadata(label, result.dataset_version, citation),
+                token,
+                latest_id,
+                client,
+            )
+            save_latest(latest_file, record, label)
+            doi_line = f"DOI: https://doi.org/{record.get('doi')} (all versions: https://doi.org/{record.get('conceptdoi')})"
+            console.print(doi_line)
+
+    (out_dir / "RELEASE_NOTES.md").write_text(
+        f"Observatory data as served on the public site, {label}.\n\n"
+        f"Dataset version `{result.dataset_version}`, {len(result.files)} files.\n\n{doi_line}\n",
+        encoding="utf-8",
     )
 
 

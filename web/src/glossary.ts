@@ -253,11 +253,11 @@ export const GLOSSARY = {
   river_transport_model: {
     title: "1D River Advection-Dispersion-Decay",
     summary:
-      "Routes active spills down the OS Open Rivers DAG using EA river-flow gauges (m³/s) and Leopold–Maddock velocity, summing overlapping upstream CSOs by linear superposition.",
+      "Routes active spills down the OS Open Rivers DAG and sums overlapping upstream CSOs by linear superposition. River speed follows hourly EA river-flow gauges (m³/s), so water spilled at high flow reaches the sea sooner than water spilled at low flow.",
     formula:
-      "C(r,t) = Σ s_i · min(1, Q_src/Q_r) · exp(−k·T) · P_erf(t − T − lag, σ_t), with v = clip(0.35·Q^0.34, 0.15, 1.60) m/s.",
+      "C(r,t) = Σ s_i · min(1, Q_src/Q_r) · exp(−k·T) · P(t − T − lag, σ_t), with v = clip(0.35·Q^0.34, 0.15, 1.60) m/s. Q_r(t) = Q_est,r × the basin median of hourly gauge ÷ estimate ratios, clipped to 0.2–8. Each part of a spill is timed through each reach using the flow when it enters that reach.",
     caveat:
-      "EDMs record binary on/off duration—not flow volume (m³/s) or concentration. Outputs are relative CSO-hour indices, not calibrated mg/L or CFU/100ml.",
+      "EDMs record binary on/off duration—not flow volume (m³/s) or concentration. Outputs are relative CSO-hour indices, not calibrated mg/L or CFU/100ml. Basins with no EA flow gauge use a constant flow estimated from upstream river length.",
     methodAnchor: "method-transport",
   },
   tracer_modes: {
@@ -276,6 +276,16 @@ export const GLOSSARY = {
       "Particles (8 per source-hour, mass = hourly CSO-hour load / 8) move with surface currents (tier `forcing_tier`: Met Office AMM15 1.5 km when available, else Open-Meteo point currents, else a synthetic M2 + S2 tide used only for hours with no current) plus wind drift (1.5% on AMM15, 3% otherwise), and a random walk with K_h = 12 m²/s. Within 500 m of land the cross-shore K_h ramps down to 10% with the Visser (1997) drift correction. A step that would cross land is reflected about the shore normal, or held. Mass is deposited on water cells of a 100 m OSGB mask from OpenStreetMap land polygons and smoothed by no-flux diffusion (about 200 m for particles under 6 h old, 600 m after). Value = relative CSO-hour index per 100 m cell. E. coli tracer decays with T90 = 8 h by day, 30 h by night.",
     caveat:
       "Screening estimate, not yet checked against bathing-water samples. Coarse forcing tiers miss harbour and channel circulation, and the upper tidal reaches of some estuaries (for example the Thames above Southend) sit outside the coastal mask and are covered by the river model instead.",
+    methodAnchor: "method-transport",
+  },
+  map_mode: {
+    title: "Monitors or spread estimate",
+    summary:
+      "The map shows one kind of evidence at a time. Monitors (observed) shows what each storm overflow monitor last reported. Spread estimate (model) adds the 72-hour river and coastal model, with its timeline.",
+    formula:
+      "Observed: latest company feed status per monitor. Model: river load and coastal plume field from the transport model, driven by reported discharge durations (Model estimate).",
+    caveat:
+      "The spread estimate is a screening model built from discharge durations, not water samples. It does not show where water is safe or unsafe.",
     methodAnchor: "method-transport",
   },
   puff_contours: {

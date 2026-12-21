@@ -194,6 +194,44 @@ export function formatDurationMs(ms: number): string {
   return remH > 0 ? `${days}d ${remH}h` : `${days}d`;
 }
 
+/** Minimum polling history before "offline after a spill" hours mean anything. */
+export const MIN_LEDGER_HOURS_FOR_POTENTIAL_POLLUTION = 24;
+
+export interface LedgerCoverage {
+  hours: number;
+  polls: number;
+  sufficient: boolean;
+  /** Plain reason shown instead of a figure when coverage is too short. */
+  reason: string;
+}
+
+/**
+ * How much polling history the build holds. Offline-after-spill hours only
+ * accrue between polls, so a short ledger reports 0 h even when monitors have
+ * gone offline mid-spill. Older builds without ledger fields count as sufficient.
+ */
+export function ledgerCoverage(stats: {
+  ledger_start_utc?: string | null;
+  observed_at_utc?: string | null;
+  ledger_poll_count?: number;
+} | null | undefined): LedgerCoverage {
+  if (!stats || !stats.ledger_start_utc || !stats.observed_at_utc) {
+    return { hours: Number.NaN, polls: 0, sufficient: true, reason: "" };
+  }
+  const hours =
+    (new Date(stats.observed_at_utc).getTime() - new Date(stats.ledger_start_utc).getTime()) /
+    3_600_000;
+  const polls = stats.ledger_poll_count ?? 0;
+  const sufficient = polls >= 2 && hours >= MIN_LEDGER_HOURS_FOR_POTENTIAL_POLLUTION;
+  const span = hours < 1 ? `${Math.round(hours * 60)} min` : `${hours.toFixed(1)} h`;
+  return {
+    hours,
+    polls,
+    sufficient,
+    reason: `Polling history covers ${span} (${polls.toLocaleString()} ${polls === 1 ? "poll" : "polls"}); at least ${MIN_LEDGER_HOURS_FOR_POTENTIAL_POLLUTION} h is needed.`,
+  };
+}
+
 export function formatRelativeAge(iso: string | null | undefined, refMs = Date.now()): string {
   if (!iso) return "";
   const t = new Date(iso).getTime();

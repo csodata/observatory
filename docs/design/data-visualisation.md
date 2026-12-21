@@ -71,7 +71,9 @@ Observed points always draw above modelled layers, so a model estimate never hid
 
 ### Defaults
 
-- On first load: all statuses visible, and the river load and coastal plume model layers on (project decision, 20 Dec 2026). Because they are on by default, the key must always show the "Model estimates" group with its relative-index ramp while either layer is visible, and model layers must stay below observed points at reduced opacity.
+- The live map has two modes: **Monitors (observed)** and **Spread estimate (model)**. It opens in observed mode with all statuses visible and no model layers. Model layers (river load, coastal plumes, particles) and the transport timeline appear only in model mode, and turning on any model layer switches to it. The URL records the mode (`mode=model`).
+  - *Why (21 Dec 2026, replacing the 20 Dec decision to show model layers at first load):* separating evidence tiers by mode stops a screening estimate being read as a measurement more reliably than styling alone, and it removes the timeline and model controls from the first view for people who came to check a monitor. See [ux-review-2026-12-21.md](ux-review-2026-12-21.md), finding 9.
+- In model mode the key must show the "Model estimates" group with its relative-index ramp, and model layers stay below observed points at reduced opacity.
 - When a filter yields no monitors, the empty overlay says which filter excludes them and offers reset.
 - Fly-to respects `prefers-reduced-motion`.
 

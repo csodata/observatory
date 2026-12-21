@@ -7,6 +7,7 @@ import {
   formatHoursReadable,
   formatRelativeAge,
   formatUkDateTime,
+  ledgerCoverage,
 } from "./format";
 import { explainBtn } from "./popover";
 import { renderSortableTable } from "./table";
@@ -36,6 +37,9 @@ export interface OverviewRenderOptions {
   onPrefetchLive: () => void;
   onOpenTab: (tab: TabId) => void;
   onOpenEntity: (kind: EntityKind, slug: string) => void;
+  onOpenCompany: (company: string) => void;
+  /** Mount the site-wide search on an input and its listbox. */
+  mountSearch: (input: HTMLInputElement, list: HTMLUListElement) => void;
   onOpenNotableEvent: (ev: NotableEvent) => void;
 }
 
@@ -47,35 +51,6 @@ const ENTITY_KIND_LABELS: Record<EntityKind, string> = {
   river: "River",
   aonb: "National Landscape",
 };
-
-interface OverviewSuggestion {
-  label: string;
-  sub: string;
-  kind: EntityKind;
-  slug: string;
-}
-
-function searchEntityIndex(bundle: EntityIndexBundle, rawQuery: string): OverviewSuggestion[] {
-  const q = rawQuery.trim().toLowerCase();
-  if (!q) return [];
-  const results: OverviewSuggestion[] = [];
-  const kinds: EntityKind[] = ["beach", "constituency", "river", "shellfish", "aonb", "senedd"];
-  for (const kind of kinds) {
-    const rows = bundle.entities[kind] ?? [];
-    for (const row of rows) {
-      const nameLower = row.name.toLowerCase();
-      if (!nameLower.includes(q)) continue;
-      results.push({
-        label: row.name,
-        sub: `${ENTITY_KIND_LABELS[kind]} · ${row.assets.toLocaleString()} monitors`,
-        kind,
-        slug: row.slug,
-      });
-      if (results.length >= 12) return results;
-    }
-  }
-  return results;
-}
 
 export function renderOverview(opts: OverviewRenderOptions): void {
   const {
@@ -102,11 +77,11 @@ export function renderOverview(opts: OverviewRenderOptions): void {
   const pct = (n: number) =>
     totalMonitors > 0 ? `${((n / totalMonitors) * 100).toFixed(1)}%` : "—";
 
+  const observedIso = stats?.observed_at_utc ?? stats?.generated_at_utc;
+  const ledger = ledgerCoverage(stats);
   const snapshotLine = stats
-    ? `Observed ${formatUkDateTime(stats.generated_at_utc)}${
-        formatRelativeAge(stats.generated_at_utc)
-          ? ` (${formatRelativeAge(stats.generated_at_utc)})`
-          : ""
+    ? `Observed ${formatUkDateTime(observedIso)}${
+        formatRelativeAge(observedIso) ? ` (${formatRelativeAge(observedIso)})` : ""
       } · ${totalMonitors.toLocaleString()} monitors across all ${stats.companies.length} UK water companies`
     : "Loading latest UK monitor snapshot…";
 
@@ -241,7 +216,7 @@ export function renderOverview(opts: OverviewRenderOptions): void {
           </div>
           <div class="overview-hero-actions">
             <div class="place-search-wrap overview-search-wrap">
-              <label class="sr-only" for="overview-search-box">Search beach, river, constituency or outfall</label>
+              <label class="sr-only" for="overview-search-box">Search places, water companies and monitors</label>
               <div class="place-search-box">
                 <input
                   id="overview-search-box"
@@ -250,11 +225,11 @@ export function renderOverview(opts: OverviewRenderOptions): void {
                   aria-autocomplete="list"
                   aria-expanded="false"
                   aria-controls="overview-search-list"
-                  placeholder="Beach, river, constituency or town..."
+                  autocomplete="off"
+                  placeholder="Beach, river, town, postcode or monitor"
                 />
-                <ul id="overview-search-list" class="place-search-list hidden" role="listbox" aria-label="Matching places and areas"></ul>
+                <ul id="overview-search-list" class="place-search-list hidden" role="listbox" aria-label="Search results"></ul>
               </div>
-              <button type="button" id="overview-search-go" class="btn-ghost locate-btn">Find on map</button>
               <button type="button" id="overview-locate-btn" class="btn-ghost locate-btn" title="Open the live map near your current location">Locate me</button>
             </div>
             <div class="overview-cta-row">
@@ -306,7 +281,7 @@ export function renderOverview(opts: OverviewRenderOptions): void {
           <div class="kpi-sub">${stats ? `${pct(discharging)} of ${totalMonitors.toLocaleString()} monitors` : "Loading snapshot"} &middot; Observed</div>
         </div>
         <div class="kpi">
-          <div class="kpi-label">Recent (<span class="nowrap">&le;48 h</span>) ${explainBtn("status_recent_48h")}</div>
+          <div class="kpi-label"><span>Recent <span class="nowrap">&le;48 h</span></span> ${explainBtn("status_recent_48h")}</div>
           <div class="kpi-value status-text-recent">${stats ? recent.toLocaleString() : "—"}</div>
           <div class="kpi-sub">${stats ? `${pct(recent)} of ${totalMonitors.toLocaleString()} monitors` : "Loading snapshot"} &middot; Observed</div>
         </div>
@@ -326,7 +301,7 @@ export function renderOverview(opts: OverviewRenderOptions): void {
         <div class="card-head">
           <div>
             <h2 id="ov-company-heading">Live coverage across all 11 UK water companies</h2>
-            <p class="overview-section-sub">Current monitor counts from the latest snapshot. Select a row to filter and zoom the live map.</p>
+            <p class="overview-section-sub">Current monitor counts from the latest snapshot. Select a company for its profile, or Map to see it on the live map.</p>
           </div>
           <button type="button" class="btn-ghost btn-sm" id="ov-company-open-map">View all on map</button>
         </div>
@@ -377,8 +352,12 @@ export function renderOverview(opts: OverviewRenderOptions): void {
             <h3>Can the data be trusted?</h3>
             <p>${escapeHtml(dataQualityCopy)}</p>
           </button>
+          <button type="button" class="overview-nav-card" data-ov-tab="coast">
+            <h3>UK coastal and bathing waters</h3>
+            <p>Monitors discharging to the sea, estuaries and tidal harbours across the UK, and the designated waters they reach.</p>
+          </button>
           <button type="button" class="overview-nav-card" data-ov-tab="coastal">
-            <h3>Coastal waters</h3>
+            <h3>Solent coastal case study</h3>
             <p>Tidal persistence, bathing water comparisons, and wastewater permit screening around coastal harbours.</p>
           </button>
           <button type="button" class="overview-nav-card" data-ov-tab="reaudit">
@@ -400,8 +379,8 @@ export function renderOverview(opts: OverviewRenderOptions): void {
     renderSortableTable<CompanySummary>(compEl, {
       rows: stats.companies,
       initialSort: { key: "discharging", dir: "desc" },
-      rowTitle: (c) => `Open live map filtered to ${COMPANY_LABELS[c.company] ?? c.company}`,
-      onRowClick: (c) => onOpenLive({ company: c.company }),
+      rowTitle: (c) => `Open the ${COMPANY_LABELS[c.company] ?? c.company} profile`,
+      onRowClick: (c) => opts.onOpenCompany(c.company),
       columns: [
         {
           key: "company",
@@ -463,21 +442,36 @@ export function renderOverview(opts: OverviewRenderOptions): void {
         },
         {
           key: "potential_pollution_hours",
-          label: "Pot. poll. (h)",
+          label: "Offline after spill (h)",
           align: "right",
           explainKey: "potential_pollution_hours",
           sortValue: (c) => c.potential_pollution_hours ?? 0,
-          render: (c) => (c.potential_pollution_hours ?? 0).toFixed(1),
+          render: (c) =>
+            ledger.sufficient
+              ? (c.potential_pollution_hours ?? 0).toFixed(1)
+              : `<span class="muted-inline" title="${escapeHtml(ledger.reason)}">Not enough data</span>`,
         },
         {
           key: "focus",
           label: "Map",
           align: "right",
           sortValue: () => 0,
-          render: () => `<span class="btn-ghost btn-xs">View</span>`,
+          render: (c) =>
+            `<button type="button" class="btn-ghost btn-xs overview-company-map" data-company="${escapeHtml(c.company)}" aria-label="Show ${escapeHtml(COMPANY_LABELS[c.company] ?? c.company)} on the live map">Map</button>`,
         },
       ],
     });
+    // The Map button opens the live map; the rest of the row opens the profile.
+    compEl.addEventListener(
+      "click",
+      (e) => {
+        const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(".overview-company-map");
+        if (!btn) return;
+        e.stopPropagation();
+        onOpenLive({ company: btn.dataset.company });
+      },
+      true
+    );
   } else if (compEl) {
     compEl.innerHTML = `<p class="muted-inline">Loading company monitor counts…</p>`;
   }
@@ -534,123 +528,8 @@ export function renderOverview(opts: OverviewRenderOptions): void {
     });
   });
 
-  // Wire lightweight place search (lazily loads entity_index.json only on focus/input)
+  // The hero search is the same component as the header search.
   const searchInput = root.querySelector<HTMLInputElement>("#overview-search-box");
   const searchList = root.querySelector<HTMLUListElement>("#overview-search-list");
-  const searchGo = root.querySelector<HTMLButtonElement>("#overview-search-go");
-
-  if (searchInput && searchList) {
-    let suggestions: OverviewSuggestion[] = [];
-    let activeIdx = -1;
-
-    const closeList = () => {
-      searchList.classList.add("hidden");
-      searchInput.setAttribute("aria-expanded", "false");
-      activeIdx = -1;
-    };
-
-    const renderList = () => {
-      const q = searchInput.value.trim();
-      if (!q) {
-        closeList();
-        return;
-      }
-      const bundle = getEntityIndex();
-      if (!bundle) {
-        searchList.innerHTML = `<li class="place-search-opt" aria-disabled="true"><span>Loading places index…</span></li>`;
-        searchList.classList.remove("hidden");
-        searchInput.setAttribute("aria-expanded", "true");
-        return;
-      }
-      suggestions = searchEntityIndex(bundle, q);
-      if (suggestions.length === 0) {
-        searchList.innerHTML = `<li class="place-search-opt" data-ov-map-query="1"><span>Search "${escapeHtml(q)}" on live map</span><span class="place-search-kind">Outfalls / postcodes</span></li>`;
-      } else {
-        searchList.innerHTML = suggestions
-          .map(
-            (s, i) => `
-            <li class="place-search-opt" role="option" aria-selected="${i === activeIdx}" data-ov-sidx="${i}">
-              <span>${escapeHtml(s.label)}</span>
-              <span class="place-search-kind">${escapeHtml(s.sub)}</span>
-            </li>`
-          )
-          .join("");
-      }
-      searchList.classList.remove("hidden");
-      searchInput.setAttribute("aria-expanded", "true");
-    };
-
-    const triggerLazyLoad = () => {
-      if (!getEntityIndex()) {
-        void ensureEntityIndex().then(() => {
-          if (searchInput.value.trim()) renderList();
-        });
-      }
-    };
-
-    searchInput.addEventListener("focus", triggerLazyLoad);
-    searchInput.addEventListener("input", () => {
-      activeIdx = -1;
-      triggerLazyLoad();
-      renderList();
-    });
-    searchInput.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") {
-        closeList();
-        return;
-      }
-      if (ev.key === "ArrowDown" && suggestions.length > 0) {
-        ev.preventDefault();
-        activeIdx = Math.min(suggestions.length - 1, activeIdx + 1);
-        renderList();
-        return;
-      }
-      if (ev.key === "ArrowUp" && suggestions.length > 0) {
-        ev.preventDefault();
-        activeIdx = Math.max(0, activeIdx - 1);
-        renderList();
-        return;
-      }
-      if (ev.key === "Enter") {
-        ev.preventDefault();
-        if (activeIdx >= 0 && suggestions[activeIdx]) {
-          const picked = suggestions[activeIdx];
-          closeList();
-          onOpenEntity(picked.kind, picked.slug);
-        } else {
-          const q = searchInput.value.trim();
-          closeList();
-          onOpenLive(q ? { query: q } : undefined);
-        }
-      }
-    });
-
-    searchList.addEventListener("mousedown", (ev) => {
-      const li = (ev.target as HTMLElement | null)?.closest<HTMLLIElement>(".place-search-opt");
-      if (!li) return;
-      ev.preventDefault();
-      if (li.dataset.ovMapQuery) {
-        const q = searchInput.value.trim();
-        closeList();
-        onOpenLive(q ? { query: q } : undefined);
-        return;
-      }
-      const idx = Number(li.dataset.ovSidx);
-      const picked = suggestions[idx];
-      if (picked) {
-        closeList();
-        onOpenEntity(picked.kind, picked.slug);
-      }
-    });
-
-    searchInput.addEventListener("blur", () => {
-      window.setTimeout(closeList, 140);
-    });
-
-    searchGo?.addEventListener("click", () => {
-      const q = searchInput.value.trim();
-      closeList();
-      onOpenLive(q ? { query: q } : undefined);
-    });
-  }
+  if (searchInput && searchList) opts.mountSearch(searchInput, searchList);
 }

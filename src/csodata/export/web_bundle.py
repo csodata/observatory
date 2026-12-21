@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from csodata.analytics.audit import compute_offline_and_potential_pollution
+from csodata.export.constituency_names import (
+    ConstituencyResolver,
+    display_constituency_name,
+    senedd_2026_for,
+)
+from csodata.export.data_checks import build_data_checks
 from csodata.export.entity_index import build_entity_index
 from csodata.export.forensic_bundles import (
     build_duration_ecdf_latest,
@@ -79,11 +87,14 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         LIMIT 20
         """
     ).to_dicts()
+    for row in top_constituencies_2025:
+        row["constituency"] = display_constituency_name(row.get("constituency"))
 
     top_outfalls_2025 = store.query_df(
         """
         SELECT
             unique_id,
+            permit_ref,
             COALESCE(site_name_ea, site_name_wasc, unique_id) AS site_name,
             water_company_name AS company,
             constituency,
@@ -104,6 +115,7 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         WITH ranked AS (
             SELECT
                 unique_id,
+                permit_ref,
                 COALESCE(site_name_ea, site_name_wasc, unique_id) AS site_name,
                 water_company_name AS company,
                 constituency,
@@ -122,6 +134,7 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         )
         SELECT
             unique_id,
+            permit_ref,
             site_name,
             company,
             constituency,
@@ -135,6 +148,10 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         """
     ).to_dicts()
 
+    # Outfall rows carry the raw ONS constituency name; publish the display form.
+    for row in [*top_outfalls_2025, *outfalls_by_co_rows]:
+        if row.get("constituency"):
+            row["constituency"] = display_constituency_name(row["constituency"])
     top_outfalls_by_company_2025: dict[str, list[dict[str, Any]]] = {}
     for row in outfalls_by_co_rows:
         top_outfalls_by_company_2025.setdefault(row["company"], []).append(row)
@@ -174,6 +191,8 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         """
     ).to_dicts()
 
+    for row in constituencies_by_co_rows:
+        row["constituency"] = display_constituency_name(row.get("constituency"))
     top_constituencies_by_company_2025: dict[str, list[dict[str, Any]]] = {}
     for row in constituencies_by_co_rows:
         comp = row.pop("company")
@@ -199,6 +218,24 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         "uk_rainfall_by_year": uk_rainfall_by_year,
         "duration_ecdf_latest": build_duration_ecdf_latest(store),
     }
+
+
+def _dataset_version(now_utc: datetime) -> str:
+    """Build identifier cited with every figure: UTC build time plus code commit if known."""
+    stamp = now_utc.strftime("%Y%m%dT%H%MZ")
+    sha = os.environ.get("GITHUB_SHA", "")[:7]
+    if not sha:
+        try:
+            sha = subprocess.run(
+                ["git", "rev-parse", "--short", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            sha = ""
+    return f"{stamp}-{sha}" if sha else stamp
 
 
 def build_monitor_hardware_summary(store: LakehouseStore) -> dict[str, Any]:
@@ -471,6 +508,14 @@ def export_web_bundles(
         ORDER BY o.asset_uid, o.observed_at_utc
         """
     )
+    obs_times = [
+        ensure_utc(r["observed_at_utc"])
+        for r in all_obs_df.select("observed_at_utc").unique().to_dicts()
+        if r.get("observed_at_utc") is not None
+    ]
+    ledger_start = min(obs_times) if obs_times else None
+    ledger_end = max(obs_times) if obs_times else None
+
     offline_stats = compute_offline_and_potential_pollution(
         [
             {
@@ -486,7 +531,11 @@ def export_web_bundles(
     features: list[dict[str, Any]] = []
     company_stats: dict[str, dict[str, Any]] = {}
 
-    for row in latest_df.to_dicts():
+    latest_rows = latest_df.to_dicts()
+    co_resolver = ConstituencyResolver(
+        (r.get("constituency"), r.get("company")) for r in latest_rows
+    )
+    for row in latest_rows:
         comp = row["company"]
         st = int(row["status_code"])
         ev_end = row.get("latest_event_end_utc")
@@ -557,7 +606,7 @@ def export_web_bundles(
             "le": _iso_or_none(row.get("latest_event_end_utc")),
             "ss": _iso_or_none(row.get("status_start_utc")),
             "at": row.get("asset_type"),
-            "co": row.get("constituency"),
+            "co": co_resolver.resolve(row["constituency"])[0] if row.get("constituency") else None,
             "bw": row.get("bathing_water_name"),
             "sf": row.get("shellfish_water_name"),
             "ey": row.get("ea_latest_year"),
@@ -593,7 +642,12 @@ def export_web_bundles(
             "tnk": bool(row["tanker_receiving_centre"]) if row.get("tanker_receiving_centre") is not None else None,
             "crw": row.get("consent_receiving_water"),
             "cdm": round(float(row["consent_coord_diff_m"]), 0) if row.get("consent_coord_diff_m") is not None else None,
-            "scn": row.get("senedd_constituency"),
+            "scn": row.get("senedd_constituency")
+            or (
+                senedd_2026_for(co_resolver.resolve(row["constituency"])[0])
+                if row.get("constituency")
+                else None
+            ),
             "ao": aonb_list,
         }
         for k, v in optional_map.items():
@@ -617,6 +671,12 @@ def export_web_bundles(
 
     summary = {
         "generated_at_utc": now_utc.isoformat(),
+        "dataset_version": _dataset_version(now_utc),
+        # The build time and the latest observation differ whenever an export
+        # runs without a fresh poll. The UI labels "Observed" from this field.
+        "observed_at_utc": ledger_end.isoformat() if ledger_end else None,
+        "ledger_start_utc": ledger_start.isoformat() if ledger_start else None,
+        "ledger_poll_count": len(obs_times),
         "total_monitors": len(features),
         "total_discharging": sum(c["discharging"] for c in company_stats.values()),
         "total_recent_48h": sum(c["recent_48h"] for c in company_stats.values()),
@@ -707,6 +767,11 @@ def export_web_bundles(
     ent_path = out / "entity_index.json"
     ent_path.write_text(json.dumps(ent_index, separators=(",", ":")), encoding="utf-8")
     outputs["entity_index_json"] = str(ent_path)
+
+    # Counts for the "How the data is checked" panel (after transport bundles are copied)
+    checks_path = out / "data_checks.json"
+    checks_path.write_text(json.dumps(build_data_checks(store, out, now_utc), indent=2), encoding="utf-8")
+    outputs["data_checks_json"] = str(checks_path)
 
     aonb_cache = store.root_dir / "cache" / "aonb_boundaries.geojson"
     if aonb_cache.exists() and aonb_cache.stat().st_size <= 2_500_000:

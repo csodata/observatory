@@ -85,7 +85,7 @@
               aria-expanded="false"
               aria-controls="research-menu"
             >
-              <span>Research</span>
+              <span>Evidence</span>
               <span class="nav-caret" aria-hidden="true">&#9662;</span>
             </button>
             <div id="research-menu" class="nav-menu-panel hidden" role="menu" aria-labelledby="research-menu-btn">
@@ -107,7 +107,17 @@
                 data-tab="forensics"
               >
                 <span class="nav-menu-title">Can the data be trusted?</span>
-                <span class="nav-menu-desc">Dry-day spills, offline gaps, sensor faults &amp; ML audit</span>
+                <span class="nav-menu-desc">Dry-day spills, offline gaps, sensor faults; ML audit for Thames Water only</span>
+              </button>
+              <button
+                type="button"
+                class="nav-menu-item"
+                role="menuitem"
+                id="tabbtn-coast"
+                data-tab="coast"
+              >
+                <span class="nav-menu-title">UK coastal and bathing waters</span>
+                <span class="nav-menu-desc">Monitors discharging to the sea and estuaries; designated waters affected now</span>
               </button>
               <button
                 type="button"
@@ -116,8 +126,8 @@
                 id="tabbtn-coastal"
                 data-tab="coastal"
               >
-                <span class="nav-menu-title">Coastal waters</span>
-                <span class="nav-menu-desc">Tidal persistence, bathing waters &amp; WwTW screening</span>
+                <span class="nav-menu-title">Solent coastal case study</span>
+                <span class="nav-menu-desc">Southern Water, 2020&ndash;23: tidal persistence, bathing waters, WwTW screening</span>
               </button>
               <button
                 type="button"
@@ -129,20 +139,32 @@
                 <span class="nav-menu-title">Southern Water 2020&ndash;23 audit</span>
                 <span class="nav-menu-desc">Re-audit of the peer-reviewed 2021&ndash;23 Beachbuoy record</span>
               </button>
-              <div class="nav-menu-sep" role="separator"></div>
-              <button
-                type="button"
-                class="nav-menu-item"
-                role="menuitem"
-                id="tabbtn-methods"
-                data-tab="methods"
-              >
-                <span class="nav-menu-title">Methods and data</span>
-                <span class="nav-menu-desc">Formulae, citations, raw downloads &amp; DuckDB query</span>
-              </button>
             </div>
           </div>
+          <button
+            type="button"
+            class="nav-item"
+            id="tabbtn-methods"
+            data-tab="methods"
+          >
+            Methods and data
+          </button>
         </nav>
+
+        <div class="global-search" role="search">
+          <label class="sr-only" for="global-search-box">Search places, water companies and monitors</label>
+          <input
+            id="global-search-box"
+            type="search"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded="false"
+            aria-controls="global-search-list"
+            autocomplete="off"
+            placeholder="Search places, companies, monitors"
+          />
+          <ul id="global-search-list" class="place-search-list hidden" role="listbox" aria-label="Search results"></ul>
+        </div>
 
         <div class="topbar-utils">
           <button
@@ -199,8 +221,11 @@
                 <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="forensics">
                   <span class="nav-menu-title">Can the data be trusted?</span>
                 </button>
+                <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="coast">
+                  <span class="nav-menu-title">UK coastal and bathing waters</span>
+                </button>
                 <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="coastal">
-                  <span class="nav-menu-title">Coastal waters</span>
+                  <span class="nav-menu-title">Solent coastal case study</span>
                 </button>
                 <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="reaudit">
                   <span class="nav-menu-title">Southern Water 2020&ndash;23 audit</span>
@@ -280,6 +305,13 @@
                   Filters
                 </button>
               </div>
+              <div class="map-mode-switch">
+                <div class="segmented" id="map-mode-switch" role="radiogroup" aria-label="Map shows">
+                  <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-map-mode="observed">Monitors (observed)</button>
+                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-map-mode="model">Spread estimate (model)</button>
+                </div>
+                <button type="button" class="explain-btn" data-explain-key="map_mode" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain map modes">i</button>
+              </div>
               <label class="sr-only" for="search-box">Search postcode, beach, river, constituency, or outfall</label>
               <div class="place-search-wrap" id="place-search-wrap">
                 <div class="place-search-box">
@@ -325,7 +357,6 @@
               </button>
             </div>
 
-            <div id="kpi-strip" class="kpi-strip"></div>
 
             <div id="live-subpanel-filters" class="live-subpanel active" role="tabpanel">
               <div id="filter-sheet-backdrop" class="filter-sheet-backdrop hidden" aria-hidden="true"></div>
@@ -368,6 +399,10 @@
                 aria-label="Explain Receiving Receptors"
                 title="Explain Receiving Receptors"
               >i</button>
+            </div>
+            <div class="filter-name-row">
+              <label class="filter-label" for="name-filter">Monitor name or ID contains</label>
+              <input id="name-filter" type="search" autocomplete="off" placeholder="For example Budds Farm or SWS00121" />
             </div>
           </div>
 
@@ -565,6 +600,7 @@
 
               <div class="filter-group">
                 <span class="filter-label">Map layers</span>
+                <p class="scope-hint">Rivers, coastal plumes and particles are model estimates. Turning one on switches the map to Spread estimate.</p>
                 <div class="chip-group" id="transport-layer-pills">
                   <span class="chip-wrap">
                     <button type="button" class="chip active" id="toggle-rivers" aria-pressed="true">
@@ -639,6 +675,7 @@
           <div class="filter-meta">
             <span id="filter-count" class="filter-count">Loading monitors&hellip;</span>
             <button type="button" id="reset-filters" class="btn-ghost hidden">Reset filters</button>
+            <button type="button" id="download-view-csv" class="btn-ghost btn-xs">Download these monitors (CSV)</button>
           </div>
         </div>
         </div>
@@ -735,6 +772,7 @@
                   aria-label="Explain Clustered Monitors"
                 >i</button>
               </div>
+              <div class="legend-model-group">
               <div class="legend-group-head">
                 <span>Model estimates (72 h)</span>
                 <button
@@ -759,6 +797,7 @@
                 <span>Low</span>
                 <span>Relative CSO-hour index</span>
                 <span>High</span>
+              </div>
               </div>
               <div id="legend-protected-group" class="hidden">
                 <div class="legend-group-head">
@@ -848,6 +887,30 @@
         </div>
       </section>
 
+      <section id="tab-monitor" class="panel" role="region" aria-label="Monitor profile" hidden>
+        <div id="monitor-content" class="reaudit-content">
+          <div class="info-card">Loading monitor&hellip;</div>
+        </div>
+      </section>
+
+      <section id="tab-coast" class="panel" role="region" aria-label="UK coastal and bathing waters" hidden>
+        <div id="coast-content" class="reaudit-content">
+          <div class="info-card">Loading coastal monitors&hellip;</div>
+        </div>
+      </section>
+
+      <section id="tab-compare" class="panel" role="region" aria-label="Compare places" hidden>
+        <div id="compare-content" class="reaudit-content">
+          <div class="info-card">Loading comparison&hellip;</div>
+        </div>
+      </section>
+
+      <section id="tab-company" class="panel" role="region" aria-label="Water company profile" hidden>
+        <div id="company-content" class="reaudit-content">
+          <div class="info-card">Loading water company&hellip;</div>
+        </div>
+      </section>
+
       <section
         id="tab-forensics"
         class="panel"
@@ -905,7 +968,7 @@
         hidden
       >
         <div class="methods-content">
-          <h2>Open architecture &amp; data-quality methodology</h2>
+          <h2>Methods and data</h2>
           <p>
             <code>csodata v2</code> replaces the 2023 single-company scraper with an immutable,
             bitemporal Python + DuckDB + Parquet lakehouse covering all 11 UK water companies,
@@ -960,6 +1023,14 @@
                 Annual returns are harmonized across England (EA), Wales (NRW / D&#373;r Cymru,
                 expanded 124 &rarr; 2,177 assets in 2023), and Scotland (SEPA / Scottish Water,
                 expanded 273 &rarr; 1,287 assets in 2025). Always use Per-Monitor normalization for multi-year comparisons.
+              </p>
+              <p>
+                Each live monitor is matched to its annual returns by feed ID, or else by permit
+                number, but only when that permit names exactly one annual-return record. Look-alike
+                IDs are never matched: Welsh Water&rsquo;s <code>DCWW_777</code> and
+                <code>DCWW777</code> are different monitors. Monitors whose permit is shared by several
+                records are left unmatched rather than risk counting one record twice. This
+                build&rsquo;s counts are in <a href="#forensics">How the data is checked</a>.
               </p>
             </article>
             <article class="info-card" id="method-transport">
@@ -1016,8 +1087,9 @@
                 Quality API, with unlabelled coastal and Welsh assets matched within 2.0 km when
                 annual returns omit bathing-water fields. Shellfish waters are case-insensitively
                 deduplicated across annual returns (preventing splits such as &ldquo;Solway&rdquo; vs
-                &ldquo;SOLWAY&rdquo;). Annual bathing classifications never reflect current water
-                safety.
+                &ldquo;SOLWAY&rdquo;). Where a record names several waters in one field
+                (&ldquo;Langstone Harbour; Portsmouth Harbour&rdquo;), the monitor counts towards each
+                water. Annual bathing classifications never reflect current water safety.
               </p>
             </article>
             <article class="info-card" id="method-potential-pollution">
@@ -1028,6 +1100,9 @@
                 stop signal, the subsequent offline hours (capped at 24 h per poll gap) are counted
                 separately as <strong>potential pollution hours</strong> (Derived). This distinguishes
                 routine dry-weather telemetry outages from blackouts that interrupt an active spill.
+                Hours accrue only between polls, so the figure is shown only once the polling history
+                covers at least 24 h; before that the site says there is not enough data instead of
+                showing 0.
               </p>
             </article>
             <article class="info-card" id="method-consents">
@@ -1041,12 +1116,25 @@
               </p>
             </article>
             <article class="info-card" id="method-boundaries">
-              <h3>13. Protected Landscapes (AONBs) &amp; Welsh Senedd Constituencies</h3>
+              <h3>13. Constituencies, Senedd Constituencies &amp; Protected Landscapes</h3>
+              <p>
+                Westminster constituencies use the 2024 boundaries. A constituency&rsquo;s nation comes
+                from the constituency itself, not the water company, since Welsh Water also serves
+                parts of England. ONS suffixes such as &ldquo;Co Const&rdquo; are removed. Names from
+                before 2024 that still appear on some company records are labelled and left out of
+                rankings.
+              </p>
+              <p>
+                Senedd constituencies use the boundaries in force since May 2026. Each joins two 2024
+                Westminster seats, so a monitor&rsquo;s Senedd constituency follows from its Westminster
+                seat. The pairs come from ONS lookups (postcode to output area to constituency),
+                because ONS publishes the 2026 boundaries as map tiles only.
+              </p>
               <p>
                 Running <code>uv run csodata sync-boundaries</code> joins Natural England / NRW
-                AONB (National Landscape) polygons with a 200 m boundary buffer and ONS Welsh Senedd
-                constituencies onto every geocoded outfall. Outfalls within 200 m of two adjacent
-                AONBs are counted in both, matching public-interest reporting conventions.
+                AONB (National Landscape) polygons with a 200 m boundary buffer onto every geocoded
+                outfall. Outfalls within 200 m of two adjacent AONBs are counted in both, matching
+                public-interest reporting conventions.
               </p>
             </article>
             <article class="info-card" id="method-wwtw-forensics">
@@ -1065,7 +1153,9 @@
             </article>
           </div>
 
-          <h3>Query Locally with DuckDB &amp; Direct Downloads</h3>
+          <div id="data-dictionary"></div>
+
+          <h3>Downloads and DuckDB query</h3>
           <p>
             Static exports from this build:
             <a href="./data/uk_outfalls.geojson" download>uk_outfalls.geojson</a> &middot;

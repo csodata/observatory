@@ -27,6 +27,8 @@ The second aim is the one no other public site does well. It deserves the most d
 
 The two ends of this table pull in opposite directions. The public needs fewer controls and plainer words. Researchers and regulators need precision and the ability to reproduce. The design resolves this with **progressive disclosure** (see [design-language.md](design-language.md#progressive-disclosure-ladder)): every view leads with a plain answer, and the precise version sits one deliberate action away.
 
+Each audience is developed into personas with numbered tasks in [personas-and-tasks.md](personas-and-tasks.md).
+
 ## The questions the site must answer
 
 Each section of the site should be able to name the question it answers. These are the core ones.
