@@ -51,7 +51,7 @@ Draw order, top to bottom, and the weight each gets:
 4. Offline: hollow ring
 5. Not discharging: small, neutral, low contrast. Clustered
 6. Clusters: neutral fill, count label in default text
-7. Modelled layers (river load, plumes, puff contours): modelled ramp, below all observed points, reduced opacity, dashed outlines where shapes are drawn
+7. Modelled layers (river load, coastal plume field, model particles): modelled ramp, below all observed points, reduced opacity, dashed outlines where shapes are drawn. The coastal plume field is a hatched raster drawn only on water cells of the 100 m shoreline mask (see [plume-model.md](plume-model.md)); no modelled layer may draw on land
 8. Base map
 
 Observed points always draw above modelled layers, so a model estimate never hides a measurement.

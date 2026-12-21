@@ -41,7 +41,7 @@ Every figure, chart, table column and map layer belongs to exactly one tier.
 | **Observed** | Taken directly from a company or agency feed at a known time | Current monitor status, last event start/end, rainfall gauge readings | Solid marks, status colours allowed, no tag needed |
 | **Derived** | Deterministic rule applied to observed data | Reconstructed events, EA 12/24 h counts, dry-day class, tidal cycles spanned | Solid marks, neutral or categorical colours, tag "Derived" in explain popover |
 | **Reported** | Taken from an official annual return or regulator dataset | EA/NRW/SEPA annual spill hours, EDM uptime | Solid marks, tag "Annual return" with year in subtitle |
-| **Modelled** | Estimated by a statistical or physical model | River load, coastal plumes, puff contours, dose, ML probabilities and suspected false positive/negative hours | Dashed outlines or hatching, reduced opacity, modelled ramp only, visible tag "Model estimate" |
+| **Modelled** | Estimated by a statistical or physical model | River load, coastal plume field, model particles, dose, ML probabilities and suspected false positive/negative hours | Dashed outlines or hatching, reduced opacity, modelled ramp only, visible tag "Model estimate" |
 
 Rules:
 

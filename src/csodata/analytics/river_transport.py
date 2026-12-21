@@ -637,20 +637,23 @@ def export_impacted_river_geojson(
     ).to_dicts()
 
     row_by_lid = {r["link_id"]: r for r in rows}
-    candidates: list[tuple[float, dict[str, Any]]] = []
+    # Every reach the 72 h model routed a spill through is always exported, so an
+    # outfall's path to the sea and its reach_frames are never dropped from the map.
+    # max_links caps only the annual-load background reaches.
+    modelled: list[tuple[float, dict[str, Any]]] = []
+    annual_only: list[tuple[float, dict[str, Any]]] = []
     for r in rows:
         lid = r["link_id"]
-        is_72h = lid in result.reach_pers
         ann = result.annual_2025.get(lid)
         ah = float(ann["hours"]) if ann else 0.0
-        if not is_72h and ah <= 0.0:
-            continue
-        score = (1_000_000.0 if is_72h else 0.0) + ah
-        candidates.append((score, r))
+        if lid in result.reach_pers:
+            modelled.append((ah, r))
+        elif ah > 0.0:
+            annual_only.append((ah, r))
 
-    candidates.sort(key=lambda x: -x[0])
-    if len(candidates) > max_links:
-        candidates = candidates[:max_links]
+    modelled.sort(key=lambda x: -x[0])
+    annual_only.sort(key=lambda x: -x[0])
+    candidates = modelled + annual_only[:max_links]
 
     # Downstream path closure: ensure every exported link's full path to the sea is included
     selected_lids = {r["link_id"] for _, r in candidates}

@@ -10,7 +10,14 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from csodata.analytics.coastal_plume import simulate_coastal_plumes
+from csodata.analytics.coastal_plume import (
+    PLUME_BACT_FILE,
+    PLUME_FIELD_FILE,
+    PLUME_PARTICLES_FILE,
+    encode_particles,
+    encode_plume_field,
+    simulate_coastal_plumes,
+)
 from csodata.analytics.coastal_study import run_coastal_deep_dive
 from csodata.analytics.monthly_report import generate_monthly_report
 from csodata.analytics.pipeline import run_forensic_analysis
@@ -427,6 +434,44 @@ def sync_rivers(
     )
 
 
+@app.command("build-water-mask")
+def build_water_mask(
+    shapefile: Path = typer.Argument(
+        ...,
+        exists=True,
+        readable=True,
+        help="land_polygons.shp from osmdata.openstreetmap.de land-polygons-split-4326.zip.",
+    ),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+    package: bool = typer.Option(
+        False,
+        "--package",
+        help="Also write the packaged copy (src/csodata/export/assets) that scheduled builds use.",
+    ),
+) -> None:
+    """Rasterise OSM land polygons to the 100 m GB mask used by the coastal plume model."""
+    from csodata.analytics.water_mask import (
+        MASK_CELL_M,
+        MASK_SOURCE_OSM,
+        build_osm_land_grid,
+        mask_cache_path,
+        save_mask,
+    )
+
+    grid, coast = build_osm_land_grid(shapefile, cell_m=MASK_CELL_M)
+    out = mask_cache_path(data_dir)
+    save_mask(out, grid, MASK_CELL_M, MASK_SOURCE_OSM, coast=coast)
+    if package:
+        from csodata.analytics.water_mask import PACKAGED_MASK_PATH
+
+        save_mask(PACKAGED_MASK_PATH, grid, MASK_CELL_M, MASK_SOURCE_OSM, coast=coast)
+        console.print(f"[green]Packaged copy written:[/green] {PACKAGED_MASK_PATH}")
+    console.print(
+        f"[green]Water mask written:[/green] {out} ({grid.shape[1]}x{grid.shape[0]} cells, "
+        f"{grid.mean() * 100:.1f}% land)"
+    )
+
+
 @app.command("model-transport")
 def model_transport(
     hours: int = typer.Option(72, "--hours", help="Hourly lookback window to simulate."),
@@ -509,9 +554,13 @@ def model_transport(
         "direct_coastal_sources": plume_res.get("direct_coastal_sources", 0),
         "land_repositioned_sources": plume_res.get("land_repositioned_sources", 0),
         "unplaceable_sources": plume_res.get("unplaceable_sources", 0),
-        "land_collision_holds": plume_res.get("land_collision_holds", 0),
+        "shoreline_contacts": plume_res.get("shoreline_contacts", 0),
+        "forcing_tier": plume_res.get("forcing_tier", "synthetic"),
+        "mask_source": plume_res.get("mask_source", ""),
+        "land_cells_nonzero": plume_res.get("land_cells_nonzero", 0),
         "reach_frames": reach_frames,
-        "puff_frames": plume_res["puff_frames"],
+        # Last frame only, for the static hero image; the map loads plume_particles.bin.
+        "particle_snapshot": (plume_res["particle_frames"] or [[]])[-1],
         "outfall_uids": outfall_uids,
         "outfall_frames": outfall_frames,
         "outfall_recent_frames": outfall_recent_frames,
@@ -536,6 +585,16 @@ def model_transport(
     }
     tl_path = exports_dir / "transport_timeline.json"
     tl_path.write_text(json.dumps(timeline, separators=(",", ":")), encoding="utf-8")
+    plume_files: dict[str, bytes] = {}
+    if plume_res.get("plume_field"):
+        plume_files = encode_plume_field(plume_res["plume_field"])
+        plume_files[PLUME_PARTICLES_FILE] = encode_particles(plume_res["particle_frames"])
+    for name in (PLUME_FIELD_FILE, PLUME_BACT_FILE, PLUME_PARTICLES_FILE):
+        path = exports_dir / name
+        if name in plume_files:
+            path.write_bytes(plume_files[name])
+        elif path.exists():
+            path.unlink()
 
     console.print(
         f"[green]Transport model complete:[/green] {riv_res.events_modeled:,} river events, "
@@ -544,7 +603,9 @@ def model_transport(
         f"({plume_res.get('river_mouth_sources', 0)} river mouths + "
         f"{plume_res.get('direct_coastal_sources', 0)} direct coastal); "
         f"{plume_res.get('land_repositioned_sources', 0):,} shoreline releases "
-        f"repositioned."
+        f"repositioned; forcing tier {plume_res.get('forcing_tier', 'synthetic')}; "
+        f"mask {plume_res.get('mask_source', '')}; "
+        f"{plume_res.get('land_cells_nonzero', 0)} non-zero land cells."
     )
 
 

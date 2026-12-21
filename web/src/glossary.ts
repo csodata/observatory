@@ -269,21 +269,22 @@ export const GLOSSARY = {
     methodAnchor: "method-transport",
   },
   coastal_plume_model: {
-    title: "Unified 2D Coastal & River-Mouth Plumes",
+    title: "Coastal plume model",
     summary:
-      "Treats both direct coastal/estuarine CSOs and all active inland river mouths in a 2D Lagrangian Gaussian-puff model driven by M2+S2 tides, Open-Meteo marine currents, 3% wind drift, and Okubo diffusion.",
+      "Estimates where discharges from coastal outfalls and river mouths spread at sea over the last 72 hours. The shaded field is drawn only on water cells of a 100 m shoreline mask, so it cannot cover land.",
     formula:
-      "σ(τ) = √(σ₀² + 2·K_h·τ) with K_h = 12 m²/s, a coastline-derived 1 km GB land mask with sea-outlet carving, land-aware spatial coalescing, and log-scaled relative CSO-hour index.",
+      "Particles (8 per source-hour, mass = hourly CSO-hour load / 8) move with surface currents (tier `forcing_tier`: Met Office AMM15 1.5 km when available, else Open-Meteo point currents, else a synthetic M2 + S2 tide used only for hours with no current) plus wind drift (1.5% on AMM15, 3% otherwise), and a random walk with K_h = 12 m²/s. Within 500 m of land the cross-shore K_h ramps down to 10% with the Visser (1997) drift correction. A step that would cross land is reflected about the shore normal, or held. Mass is deposited on water cells of a 100 m OSGB mask from OpenStreetMap land polygons and smoothed by no-flux diffusion (about 200 m for particles under 6 h old, 600 m after). Value = relative CSO-hour index per 100 m cell. E. coli tracer decays with T90 = 8 h by day, 30 h by night.",
     caveat:
-      "Screening-level 2D dispersion model using generalized coastline and coarse forcing—not a validated 3D bathymetric solver for complex estuaries, harbours, or double-high-water basins.",
+      "Screening estimate, not yet checked against bathing-water samples. Coarse forcing tiers miss harbour and channel circulation, and the upper tidal reaches of some estuaries (for example the Thames above Southend) sit outside the coastal mask and are covered by the river model instead.",
     methodAnchor: "method-transport",
   },
   puff_contours: {
-    title: "Coastal Puff Contours",
+    title: "Model particles",
     summary:
-      "Overlays individual Lagrangian dispersion puff rings on top of the smooth plume layer to distinguish river-borne plumes from direct coastal discharges. Ring radius scales with Okubo dispersion σ.",
+      "Shows a sample of the individual particles behind the coastal plume field, coloured by origin, so you can see how the model moves them. Particles never sit on land.",
     formula:
-      "Sky-blue rings = plumes originating from inland river mouths · Indigo rings = plumes from direct coastal/estuarine CSOs.",
+      "Up to 1,500 particles per hour, sampled at random (`plume_particles.bin`, loaded when the layer is switched on). Sky blue = from an inland river mouth; indigo = from a direct coastal or estuarine outfall.",
+    caveat: "A sample, not every particle; dot density is not concentration.",
     methodAnchor: "method-transport",
   },
   cumulative_dose: {
