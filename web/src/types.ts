@@ -531,6 +531,9 @@ export interface TransportTimeline {
   marine_sources: number;
   river_mouth_sources: number;
   direct_coastal_sources: number;
+  land_repositioned_sources?: number;
+  unplaceable_sources?: number;
+  land_collision_holds?: number;
   reach_frames: ReachFrameTuple[][];
   puff_frames: PuffFrameTuple[][];
   outfall_uids?: string[];

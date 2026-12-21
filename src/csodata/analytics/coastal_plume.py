@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
 import numpy as np
 from pyproj import Transformer
-from scipy.ndimage import binary_closing, binary_fill_holes
+from scipy.ndimage import label
 
 from csodata.analytics.river_transport import RiverTransportResult
 from csodata.analytics.tidal import M2_TIDAL_PERIOD_HOURS
@@ -28,13 +30,15 @@ OKUBO_KH_M2_S = 12.0  # Horizontal eddy diffusivity (screening-level coastal dis
 INITIAL_PUFF_SIGMA_M = 250.0
 BACT_DECAY_DAY_K = math.log(10.0) / 8.0   # T90 = 8h daytime solar UV die-off
 BACT_DECAY_NIGHT_K = math.log(10.0) / 30.0  # T90 = 30h nighttime survival
+COASTLINE_PATH = Path(__file__).parents[1] / "export" / "assets" / "uk_coastline.geojson"
 
 
 @dataclass
 class LandMask:
-    """1 km OSGB36 boolean land mask derived from river network nodes."""
+    """Coastline-derived OSGB36 boolean land mask with connected-water regions."""
 
     grid: np.ndarray  # shape (ny, nx), True = land
+    water_regions: np.ndarray
     cell_m: float = 1000.0
 
     def is_land(self, easting: float, northing: float) -> bool:
@@ -44,6 +48,40 @@ class LandMask:
         if ix < 0 or ix >= nx or iy < 0 or iy >= ny:
             return False
         return bool(self.grid[iy, ix])
+
+    def is_clear_water(
+        self, easting: float, northing: float, radius_cells: int = 1
+    ) -> bool:
+        """Return whether a point and its immediate neighbourhood are water."""
+        ix = int(easting // self.cell_m)
+        iy = int(northing // self.cell_m)
+        ny, nx = self.grid.shape
+        for dy in range(-radius_cells, radius_cells + 1):
+            for dx in range(-radius_cells, radius_cells + 1):
+                jx, jy = ix + dx, iy + dy
+                if 0 <= jx < nx and 0 <= jy < ny and self.grid[jy, jx]:
+                    return False
+        return True
+
+    def water_region(self, easting: float, northing: float) -> int:
+        """Identify the connected-water region containing a point."""
+        ix = int(easting // self.cell_m)
+        iy = int(northing // self.cell_m)
+        ny, nx = self.grid.shape
+        if ix < 0 or ix >= nx or iy < 0 or iy >= ny:
+            return 0
+        return int(self.water_regions[iy, ix])
+
+    def is_water_path(self, start_e: float, start_n: float, end_e: float, end_n: float) -> bool:
+        """Sample a short segment so a puff cannot jump across a land cell."""
+        steps = max(2, int(math.ceil(math.hypot(end_e - start_e, end_n - start_n) / 200.0)))
+        for step in range(1, steps + 1):
+            fraction = step / steps
+            easting = start_e + (end_e - start_e) * fraction
+            northing = start_n + (end_n - start_n) * fraction
+            if self.is_land(easting, northing):
+                return False
+        return True
 
     def outward_normal(self, easting: float, northing: float) -> tuple[float, float]:
         """Estimate unit vector pointing from land toward open sea."""
@@ -69,13 +107,13 @@ class LandMask:
         self, easting: float, northing: float, nx: float, ny: float
     ) -> tuple[float, float]:
         """Find nearest open-water release coordinate for a coastal or mouth source."""
-        if not self.is_land(easting, northing):
+        if self.is_clear_water(easting, northing):
             return (easting, northing)
         step_m = 0.5 * self.cell_m
         for step in range(1, 11):
             ce = easting + nx * (step * step_m)
             cn = northing + ny * (step * step_m)
-            if not self.is_land(ce, cn):
+            if self.is_clear_water(ce, cn):
                 return (ce, cn)
         ix = int(easting // self.cell_m)
         iy = int(northing // self.cell_m)
@@ -85,7 +123,27 @@ class LandMask:
         for dy in range(-6, 7):
             for dx in range(-6, 7):
                 jx, jy = ix + dx, iy + dy
-                if 0 <= jx < grid_nx and 0 <= jy < grid_ny and not self.grid[jy, jx]:
+                candidate = ((jx + 0.5) * self.cell_m, (jy + 0.5) * self.cell_m)
+                if (
+                    0 <= jx < grid_nx
+                    and 0 <= jy < grid_ny
+                    and self.is_clear_water(*candidate)
+                ):
+                    d2 = float(dx * dx + dy * dy)
+                    if d2 < best_d2:
+                        best_d2 = d2
+                        best = candidate
+        if best is not None:
+            return best
+        best_d2 = float("inf")
+        for dy in range(-6, 7):
+            for dx in range(-6, 7):
+                jx, jy = ix + dx, iy + dy
+                if (
+                    0 <= jx < grid_nx
+                    and 0 <= jy < grid_ny
+                    and not self.grid[jy, jx]
+                ):
                     d2 = float(dx * dx + dy * dy)
                     if d2 < best_d2:
                         best_d2 = d2
@@ -93,11 +151,73 @@ class LandMask:
         return best if best is not None else (easting, northing)
 
 
-def build_gb_land_mask(store: LakehouseStore, cell_m: float = 1000.0) -> LandMask:
-    """Build a lightweight GB land mask from non-outlet river_nodes with carved sea outlets."""
+def _rasterize_polygon(
+    grid: np.ndarray,
+    rings: list[list[list[float]]],
+    transformer: Transformer,
+    cell_m: float,
+) -> None:
+    """Fill a projected polygon (including holes) using scanline rasterization."""
+    projected: list[list[tuple[float, float]]] = []
+    for ring in rings:
+        points = [transformer.transform(float(lon), float(lat)) for lon, lat, *_ in ring]
+        projected.append([(float(easting), float(northing)) for easting, northing in points])
+
+    if not projected:
+        return
+    northings = [point[1] for ring in projected for point in ring]
+    if not northings:
+        return
+    ny, nx = grid.shape
+    min_row = max(0, int(min(northings) // cell_m))
+    max_row = min(ny - 1, int(max(northings) // cell_m))
+    for iy in range(min_row, max_row + 1):
+        y = (iy + 0.5) * cell_m
+        intersections: list[float] = []
+        for ring in projected:
+            for idx, (x1, y1) in enumerate(ring):
+                x2, y2 = ring[(idx + 1) % len(ring)]
+                if (y1 > y) == (y2 > y):
+                    continue
+                intersections.append(x1 + (y - y1) * (x2 - x1) / (y2 - y1))
+        intersections.sort()
+        for idx in range(0, len(intersections) - 1, 2):
+            x_start = int(max(0.0, intersections[idx]) // cell_m)
+            x_end = min(nx, int(math.ceil(intersections[idx + 1] / cell_m)))
+            if x_end > x_start:
+                grid[iy, x_start:x_end] = True
+
+
+def _build_coastline_grid(cell_m: float) -> np.ndarray | None:
+    """Rasterize the bundled generalized GB coastline into an OSGB grid."""
+    if not COASTLINE_PATH.exists():
+        return None
+    coastline = json.loads(COASTLINE_PATH.read_text(encoding="utf-8"))
     nx = int(UK_EASTING_MAX // cell_m) + 1
     ny = int(UK_NORTHING_MAX // cell_m) + 1
     grid = np.zeros((ny, nx), dtype=bool)
+    transformer = Transformer.from_crs("EPSG:4326", "EPSG:27700", always_xy=True)
+    for feature in coastline.get("features", []):
+        if feature.get("properties", {}).get("iso") not in {"GBR", "IMN"}:
+            continue
+        geometry = feature.get("geometry") or {}
+        if geometry.get("type") == "Polygon":
+            polygons = [geometry.get("coordinates") or []]
+        elif geometry.get("type") == "MultiPolygon":
+            polygons = geometry.get("coordinates") or []
+        else:
+            continue
+        for polygon in polygons:
+            _rasterize_polygon(grid, polygon, transformer, cell_m)
+    return grid
+
+
+def build_gb_land_mask(store: LakehouseStore, cell_m: float = 1000.0) -> LandMask:
+    """Build a GB land mask from coastline geometry with river-node reinforcement."""
+    nx = int(UK_EASTING_MAX // cell_m) + 1
+    ny = int(UK_NORTHING_MAX // cell_m) + 1
+    coastline_grid = _build_coastline_grid(cell_m)
+    grid = coastline_grid if coastline_grid is not None else np.zeros((ny, nx), dtype=bool)
 
     rows = store.query_df(
         "SELECT easting, northing FROM river_nodes WHERE is_sea_outlet = FALSE"
@@ -108,8 +228,6 @@ def build_gb_land_mask(store: LakehouseStore, cell_m: float = 1000.0) -> LandMas
             iy = int(float(r["northing"]) // cell_m)
             if 0 <= ix < nx and 0 <= iy < ny:
                 grid[iy, ix] = True
-        grid = binary_closing(grid, iterations=2)
-        grid = binary_fill_holes(grid)
 
     outlet_rows = store.query_df(
         "SELECT easting, northing FROM river_nodes WHERE is_sea_outlet = TRUE"
@@ -120,7 +238,8 @@ def build_gb_land_mask(store: LakehouseStore, cell_m: float = 1000.0) -> LandMas
         if 0 <= ix < nx and 0 <= iy < ny:
             grid[iy, ix] = False
 
-    return LandMask(grid=grid, cell_m=cell_m)
+    labels, _ = label(~grid, structure=np.ones((3, 3), dtype=np.uint8))
+    return LandMask(grid=grid, water_regions=labels, cell_m=cell_m)
 
 
 def tidal_velocity_vector(
@@ -241,21 +360,32 @@ async def fetch_marine_and_wind_grid(
 def _coalesce_puffs_for_export(
     puffs: list[list[Any]],
     bin_m: float = 1500.0,
+    land_mask: LandMask | None = None,
 ) -> list[tuple[float, float, float, float, float, int]]:
     """Merge nearby puffs of the same source type while conserving mass and second moment."""
-    bins: dict[tuple[int, int, int], list[list[Any]]] = {}
+    bins: dict[tuple[int, int, int, int], list[list[Any]]] = {}
     for p in puffs:
-        key = (int(math.floor(p[0] / bin_m)), int(math.floor(p[1] / bin_m)), int(p[5]))
+        region = land_mask.water_region(p[0], p[1]) if land_mask else 0
+        key = (
+            int(math.floor(p[0] / bin_m)),
+            int(math.floor(p[1] / bin_m)),
+            int(p[5]),
+            region,
+        )
         bins.setdefault(key, []).append(p)
 
     coalesced: list[tuple[float, float, float, float, float, int]] = []
-    for (_gx, _gy, is_rm), grp in bins.items():
+    for (_gx, _gy, is_rm, _region), grp in bins.items():
         tot_p = sum(float(p[3]) for p in grp)
         tot_b = sum(float(p[2]) for p in grp)
         if tot_p < 0.01:
             continue
         mx = sum(float(p[0]) * float(p[3]) for p in grp) / tot_p
         my = sum(float(p[1]) * float(p[3]) for p in grp) / tot_p
+        if land_mask and land_mask.is_land(mx, my):
+            representative = max(grp, key=lambda puff: float(puff[3]))
+            mx = float(representative[0])
+            my = float(representative[1])
         var = 0.0
         for p in grp:
             sig_i = okubo_sigma_m(float(p[4]))
@@ -435,6 +565,9 @@ def simulate_coastal_plumes(
             forcing = {}
 
     land_mask = build_gb_land_mask(store)
+    land_repositioned_sources = 0
+    unplaceable_sources = 0
+    placed_sources: list[dict[str, Any]] = []
     for src in sources:
         nx, ny = land_mask.outward_normal(src["easting"], src["northing"])
         src["nx"] = nx
@@ -446,6 +579,22 @@ def simulate_coastal_plumes(
         src["release_e"], src["release_n"] = land_mask.find_water_release(
             src["easting"], src["northing"], nx, ny
         )
+        if land_mask.is_land(src["release_e"], src["release_n"]):
+            unplaceable_sources += 1
+            continue
+        if (src["release_e"], src["release_n"]) != (src["easting"], src["northing"]):
+            land_repositioned_sources += 1
+        placed_sources.append(src)
+    sources = placed_sources
+    if not sources:
+        return {
+            "puff_frames": [[] for _ in range(n_steps)],
+            "bathing_water_attribution": [],
+            "marine_sources": 0,
+            "land_repositioned_sources": land_repositioned_sources,
+            "unplaceable_sources": unplaceable_sources,
+            "land_collision_holds": 0,
+        }
 
     # 3. Bathing / Shellfish Water receptor points for exposure attribution
     bw_df = store.query_df(
@@ -484,6 +633,7 @@ def simulate_coastal_plumes(
     # Active puffs: [x_e, y_n, bact_m, pers_m, age_h, is_river_mouth, tx, ty, nx, ny, grid_lat, grid_lon, src_idx]
     puffs: list[list[Any]] = []
     puff_frames: list[list[list[float]]] = []
+    land_collision_holds = 0
 
     for step_idx, dt in enumerate(t_dts):
         assert dt is not None
@@ -503,7 +653,7 @@ def simulate_coastal_plumes(
                     continue
                 bact_m = p[2] * decay_factor
                 px, py = p[0], p[1]
-                tx, ty, nx, ny = p[6], p[7], p[8], p[9]
+                tx, ty = p[6], p[7]
                 cell = forcing.get((p[10], p[11]), {})
                 u_cur = cell.get("u_cur", {}).get(ts_key, 0.0)
                 v_cur = cell.get("v_cur", {}).get(ts_key, 0.0)
@@ -517,15 +667,19 @@ def simulate_coastal_plumes(
                     vy = vt + v_cur + 0.03 * v_wnd
                     cand_x = px + ux * 900.0
                     cand_y = py + vy * 900.0
-                    if land_mask.is_land(cand_x, cand_y):
-                        # Slide along coast tangent instead of crossing land
-                        dot_t = ux * tx + vy * ty
-                        cand_x = px + dot_t * tx * 900.0 + nx * 120.0
-                        cand_y = py + dot_t * ty * 900.0 + ny * 120.0
-                        if not land_mask.is_land(cand_x, cand_y):
-                            px, py = cand_x, cand_y
-                    else:
+                    if land_mask.is_water_path(px, py, cand_x, cand_y):
                         px, py = cand_x, cand_y
+                        continue
+
+                    local_nx, local_ny = land_mask.outward_normal(px, py)
+                    local_tx, local_ty = -local_ny, local_nx
+                    dot_t = ux * local_tx + vy * local_ty
+                    coastal_x = px + dot_t * local_tx * 900.0 + local_nx * 120.0
+                    coastal_y = py + dot_t * local_ty * 900.0 + local_ny * 120.0
+                    if land_mask.is_water_path(px, py, coastal_x, coastal_y):
+                        px, py = coastal_x, coastal_y
+                    else:
+                        land_collision_holds += 1
 
                 p[0], p[1], p[2], p[3], p[4] = px, py, bact_m, pers_m, age_h
                 next_puffs.append(p)
@@ -591,26 +745,42 @@ def simulate_coastal_plumes(
 
             # Mass-conserving spatial coalescing for export so no active source is ever starved
             bin_m = 1500.0
-            coalesced = _coalesce_puffs_for_export(puffs, bin_m=bin_m)
+            coalesced = _coalesce_puffs_for_export(puffs, bin_m=bin_m, land_mask=land_mask)
             while len(coalesced) > max_puffs_per_frame and bin_m < 12000.0:
                 bin_m *= 1.5
-                coalesced = _coalesce_puffs_for_export(puffs, bin_m=bin_m)
+                coalesced = _coalesce_puffs_for_export(puffs, bin_m=bin_m, land_mask=land_mask)
 
             if coalesced:
                 c_xs = np.array([c[0] for c in coalesced], dtype=float)
                 c_ys = np.array([c[1] for c in coalesced], dtype=float)
                 lons, lats = transformer.transform(c_xs, c_ys)
-                frame_list: list[list[float]] = [
-                    [
-                        round(float(lons[idx_c]), 4),
-                        round(float(lats[idx_c]), 4),
-                        round(c[2], 0),
-                        round(c[3], 3),
-                        round(c[4], 3),
-                        c[5],
-                    ]
-                    for idx_c, c in enumerate(coalesced)
-                ]
+                frame_list: list[list[float]] = []
+                for idx_c, c in enumerate(coalesced):
+                    lon = round(float(lons[idx_c]), 4)
+                    lat = round(float(lats[idx_c]), 4)
+                    rounded_e, rounded_n = wgs84_to_osgb(lat, lon)
+                    if (
+                        rounded_e is not None
+                        and rounded_n is not None
+                        and land_mask.is_land(rounded_e, rounded_n)
+                    ):
+                        safe_nx, safe_ny = land_mask.outward_normal(c[0], c[1])
+                        safe_e, safe_n = land_mask.find_water_release(
+                            rounded_e, rounded_n, safe_nx, safe_ny
+                        )
+                        safe_lon, safe_lat = transformer.transform(safe_e, safe_n)
+                        lon = round(float(safe_lon), 4)
+                        lat = round(float(safe_lat), 4)
+                    frame_list.append(
+                        [
+                            lon,
+                            lat,
+                            round(c[2], 0),
+                            round(c[3], 3),
+                            round(c[4], 3),
+                            c[5],
+                        ]
+                    )
                 puff_frames.append(frame_list)
             else:
                 puff_frames.append([])
@@ -643,4 +813,7 @@ def simulate_coastal_plumes(
         "marine_sources": len(sources),
         "river_mouth_sources": sum(1 for s in sources if s["source_type"] == "river_mouth"),
         "direct_coastal_sources": sum(1 for s in sources if s["source_type"] == "direct_coastal"),
+        "land_repositioned_sources": land_repositioned_sources,
+        "unplaceable_sources": unplaceable_sources,
+        "land_collision_holds": land_collision_holds,
     }

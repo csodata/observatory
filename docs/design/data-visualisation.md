@@ -46,7 +46,7 @@ The title appears once. Do not repeat the card heading inside the plot.
 Draw order, top to bottom, and the weight each gets:
 
 1. Selected outfall (accent ring)
-2. Discharging monitors: largest, status red, halo. Never clustered
+2. Discharging monitors: same base circle size as other monitor states, status red, never clustered
 3. Recent ≤48 h: amber, medium
 4. Offline: hollow ring
 5. Not discharging: small, neutral, low contrast. Clustered
@@ -58,7 +58,7 @@ Observed points always draw above modelled layers, so a model estimate never hid
 
 ### Encoding
 
-- Size may encode duration of the current discharge (elapsed time), with a capped scale and a size key. Do not encode anything with size that is not in the key.
+- Monitor-state points use a shared circle radius. Size may encode a separately keyed measure only when the control and key explicitly state that measure; do not use size to imply that a discharging monitor is more spatially extensive.
 - Do not encode by size and colour at once for the same variable.
 - Base map labels must remain legible above model layers; reduce model opacity rather than hide labels.
 

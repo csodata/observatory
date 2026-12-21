@@ -124,6 +124,21 @@ The order follows risk first, then reach.
 4. **Consistency.** Semantic colour tokens, number formatter rules, label casing, declarative chart titles.
 5. **Reuse.** Copy chart, citation and link. Per-place summary pages.
 
+### Future academic research: coastal dispersion validation
+
+The land-safe screening model deliberately remains simpler than a coastal
+circulation model. A future academic workstream should review published
+Lagrangian and Eulerian coastal transport methods, higher-resolution coastline
+and bathymetry inputs, estuarine boundary handling, and uncertainty reporting.
+It should benchmark the observatory's 2D puffs against a nested hydrodynamic
+model and, where available, drifter tracks, ADCP/current observations and
+coastal microbial samples. Reported outcomes should include coastline-centre
+violations, spatial hit rate, concentration-rank correlation, uncertainty
+bands and known failure modes in harbours and narrow channels. A model upgrade
+should be published only with explicit validation and a statement of the
+coastal regime in which it is supported; the public layer should remain a
+screening estimate until then.
+
 ### Progress
 
 - 20 Dec 2026: duplicate River Linkage panel removed. Trends opens on per monitor. "Not discharging" uses the neutral `--status-idle` token on the map, chips, keys and company table. The map key groups model layers under "Model estimates" with a relative-index ramp. The basins column reads "72 h model load" with an explanation. Model layers stay on at first load by decision; [data-visualisation.md](data-visualisation.md#defaults) now says so and sets the conditions that go with it. Step 1 is complete.

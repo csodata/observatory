@@ -60,6 +60,16 @@ const TIMELINE_RAIN_FILL = "timeline-rain-fill";
 const RAIN_STATION_LINK_SRC = "rain-station-link-src";
 const RAIN_STATION_LINK_LINE = "rain-station-link-line";
 const RAIN_STATION_LINK_DOT = "rain-station-link-dot";
+const EARTH_CIRCUMFERENCE_M = 40_075_016.686;
+const MAP_TILE_SIZE_PX = 512;
+
+function plumeRadiusProperties(sigmaKm: number, lat: number): Record<string, number> {
+  const latitudeScale = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+  const radius5 =
+    (sigmaKm * 1000 * MAP_TILE_SIZE_PX * 2 ** 5) /
+    (EARTH_CIRCUMFERENCE_M * latitudeScale);
+  return { radius5, radius12: radius5 * 2 ** 7 };
+}
 
 export interface FilterCriteria {
   company: string;
@@ -739,18 +749,37 @@ export class ObservatoryMap {
     const modelPal = this.readModelPalette();
     this.map.addLayer({
       id: PLUME_HEAT,
-      type: "heatmap",
+      type: "circle",
       source: PLUME_SRC,
       layout: { visibility: this.transportState.showPlumes ? "visible" : "none" },
       paint: {
-        "heatmap-weight": ["interpolate", ["linear"], ["get", "wNorm"], 0, 0, 0.08, 0.22, 0.4, 0.55, 1, 1],
-        "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 5, 0.9, 9, 1.5, 12, 2.2],
-        "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 5, 12, 9, 26, 12, 46],
-        "heatmap-opacity": 0.72,
-        "heatmap-color": [
+        "circle-radius": [
+          "interpolate",
+          ["exponential", 2],
+          ["zoom"],
+          5,
+          ["max", 1.5, ["get", "radius5"]],
+          12,
+          ["max", 2, ["get", "radius12"]],
+        ],
+        "circle-blur": 0.25,
+        "circle-opacity": [
           "interpolate",
           ["linear"],
-          ["heatmap-density"],
+          ["get", "wNorm"],
+          0,
+          0,
+          0.08,
+          0.08,
+          0.4,
+          0.14,
+          1,
+          0.24,
+        ],
+        "circle-color": [
+          "interpolate",
+          ["linear"],
+          ["get", "wNorm"],
           0,
           modelPal.model0,
           0.12,
@@ -773,14 +802,12 @@ export class ObservatoryMap {
       paint: {
         "circle-radius": [
           "interpolate",
-          ["linear"],
+          ["exponential", 2],
           ["zoom"],
           5,
-          ["max", 2.5, ["*", ["coalesce", ["get", "sigmaKm"], 0.5], 1.4]],
-          9,
-          ["max", 5, ["*", ["coalesce", ["get", "sigmaKm"], 0.5], 4.5]],
+          ["max", 2, ["get", "radius5"]],
           12,
-          ["max", 9, ["*", ["coalesce", ["get", "sigmaKm"], 0.5], 14]],
+          ["max", 3, ["get", "radius12"]],
         ],
         "circle-color": "transparent",
         "circle-stroke-width": 1.4,
@@ -797,14 +824,12 @@ export class ObservatoryMap {
       paint: {
         "circle-radius": [
           "interpolate",
-          ["linear"],
+          ["exponential", 2],
           ["zoom"],
           5,
-          ["max", 6, ["*", ["coalesce", ["get", "sigmaKm"], 0.5], 1.6]],
-          9,
-          ["max", 10, ["*", ["coalesce", ["get", "sigmaKm"], 0.5], 5.0]],
+          ["max", 6, ["get", "radius5"]],
           12,
-          ["max", 16, ["*", ["coalesce", ["get", "sigmaKm"], 0.5], 15]],
+          ["max", 16, ["get", "radius12"]],
         ],
         "circle-color": modelPal.solid1,
         "circle-opacity": 0.001,
@@ -1054,31 +1079,7 @@ export class ObservatoryMap {
       type: "circle",
       source: ACTIVE_SRC,
       paint: {
-        "circle-radius": [
-          "interpolate",
-          ["linear"],
-          ["zoom"],
-          5,
-          [
-            "match",
-            ["coalesce", ["get", "_tl_state"], "discharging"],
-            "off",
-            2.6,
-            "recent_48h",
-            3.2,
-            4.6,
-          ],
-          11,
-          [
-            "match",
-            ["coalesce", ["get", "_tl_state"], "discharging"],
-            "off",
-            5.2,
-            "recent_48h",
-            6.2,
-            8.6,
-          ],
-        ],
+        "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 2.8, 11, 5.8],
         "circle-color": this.getPointColorExpr("active"),
         "circle-opacity": [
           "match",
@@ -1089,15 +1090,7 @@ export class ObservatoryMap {
           0.9,
           0.94,
         ],
-        "circle-stroke-width": [
-          "match",
-          ["coalesce", ["get", "_tl_state"], "discharging"],
-          "off",
-          0.8,
-          "recent_48h",
-          1.0,
-          1.5,
-        ],
+        "circle-stroke-width": 0.7,
         "circle-stroke-color": [
           "match",
           ["coalesce", ["get", "_tl_state"], "discharging"],
@@ -1378,6 +1371,7 @@ export class ObservatoryMap {
               wNorm,
               sigmaKm: item.maxSigma / 1000,
               rm: item.rm,
+              ...plumeRadiusProperties(item.maxSigma / 1000, item.wLat / item.pers),
             },
           });
         }
@@ -1390,7 +1384,13 @@ export class ObservatoryMap {
           features.push({
             type: "Feature",
             geometry: { type: "Point", coordinates: [lon, lat] },
-            properties: { w, wNorm, sigmaKm: sigma / 1000, rm: isRm },
+            properties: {
+              w,
+              wNorm,
+              sigmaKm: sigma / 1000,
+              rm: isRm,
+              ...plumeRadiusProperties(sigma / 1000, lat),
+            },
           });
         }
       }

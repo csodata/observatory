@@ -971,8 +971,13 @@
                 flow gauges (<code>m&sup3;/s</code>) and Leopold&ndash;Maddock velocities. River-mouth
                 fluxes and direct coastal outfalls feed a unified 2D Lagrangian Gaussian-puff
                 model (M2+S2 tides, Open-Meteo marine currents, 3% wind drift, Okubo diffusion).
+                A coastline-derived 1 km land mask prevents particle centres and coalesced
+                puffs from crossing the shoreline, while the map scales visible footprints
+                from physical dispersion &sigma; rather than a fixed screen-pixel radius.
                 Because EDMs report binary duration rather than volumetric flow, outputs are
-                relative CSO-hour indices and screening-level 2D plumes. The Bathing / Shellfish
+                relative CSO-hour indices and screening-level 2D plumes; complex harbour
+                circulation and fine estuary geometry require higher-resolution validation.
+                The Bathing / Shellfish
                 filter supports extending from direct coastal outfalls (9%) to upstream feeding
                 rivers by hydraulic travel time (h), river distance (km), or full basin, paired
                 with a mouth-to-receptor coastal proximity slider (0&ndash;10 km).

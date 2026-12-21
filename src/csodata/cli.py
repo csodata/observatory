@@ -507,6 +507,9 @@ def model_transport(
         "marine_sources": plume_res["marine_sources"],
         "river_mouth_sources": plume_res.get("river_mouth_sources", 0),
         "direct_coastal_sources": plume_res.get("direct_coastal_sources", 0),
+        "land_repositioned_sources": plume_res.get("land_repositioned_sources", 0),
+        "unplaceable_sources": plume_res.get("unplaceable_sources", 0),
+        "land_collision_holds": plume_res.get("land_collision_holds", 0),
         "reach_frames": reach_frames,
         "puff_frames": plume_res["puff_frames"],
         "outfall_uids": outfall_uids,
@@ -539,7 +542,9 @@ def model_transport(
         f"{len(impacted_geo['features']):,} impacted reaches, "
         f"{plume_res['marine_sources']:,} marine sources "
         f"({plume_res.get('river_mouth_sources', 0)} river mouths + "
-        f"{plume_res.get('direct_coastal_sources', 0)} direct coastal)."
+        f"{plume_res.get('direct_coastal_sources', 0)} direct coastal); "
+        f"{plume_res.get('land_repositioned_sources', 0):,} shoreline releases "
+        f"repositioned."
     )
 
 

@@ -273,15 +273,15 @@ export const GLOSSARY = {
     summary:
       "Treats both direct coastal/estuarine CSOs and all active inland river mouths in a 2D Lagrangian Gaussian-puff model driven by M2+S2 tides, Open-Meteo marine currents, 3% wind drift, and Okubo diffusion.",
     formula:
-      "σ(τ) = √(σ₀² + 2·K_h·τ) with K_h = 12 m²/s, 1 km GB land-mask with sea-outlet carving, mass-conserving spatial coalescing, and log-scaled relative CSO-hour index.",
+      "σ(τ) = √(σ₀² + 2·K_h·τ) with K_h = 12 m²/s, a coastline-derived 1 km GB land mask with sea-outlet carving, land-aware spatial coalescing, and log-scaled relative CSO-hour index.",
     caveat:
-      "Screening-level 2D dispersion model—not a 3D bathymetric solver (e.g. TELEMAC-3D) for complex double-high-water basins like the Solent.",
+      "Screening-level 2D dispersion model using generalized coastline and coarse forcing—not a validated 3D bathymetric solver for complex estuaries, harbours, or double-high-water basins.",
     methodAnchor: "method-transport",
   },
   puff_contours: {
     title: "Coastal Puff Contours",
     summary:
-      "Overlays individual Lagrangian dispersion puff rings on top of the smooth plume heatmap to distinguish river-borne plumes from direct coastal discharges. Ring radius scales with Okubo dispersion σ.",
+      "Overlays individual Lagrangian dispersion puff rings on top of the smooth plume layer to distinguish river-borne plumes from direct coastal discharges. Ring radius scales with Okubo dispersion σ.",
     formula:
       "Sky-blue rings = plumes originating from inland river mouths · Indigo rings = plumes from direct coastal/estuarine CSOs.",
     methodAnchor: "method-transport",

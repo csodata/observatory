@@ -60,7 +60,7 @@ Colour is semantic. Pick the role first, then the token. Never write a hex value
 
 | Role | Target token | Current token | Target appearance | Notes |
 | --- | --- | --- | --- | --- |
-| Discharging | `--status-discharging` | `--red` | Saturated red, filled, halo on map | Highest visual weight on the page |
+| Discharging | `--status-discharging` | `--red` | Saturated red, filled, same base radius as other monitor states | Highest visual weight comes from status colour, not circle size |
 | Recent ≤48 h | `--status-recent` | `--amber` | Amber, filled | Second weight |
 | Not discharging | `--status-idle` | `--teal` | Neutral grey-blue, small, low contrast with the base map | Must not read as "safe". Not green, not teal |
 | Offline / no data | `--status-offline` | `--purple` | Hollow ring, dashed in the key | Reads as "unknown" |

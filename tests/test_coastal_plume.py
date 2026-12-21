@@ -5,13 +5,18 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import numpy as np
+
 from csodata.analytics.coastal_plume import (
+    LandMask,
     _coalesce_puffs_for_export,
+    build_gb_land_mask,
     okubo_sigma_m,
     simulate_coastal_plumes,
     tidal_velocity_vector,
 )
 from csodata.analytics.river_transport import RiverTransportResult
+from csodata.geo import wgs84_to_osgb
 from csodata.schema import Asset, SpillEvent
 from csodata.storage import LakehouseStore
 
@@ -111,6 +116,13 @@ def test_unified_coastal_and_river_mouth_plumes(tmp_path: Path) -> None:
         assert abs(bw["direct_coastal_pct"] + bw["inland_river_pct"] - 100.0) < 0.2
         assert bw["direct_coastal_pct"] > 0.0
         assert bw["inland_river_pct"] > 0.0
+
+        mask = build_gb_land_mask(store)
+        for frame in res["puff_frames"]:
+            for lon, lat, *_ in frame:
+                easting, northing = wgs84_to_osgb(lat, lon)
+                assert easting is not None and northing is not None
+                assert not mask.is_land(easting, northing)
 
 
 def test_small_sources_not_starved_by_large_rivers(tmp_path: Path) -> None:
@@ -274,3 +286,18 @@ def test_coalesce_preserves_mass_and_source_type() -> None:
     assert abs(by_rm[1][4] - 3.0) < 1e-9
     assert abs(by_rm[0][3] - 0.9) < 1e-9
     assert abs(by_rm[0][4] - 1.5) < 1e-9
+
+
+def test_coalesce_does_not_export_a_land_centroid() -> None:
+    grid = np.zeros((3, 3), dtype=bool)
+    grid[:, 1] = True
+    mask = LandMask(grid=grid, water_regions=np.ones((3, 3), dtype=np.int32), cell_m=1000.0)
+    puffs = [
+        [500.0, 1500.0, 1.0, 1.0, 1.0, 1, 1.0, 0.0, 0.0, -1.0, 51, -1, 0],
+        [2500.0, 1500.0, 1.0, 1.0, 1.0, 1, 1.0, 0.0, 0.0, -1.0, 51, -1, 1],
+    ]
+
+    merged = _coalesce_puffs_for_export(puffs, bin_m=3000.0, land_mask=mask)
+
+    assert len(merged) == 1
+    assert not mask.is_land(merged[0][0], merged[0][1])
