@@ -1552,6 +1552,12 @@ export class ObservatoryMap {
 
   setShowTimelineRain(visible: boolean): void {
     this.showTimelineRain = visible;
+    if (!visible) {
+      const src = this.map.getSource(TIMELINE_RAIN_SRC) as
+        | maplibregl.GeoJSONSource
+        | undefined;
+      src?.setData(EMPTY_FC as unknown as GeoJSON.GeoJSON);
+    }
     if (this.map.isStyleLoaded() && this.map.getLayer(TIMELINE_RAIN_FILL)) {
       this.map.setLayoutProperty(
         TIMELINE_RAIN_FILL,
@@ -1644,9 +1650,12 @@ export class ObservatoryMap {
   }
 
   private syncTimelineRainFrame(): void {
-    if (!this.showTimelineRain || !this.rainfallTimelineData) return;
     const src = this.map.getSource(TIMELINE_RAIN_SRC) as maplibregl.GeoJSONSource | undefined;
     if (!src) return;
+    if (!this.showTimelineRain || !this.rainfallTimelineData) {
+      src.setData(EMPTY_FC as unknown as GeoJSON.GeoJSON);
+      return;
+    }
     const frames = this.rainfallTimelineData.frames;
     if (!frames.length) {
       src.setData(EMPTY_FC as unknown as GeoJSON.GeoJSON);

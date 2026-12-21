@@ -3547,9 +3547,7 @@ async function boot(): Promise<void> {
       void syncTimelineRainLayer();
       scheduleUrlSync(true);
     });
-    if (showTimelineRain) {
-      void syncTimelineRainLayer();
-    }
+    void syncTimelineRainLayer();
 
     // Accessible place / postcode combobox + Locate me + 3 km nearby summary
     const searchList = document.getElementById("place-search-list");
