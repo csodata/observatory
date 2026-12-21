@@ -256,38 +256,20 @@ def _render_map_canvas(
                     r_draw.line(pts, fill=(*col, alpha), width=lw, joint="curve")
         base.alpha_composite(r_overlay)
 
-    # 3. Modelled coastal plumes (latest timeline frame, translucent soft discs)
-    if timeline_data and timeline_data.get("puff_frames"):
+    # 3. Modelled coastal plumes (latest timeline frame): sampled model particles.
+    # Particles are always in water, so nothing is drawn over land.
+    if timeline_data and timeline_data.get("particle_frames"):
         p_overlay = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
         p_draw = ImageDraw.Draw(p_overlay, "RGBA")
-        puffs = timeline_data["puff_frames"][-1] or []
-        max_log = math.log10(1.0 + 12.0 * 4.0)
-        for puff in puffs:
-            if len(puff) < 5:
+        particles = timeline_data["particle_frames"][-1] or []
+        rad = 1.4 * supersample
+        for particle in particles:
+            if len(particle) < 3:
                 continue
-            lon, lat, sigma_m, _bact, pers = (
-                float(puff[0]),
-                float(puff[1]),
-                float(puff[2]),
-                float(puff[3]),
-                float(puff[4]),
-            )
-            if pers < 0.04:
-                continue
-            norm = min(1.0, math.log10(1.0 + pers * 4.0) / max_log)
+            lon, lat, is_rm = float(particle[0]), float(particle[1]), int(particle[2])
             px, py = proj(lon, lat)
-            rad = max(2.2 * supersample, min(11.0 * supersample, (sigma_m / 900.0) * supersample))
-            col = _lerp_model_color(norm, palette.model_stops)
-            # Soft double-ring glow
-            p_draw.ellipse(
-                (px - rad, py - rad, px + rad, py + rad),
-                fill=(*col, int(22 + norm * 38)),
-            )
-            inner = rad * 0.52
-            p_draw.ellipse(
-                (px - inner, py - inner, px + inner, py + inner),
-                fill=(*col, int(48 + norm * 70)),
-            )
+            col = _lerp_model_color(0.75 if is_rm else 0.45, palette.model_stops)
+            p_draw.ellipse((px - rad, py - rad, px + rad, py + rad), fill=(*col, 150))
         base.alpha_composite(p_overlay)
 
     # 4. Partition observed monitors in strict draw order

@@ -1,3 +1,4 @@
+import { loadPlumeField, paintWindow, resolveRamp, type PlumeField } from "./plumeField";
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
@@ -47,9 +48,21 @@ const RIVER_HOVER_LINE = "river-hover-line";
 const HOVER_BASIN_MOUTH = "hover-basin-mouth";
 const PATH_LINE = "path-to-sea-line";
 const PATH_MOUTH = "path-to-sea-mouth";
-const PLUME_HEAT = "coastal-plumes-heat";
 const PLUME_PUFFS = "coastal-plumes-puffs";
-const PLUME_HIT = "coastal-plumes-hit";
+const PLUME_FIELD_PREFIX = "coastal-plume-field-";
+const TRANSPARENT_PIXEL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+const FORCING_TIER_LABELS: Record<string, string> = {
+  amm15: "Met Office AMM15 shelf model (1.5 km)",
+  open_meteo: "Open-Meteo point currents (coarse)",
+  synthetic: "Synthetic M2 + S2 tide (no current data)",
+};
+
+function formatPlumeValue(v: number): string {
+  if (v >= 1) return v.toFixed(2);
+  if (v >= 0.001) return v.toPrecision(2);
+  return "< 0.001";
+}
 const PROTECTED_WATERS_SRC = "protected-waters-src";
 const PROTECTED_WATERS_LAYER = "protected-waters-layer";
 const SEARCH_PIN_SRC = "search-pin-src";
@@ -60,16 +73,6 @@ const TIMELINE_RAIN_FILL = "timeline-rain-fill";
 const RAIN_STATION_LINK_SRC = "rain-station-link-src";
 const RAIN_STATION_LINK_LINE = "rain-station-link-line";
 const RAIN_STATION_LINK_DOT = "rain-station-link-dot";
-const EARTH_CIRCUMFERENCE_M = 40_075_016.686;
-const MAP_TILE_SIZE_PX = 512;
-
-function plumeRadiusProperties(sigmaKm: number, lat: number): Record<string, number> {
-  const latitudeScale = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
-  const radius5 =
-    (sigmaKm * 1000 * MAP_TILE_SIZE_PX * 2 ** 5) /
-    (EARTH_CIRCUMFERENCE_M * latitudeScale);
-  return { radius5, radius12: radius5 * 2 ** 7 };
-}
 
 export interface FilterCriteria {
   company: string;
@@ -157,6 +160,12 @@ export class ObservatoryMap {
   private hoveredBasinId: string | null = null;
   private hoveredBasinOutlet: [number, number] | null = null;
   private plumePopup: maplibregl.Popup | null = null;
+  private plumeField: PlumeField | null = null;
+  private plumeFieldRequested = false;
+  private plumeFieldLayerCount = 0;
+  private plumeCanvas: HTMLCanvasElement | null = null;
+  /** Per window: key of what is currently drawn ("" = transparent). */
+  private plumeDrawn: string[] = [];
   private protectedWatersData: ProtectedWatersGeoJSON | null = null;
   private showProtectedWaters = false;
   private searchPinFC: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
@@ -555,51 +564,9 @@ export class ObservatoryMap {
       });
     }
 
-    this.map.on("mousemove", PLUME_HIT, (e) => {
-      const topHits = this.map.queryRenderedFeatures(e.point, {
-        layers: [UNCLUSTERED_POINTS, OFFLINE_POINTS, ACTIVE_POINTS, RIVER_ACTIVE, RIVER_BASE].filter((id) =>
-          Boolean(this.map.getLayer(id))
-        ),
-      });
-      if (topHits.length > 0) {
-        this.plumePopup?.remove();
-        return;
-      }
-      const feat = e.features?.[0];
-      if (!feat?.properties) {
-        this.plumePopup?.remove();
-        return;
-      }
-      const w = Number(feat.properties.w ?? 0);
-      const sigmaKm = Number(feat.properties.sigmaKm ?? 0);
-      const isRm = Number(feat.properties.rm ?? 1) === 1;
-      const modeLabel =
-        this.transportState.tracerMode === "bacteria" ? "E. coli (24 h)" : "Persistent";
-      const windowLabel = this.transportState.cumulative ? "cumulative 72 h" : "hourly";
-      const origin = isRm ? "River-mouth coastal plume" : "Direct coastal outfall plume";
-
-      if (!this.plumePopup) {
-        this.plumePopup = new maplibregl.Popup({
-          closeButton: false,
-          closeOnClick: false,
-          className: "plume-popup",
-          offset: 10,
-        });
-      }
-      this.plumePopup
-        .setLngLat(e.lngLat)
-        .setHTML(
-          `<span class="tier-tag">Model estimate</span>` +
-            `<div class="plume-popup-title">${origin}</div>` +
-            `<div class="plume-popup-meta">${w.toFixed(2)} relative CSO-hour index (${modeLabel}, ${windowLabel})</div>` +
-            `<div class="plume-popup-meta">Dispersion &sigma; = ${sigmaKm.toFixed(1)} km</div>`
-        )
-        .addTo(this.map);
-    });
-
-    this.map.on("mouseleave", PLUME_HIT, () => {
-      this.plumePopup?.remove();
-    });
+    this.map.on("mousemove", (e) => this.handlePlumeHover(e));
+    this.map.on("moveend", () => this.renderPlumeField());
+    this.map.on("mouseout", () => this.plumePopup?.remove());
 
     this.map.on("click", PROTECTED_WATERS_LAYER, (e) => {
       const outfallHits = this.map.queryRenderedFeatures(e.point, {
@@ -747,94 +714,20 @@ export class ObservatoryMap {
     });
 
     const modelPal = this.readModelPalette();
-    this.map.addLayer({
-      id: PLUME_HEAT,
-      type: "circle",
-      source: PLUME_SRC,
-      layout: { visibility: this.transportState.showPlumes ? "visible" : "none" },
-      paint: {
-        "circle-radius": [
-          "interpolate",
-          ["exponential", 2],
-          ["zoom"],
-          5,
-          ["max", 1.5, ["get", "radius5"]],
-          12,
-          ["max", 2, ["get", "radius12"]],
-        ],
-        "circle-blur": 0.25,
-        "circle-opacity": [
-          "interpolate",
-          ["linear"],
-          ["get", "wNorm"],
-          0,
-          0,
-          0.08,
-          0.08,
-          0.4,
-          0.14,
-          1,
-          0.24,
-        ],
-        "circle-color": [
-          "interpolate",
-          ["linear"],
-          ["get", "wNorm"],
-          0,
-          modelPal.model0,
-          0.12,
-          modelPal.model1,
-          0.38,
-          modelPal.model2,
-          0.68,
-          modelPal.model3,
-          1.0,
-          modelPal.model4,
-        ],
-      },
-    });
-
+    // Optional particle layer: sampled model particles, always in water.
     this.map.addLayer({
       id: PLUME_PUFFS,
       type: "circle",
       source: PLUME_SRC,
       layout: { visibility: this.transportState.showPuffRings ? "visible" : "none" },
       paint: {
-        "circle-radius": [
-          "interpolate",
-          ["exponential", 2],
-          ["zoom"],
-          5,
-          ["max", 2, ["get", "radius5"]],
-          12,
-          ["max", 3, ["get", "radius12"]],
-        ],
-        "circle-color": "transparent",
-        "circle-stroke-width": 1.4,
-        "circle-stroke-opacity": 0.78,
-        "circle-stroke-color": ["match", ["get", "rm"], 1, modelPal.puffRiver, modelPal.puffCoastal],
+        "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 1, 9, 1.8, 13, 3],
+        "circle-color": ["match", ["get", "rm"], 1, modelPal.puffRiver, modelPal.puffCoastal],
+        "circle-opacity": 0.7,
       },
     });
-
-    this.map.addLayer({
-      id: PLUME_HIT,
-      type: "circle",
-      source: PLUME_SRC,
-      layout: { visibility: this.transportState.showPlumes ? "visible" : "none" },
-      paint: {
-        "circle-radius": [
-          "interpolate",
-          ["exponential", 2],
-          ["zoom"],
-          5,
-          ["max", 6, ["get", "radius5"]],
-          12,
-          ["max", 16, ["get", "radius12"]],
-        ],
-        "circle-color": modelPal.solid1,
-        "circle-opacity": 0.001,
-      },
-    });
+    this.plumeFieldLayerCount = 0;
+    this.syncPlumeFieldLayers();
 
     this.map.addLayer({
       id: RIVER_BASE,
@@ -1186,6 +1079,14 @@ export class ObservatoryMap {
   ): void {
     this.riverData = rivers;
     this.timelineData = timeline;
+    if (!this.plumeFieldRequested) {
+      this.plumeFieldRequested = true;
+      void loadPlumeField("./data/plume_field.bin").then((field) => {
+        this.plumeField = field;
+        this.syncPlumeFieldLayers();
+        this.applyTransportToMap();
+      });
+    }
     if (initialState) {
       this.transportState = { ...this.transportState, ...initialState };
     }
@@ -1198,6 +1099,148 @@ export class ObservatoryMap {
       rSrc.setData(rivers as unknown as GeoJSON.GeoJSON);
       this.applyTransportToMap();
     }
+  }
+
+  /** Add one image source + raster layer per field window (idempotent, survives style reloads). */
+  private syncPlumeFieldLayers(): void {
+    const field = this.plumeField;
+    if (!field || !this.map.getSource(PLUME_SRC)) return;
+    const n = field.header.windows.length;
+    const visible =
+      this.transportState.showPlumes && this.transportState.tracerMode !== "annual_2025";
+    for (let i = 0; i < n; i++) {
+      const id = `${PLUME_FIELD_PREFIX}${i}`;
+      if (!this.map.getSource(id)) {
+        this.map.addSource(id, {
+          type: "image",
+          url: TRANSPARENT_PIXEL,
+          coordinates: field.windowCoordinates(i),
+        });
+      }
+      if (!this.map.getLayer(id)) {
+        this.map.addLayer(
+          {
+            id,
+            type: "raster",
+            source: id,
+            layout: { visibility: visible ? "visible" : "none" },
+            paint: {
+              "raster-resampling": "nearest",
+              "raster-fade-duration": 0,
+              "raster-opacity": 1,
+            },
+          },
+          this.map.getLayer(PLUME_PUFFS) ? PLUME_PUFFS : undefined
+        );
+      }
+    }
+    this.plumeFieldLayerCount = n;
+    this.plumeDrawn = new Array(n).fill("");
+  }
+
+  /** Paint the active frame of the field into each window's image source. */
+  private renderPlumeField(): void {
+    const field = this.plumeField;
+    if (!field || this.plumeFieldLayerCount === 0) return;
+    const { showPlumes, tracerMode, cumulative, frameIdx } = this.transportState;
+    if (!showPlumes || tracerMode === "annual_2025") return;
+    const tracer = tracerMode === "bacteria" ? "bacteria" : "persistent";
+    const vRef = field.referenceMax(cumulative, tracer);
+    const dense = field.compute(frameIdx, cumulative, tracer);
+    const pal = this.readModelPalette();
+    const ramp = resolveRamp([
+      [0, pal.model0],
+      [0.12, pal.model1],
+      [0.38, pal.model2],
+      [0.68, pal.model3],
+      [1, pal.model4],
+    ]);
+    if (!this.plumeCanvas) this.plumeCanvas = document.createElement("canvas");
+    const canvas = this.plumeCanvas;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    // Paint only windows in view (plus a margin) that have values; clear the rest once.
+    const bounds = this.map.getBounds();
+    const padLon = (bounds.getEast() - bounds.getWest()) * 0.25;
+    const padLat = (bounds.getNorth() - bounds.getSouth()) * 0.25;
+    const frameKey = `${frameIdx}:${cumulative ? 1 : 0}:${tracer}:${document.documentElement.dataset.theme ?? ""}`;
+    field.header.windows.forEach((win, i) => {
+      const src = this.map.getSource(`${PLUME_FIELD_PREFIX}${i}`) as
+        | maplibregl.ImageSource
+        | undefined;
+      if (!src) return;
+      const [[west, north], , [east, south]] = field.windowCoordinates(i);
+      const inView =
+        east >= bounds.getWest() - padLon &&
+        west <= bounds.getEast() + padLon &&
+        north >= bounds.getSouth() - padLat &&
+        south <= bounds.getNorth() + padLat;
+      const values = dense[i];
+      let hasValue = false;
+      if (inView) {
+        for (let k = 0; k < values.length; k++) {
+          if (values[k] > 0) {
+            hasValue = true;
+            break;
+          }
+        }
+      }
+      if (!inView || !hasValue) {
+        // Off-screen windows keep their last image until they come into view.
+        if (inView && this.plumeDrawn[i] !== "") {
+          src.updateImage({ url: TRANSPARENT_PIXEL, coordinates: field.windowCoordinates(i) });
+          this.plumeDrawn[i] = "";
+        }
+        return;
+      }
+      if (this.plumeDrawn[i] === frameKey) return;
+      this.plumeDrawn[i] = frameKey;
+      canvas.width = win.w;
+      canvas.height = win.h;
+      const image = ctx.createImageData(win.w, win.h);
+      paintWindow(dense[i], win.w, win.h, vRef, ramp, image);
+      ctx.putImageData(image, 0, 0);
+      src.updateImage({ url: canvas.toDataURL("image/png"), coordinates: field.windowCoordinates(i) });
+    });
+  }
+
+  private handlePlumeHover(e: maplibregl.MapMouseEvent): void {
+    const field = this.plumeField;
+    const { showPlumes, tracerMode, cumulative } = this.transportState;
+    if (!field || !showPlumes || tracerMode === "annual_2025") {
+      this.plumePopup?.remove();
+      return;
+    }
+    const topHits = this.map.queryRenderedFeatures(e.point, {
+      layers: [UNCLUSTERED_POINTS, OFFLINE_POINTS, ACTIVE_POINTS, RIVER_ACTIVE, RIVER_BASE].filter((id) =>
+        Boolean(this.map.getLayer(id))
+      ),
+    });
+    const value = topHits.length > 0 ? null : field.valueAt(e.lngLat.lng, e.lngLat.lat);
+    if (value === null) {
+      this.plumePopup?.remove();
+      return;
+    }
+    const modeLabel = tracerMode === "bacteria" ? "E. coli (24 h)" : "Persistent";
+    const windowLabel = cumulative ? "cumulative 72 h" : "hourly";
+    const tierLabel = FORCING_TIER_LABELS[field.header.forcing_tier] ?? field.header.forcing_tier;
+    if (!this.plumePopup) {
+      this.plumePopup = new maplibregl.Popup({
+        closeButton: false,
+        closeOnClick: false,
+        className: "plume-popup",
+        offset: 10,
+      });
+    }
+    this.plumePopup
+      .setLngLat(e.lngLat)
+      .setHTML(
+        `<span class="tier-tag">Model estimate</span>` +
+          `<div class="plume-popup-title">Coastal plume</div>` +
+          `<div class="plume-popup-meta">${formatPlumeValue(value)} relative CSO-hour index per 100 m cell (${modeLabel}, ${windowLabel})</div>` +
+          `<div class="plume-popup-meta">Currents: ${tierLabel}</div>`
+      )
+      .addTo(this.map);
   }
 
   setTransportState(next: Partial<TransportRenderState>): void {
@@ -1241,19 +1284,12 @@ export class ObservatoryMap {
     if (this.map.getLayer(RIVER_ACTIVE)) {
       this.map.setLayoutProperty(RIVER_ACTIVE, "visibility", showRivers ? "visible" : "none");
     }
-    if (this.map.getLayer(PLUME_HEAT)) {
-      this.map.setLayoutProperty(
-        PLUME_HEAT,
-        "visibility",
-        showPlumes && tracerMode !== "annual_2025" ? "visible" : "none"
-      );
-    }
-    if (this.map.getLayer(PLUME_HIT)) {
-      this.map.setLayoutProperty(
-        PLUME_HIT,
-        "visibility",
-        showPlumes && tracerMode !== "annual_2025" ? "visible" : "none"
-      );
+    const fieldVisible = showPlumes && tracerMode !== "annual_2025";
+    for (let i = 0; i < this.plumeFieldLayerCount; i++) {
+      const id = `${PLUME_FIELD_PREFIX}${i}`;
+      if (this.map.getLayer(id)) {
+        this.map.setLayoutProperty(id, "visibility", fieldVisible ? "visible" : "none");
+      }
     }
     if (this.map.getLayer(PLUME_PUFFS)) {
       this.map.setLayoutProperty(
@@ -1315,82 +1351,19 @@ export class ObservatoryMap {
     // Update animated CSO discharging status for active timeline frame
     this.syncTimelineOutfalls();
 
-    // Update coastal plume GeoJSON for active frame
+    // Coastal plume: water-masked field for the active frame, plus sampled particles
+    this.renderPlumeField();
     const pSrc = this.map.getSource(PLUME_SRC) as maplibregl.GeoJSONSource | undefined;
-    if (pSrc && this.timelineData && showPlumes) {
-      if (tracerMode === "annual_2025") {
-        pSrc.setData(EMPTY_FC as unknown as GeoJSON.GeoJSON);
-        return;
-      }
-      const pFrames = this.timelineData.puff_frames;
-      const idx = Math.max(0, Math.min(pFrames.length - 1, frameIdx));
-      const maxScale =
-        tracerMode === "bacteria" ? (cumulative ? 30 : 6) : cumulative ? 60 : 12;
-      const maxLog = Math.log10(1 + maxScale * 4);
-
+    if (pSrc && this.timelineData) {
+      const pFrames = this.timelineData.particle_frames ?? [];
       const features: GeoJSON.Feature[] = [];
-      if (cumulative) {
-        const agg = new Map<
-          string,
-          { wLon: number; wLat: number; bact: number; pers: number; maxSigma: number; rm: number }
-        >();
-        for (let fi = 0; fi <= idx; fi++) {
-          for (const [lon, lat, sigma, bact, pers, isRm] of pFrames[fi] ?? []) {
-            const key = `${Math.floor(lon / 0.018)}:${Math.floor(lat / 0.012)}:${isRm}`;
-            const cur = agg.get(key);
-            if (!cur) {
-              agg.set(key, {
-                wLon: lon * pers,
-                wLat: lat * pers,
-                bact,
-                pers,
-                maxSigma: sigma,
-                rm: isRm,
-              });
-            } else {
-              cur.wLon += lon * pers;
-              cur.wLat += lat * pers;
-              cur.bact += bact;
-              cur.pers += pers;
-              if (sigma > cur.maxSigma) cur.maxSigma = sigma;
-            }
-          }
-        }
-        for (const item of agg.values()) {
-          const w = tracerMode === "bacteria" ? item.bact : item.pers;
-          if (w < 0.01 || item.pers <= 0) continue;
-          const wNorm = Math.min(1, Math.log10(1 + w * 4) / maxLog);
-          features.push({
-            type: "Feature",
-            geometry: {
-              type: "Point",
-              coordinates: [item.wLon / item.pers, item.wLat / item.pers],
-            },
-            properties: {
-              w,
-              wNorm,
-              sigmaKm: item.maxSigma / 1000,
-              rm: item.rm,
-              ...plumeRadiusProperties(item.maxSigma / 1000, item.wLat / item.pers),
-            },
-          });
-        }
-      } else {
-        const puffs = pFrames[idx] ?? [];
-        for (const [lon, lat, sigma, bact, pers, isRm] of puffs) {
-          const w = tracerMode === "bacteria" ? bact : pers;
-          if (w < 0.01) continue;
-          const wNorm = Math.min(1, Math.log10(1 + w * 4) / maxLog);
+      if (showPlumes && showPuffRings && tracerMode !== "annual_2025" && pFrames.length) {
+        const idx = Math.max(0, Math.min(pFrames.length - 1, frameIdx));
+        for (const [lon, lat, rm] of pFrames[idx] ?? []) {
           features.push({
             type: "Feature",
             geometry: { type: "Point", coordinates: [lon, lat] },
-            properties: {
-              w,
-              wNorm,
-              sigmaKm: sigma / 1000,
-              rm: isRm,
-              ...plumeRadiusProperties(sigma / 1000, lat),
-            },
+            properties: { rm },
           });
         }
       }

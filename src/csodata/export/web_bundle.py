@@ -643,6 +643,7 @@ def export_web_bundles(
         ("hydro_receptors.json", "hydro_receptors_json"),
         ("river_network_impacted.geojson", "river_network_impacted_geojson"),
         ("transport_timeline.json", "transport_timeline_json"),
+        ("plume_field.bin", "plume_field_bin"),
         ("wwtw_forensics.json", "wwtw_forensics_json"),
     ):
         src_f = store.root_dir / "exports" / fname

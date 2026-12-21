@@ -594,7 +594,7 @@
                   </span>
                   <span class="chip-wrap">
                     <button type="button" class="chip" id="toggle-puff-rings" aria-pressed="false">
-                      <span>Puff contours</span>
+                      <span>Model particles</span>
                     </button>
                     <button
                       type="button"
@@ -602,7 +602,7 @@
                       data-explain-key="puff_contours"
                       aria-haspopup="dialog"
                       aria-expanded="false"
-                      aria-label="Explain Coastal Puff Contours"
+                      aria-label="Explain model particles"
                     >i</button>
                   </span>
                   <span class="chip-wrap">
@@ -969,14 +969,17 @@
                 lakes are never falsely routed. River-eligible outfalls snap to the OS Open Rivers
                 DAG and propagate via 1D advection&ndash;dispersion&ndash;decay anchored to EA
                 flow gauges (<code>m&sup3;/s</code>) and Leopold&ndash;Maddock velocities. River-mouth
-                fluxes and direct coastal outfalls feed a unified 2D Lagrangian Gaussian-puff
-                model (M2+S2 tides, Open-Meteo marine currents, 3% wind drift, Okubo diffusion).
-                A coastline-derived 1 km land mask prevents particle centres and coalesced
-                puffs from crossing the shoreline, while the map scales visible footprints
-                from physical dispersion &sigma; rather than a fixed screen-pixel radius.
-                Because EDMs report binary duration rather than volumetric flow, outputs are
-                relative CSO-hour indices and screening-level 2D plumes; complex harbour
-                circulation and fine estuary geometry require higher-resolution validation.
+                fluxes and direct coastal outfalls feed a 2D Lagrangian particle model. Particles
+                move with surface currents (Met Office AMM15 at 1.5 km when available, otherwise
+                Open-Meteo point currents, with a synthetic M2+S2 tide only for hours that have no
+                current value), a wind drift and a random walk that is damped across the shore
+                within 500 m of land. A step that would cross land is reflected or held, against a
+                100 m shoreline mask built from OpenStreetMap land polygons (&copy; OpenStreetMap
+                contributors, ODbL). The plume field is the particle mass on water cells of that
+                mask, smoothed by no-flux diffusion, so it never crosses or covers land; bathing and
+                shellfish water exposure is read from the same field. Because EDMs report binary
+                duration rather than volumetric flow, outputs are relative CSO-hour indices and a
+                screening estimate that has not yet been checked against bathing-water samples.
                 The Bathing / Shellfish
                 filter supports extending from direct coastal outfalls (9%) to upstream feeding
                 rivers by hydraulic travel time (h), river distance (km), or full basin, paired

@@ -20,6 +20,7 @@ web/node_modules/
 web/dist/
 web/public/data/*.geojson
 web/public/data/*.json
+web/public/data/*.bin
 web/public/data/history/
 
 # OS / Editor / Local tools

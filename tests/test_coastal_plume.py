@@ -2,20 +2,31 @@
 
 from __future__ import annotations
 
+import json
+import struct
+import zlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from csodata.analytics.coastal_plume import (
     LandMask,
-    _coalesce_puffs_for_export,
+    SourceForcing,
+    _plan_windows,
+    _window_field,
+    advance_particles,
     build_gb_land_mask,
+    encode_plume_field,
+    masked_diffusion,
     okubo_sigma_m,
     simulate_coastal_plumes,
     tidal_velocity_vector,
 )
+from csodata.analytics.marine_forcing import FORCING_SYNTHETIC, regrid_lonlat_to_osgb
 from csodata.analytics.river_transport import RiverTransportResult
+from csodata.analytics.water_mask import load_mask, mask_cache_path
 from csodata.geo import wgs84_to_osgb
 from csodata.schema import Asset, SpillEvent
 from csodata.storage import LakehouseStore
@@ -107,8 +118,10 @@ def test_unified_coastal_and_river_mouth_plumes(tmp_path: Path) -> None:
         assert res["marine_sources"] == 2
         assert res["river_mouth_sources"] == 1
         assert res["direct_coastal_sources"] == 1
-        assert len(res["puff_frames"]) == 13
-        assert len(res["puff_frames"][4]) > 0
+        assert len(res["particle_frames"]) == 13
+        assert len(res["particle_frames"][4]) > 0
+        assert res["forcing_tier"] == FORCING_SYNTHETIC
+        assert res["land_cells_nonzero"] == 0
 
         assert len(res["bathing_water_attribution"]) == 1
         bw = res["bathing_water_attribution"][0]
@@ -118,7 +131,7 @@ def test_unified_coastal_and_river_mouth_plumes(tmp_path: Path) -> None:
         assert bw["inland_river_pct"] > 0.0
 
         mask = build_gb_land_mask(store)
-        for frame in res["puff_frames"]:
+        for frame in res["particle_frames"]:
             for lon, lat, *_ in frame:
                 easting, northing = wgs84_to_osgb(lat, lon)
                 assert easting is not None and northing is not None
@@ -205,15 +218,15 @@ def test_small_sources_not_starved_by_large_rivers(tmp_path: Path) -> None:
             events_modeled=2,
         )
 
-        # Even with a tight export cap of 20 puffs/frame, both small river and direct coastal remain
-        res = simulate_coastal_plumes(store, riv_res, fetch_live_marine=False, max_puffs_per_frame=20)
-        last_frame = res["puff_frames"][-1]
+        # A large river elsewhere must not crowd out the small river or the direct CSO
+        res = simulate_coastal_plumes(store, riv_res, fetch_live_marine=False)
+        last_frame = res["particle_frames"][-1]
         assert len(last_frame) > 0
         near_small_river = [
-            p for p in last_frame if p[5] == 1 and 50.6 <= p[1] <= 51.0 and -1.6 <= p[0] <= -0.9
+            p for p in last_frame if p[2] == 1 and 50.6 <= p[1] <= 51.0 and -1.6 <= p[0] <= -0.9
         ]
         near_direct_cso = [
-            p for p in last_frame if p[5] == 0 and 50.6 <= p[1] <= 51.0 and -1.6 <= p[0] <= -0.9
+            p for p in last_frame if p[2] == 0 and 50.6 <= p[1] <= 51.0 and -1.6 <= p[0] <= -0.9
         ]
         assert len(near_small_river) > 0
         assert len(near_direct_cso) > 0
@@ -267,37 +280,163 @@ def test_land_mask_keeps_narrow_strait_open_and_advects(tmp_path: Path) -> None:
         )
 
         res = simulate_coastal_plumes(store, riv_res, fetch_live_marine=False)
-        p0 = res["puff_frames"][0][0]
-        p_end = res["puff_frames"][-1][0]
-        # Puff should advect away from its initial position rather than being frozen on land
+        p0 = res["particle_frames"][0][0]
+        p_end = res["particle_frames"][-1][0]
+        # The particle should advect away from its initial position rather than being frozen on land
         assert (p0[0], p0[1]) != (p_end[0], p_end[1])
 
 
-def test_coalesce_preserves_mass_and_source_type() -> None:
-    puffs = [
-        [453400.0, 102300.0, 0.8, 1.0, 0.5, 1, 1.0, 0.0, 0.0, -1.0, 51, -1, 0],
-        [453800.0, 102500.0, 0.4, 2.0, 2.5, 1, 1.0, 0.0, 0.0, -1.0, 51, -1, 0],
-        [453500.0, 102400.0, 0.9, 1.5, 1.0, 0, 1.0, 0.0, 0.0, -1.0, 51, -1, 1],
-    ]
-    merged = _coalesce_puffs_for_export(puffs, bin_m=1500.0)
-    assert len(merged) == 2
-    by_rm = {m[5]: m for m in merged}
-    assert abs(by_rm[1][3] - 1.2) < 1e-9
-    assert abs(by_rm[1][4] - 3.0) < 1e-9
-    assert abs(by_rm[0][3] - 0.9) < 1e-9
-    assert abs(by_rm[0][4] - 1.5) < 1e-9
+REPO_MASK = mask_cache_path(Path(__file__).parents[1] / "data")
 
 
-def test_coalesce_does_not_export_a_land_centroid() -> None:
-    grid = np.zeros((3, 3), dtype=bool)
-    grid[:, 1] = True
-    mask = LandMask(grid=grid, water_regions=np.ones((3, 3), dtype=np.int32), cell_m=1000.0)
-    puffs = [
-        [500.0, 1500.0, 1.0, 1.0, 1.0, 1, 1.0, 0.0, 0.0, -1.0, 51, -1, 0],
-        [2500.0, 1500.0, 1.0, 1.0, 1.0, 1, 1.0, 0.0, 0.0, -1.0, 51, -1, 1],
-    ]
+@pytest.mark.skipif(not REPO_MASK.exists(), reason="OSM water mask not built (csodata build-water-mask)")
+def test_osm_mask_matches_known_harbours_and_islands() -> None:
+    loaded = load_mask(REPO_MASK)
+    assert loaded is not None
+    grid, cell_m, _, _ = loaded
+    mask = LandMask(grid=grid, cell_m=cell_m)
+    land = {"Hayling Island": (50.79, -0.98), "Southsea": (50.79, -1.08)}
+    water = {
+        "Langstone Harbour": (50.82, -1.01),
+        "Chichester Harbour channel": (50.795, -0.905),
+        "Southampton Water": (50.86, -1.37),
+        "Portsmouth Harbour": (50.815, -1.105),
+    }
+    for name, (lat, lon) in land.items():
+        e, n = wgs84_to_osgb(lat, lon)
+        assert mask.is_land(e, n), name
+    for name, (lat, lon) in water.items():
+        e, n = wgs84_to_osgb(lat, lon)
+        assert not mask.is_land(e, n), name
 
-    merged = _coalesce_puffs_for_export(puffs, bin_m=3000.0, land_mask=mask)
 
-    assert len(merged) == 1
-    assert not mask.is_land(merged[0][0], merged[0][1])
+def _shore_mask() -> LandMask:
+    """100 m grid, 60 x 60 cells, land along the south edge (rows 0-9)."""
+    grid = np.zeros((60, 60), dtype=bool)
+    grid[:10, :] = True
+    return LandMask(grid=grid, cell_m=100.0)
+
+
+def test_particles_driven_onshore_never_end_on_land() -> None:
+    mask = _shore_mask()
+    rng = np.random.default_rng(1)
+    px = rng.uniform(500.0, 5500.0, 400)
+    py = rng.uniform(1050.0, 3000.0, 400)
+    contacts = 0
+    for _ in range(50):
+        dx = rng.normal(0.0, 60.0, px.size)
+        dy = np.full(px.size, -700.0)  # strong onshore push each step
+        px, py, contact = advance_particles(mask, px, py, dx, dy)
+        contacts += int(contact.sum())
+        assert not mask.land_at(px, py).any()
+    assert px.size == 400
+    assert contacts > 0
+
+
+def test_masked_diffusion_does_not_cross_a_one_cell_spit() -> None:
+    water = np.ones((30, 30), dtype=bool)
+    water[:, 15] = False  # one-cell land spit splitting the basin
+    values = np.zeros((30, 30))
+    values[10:20, 12] = 1.0
+    out = masked_diffusion(values, water, 400)
+    assert abs(out.sum() - values.sum()) < 1e-9
+    assert out[:, 16:].max() == 0.0
+    assert out[:, 15].max() == 0.0
+
+
+def test_field_does_not_reach_across_a_peninsula() -> None:
+    grid = np.zeros((200, 200), dtype=bool)
+    grid[:150, 100:103] = True  # 300 m wide peninsula from the south, 15 km long
+    mask = LandMask(grid=grid, cell_m=100.0)
+    xs = np.full(50, 9_850.0)  # 150 m west of the peninsula
+    ys = np.full(50, 8_000.0)
+    windows = _plan_windows(mask, xs, ys)
+    assert windows
+    total_east = 0.0
+    for win in windows:
+        for young in (np.ones(50, bool), np.zeros(50, bool)):
+            f = _window_field(win, mask.cell_m, xs, ys, np.ones(50), young)[0]
+            east = (np.arange(win.nx) + win.ix0) >= 103
+            rows = (np.arange(win.ny) + win.iy0) < 140
+            total_east += float(f[np.ix_(rows, east)].sum())
+            assert f[~win.water].max(initial=0.0) == 0.0
+    assert total_east == 0.0
+
+
+def test_fallback_forcing_never_adds_tide_on_top_of_a_current() -> None:
+    forcing = SourceForcing(
+        u_cur=np.array([[0.2], [np.nan]]),
+        v_cur=np.array([[0.0], [np.nan]]),
+        u_wind=np.zeros((2, 1)),
+        v_wind=np.zeros((2, 1)),
+        tangent=np.array([[1.0, 0.0], [1.0, 0.0]]),
+        gridded=None,
+        tier="open_meteo",
+        wind_factor=0.03,
+    )
+    t_s = 12.4206 / 4.0 * 3600.0  # near M2 peak flow
+    u, v = forcing.velocity(np.zeros(2), np.zeros(2), np.array([0, 1]), 0, t_s)
+    assert abs(u[0] - 0.2) < 1e-12  # current only
+    assert abs(u[1]) > 0.3  # synthetic tide where no current exists
+
+
+def test_amm15_regrid_preserves_uniform_current() -> None:
+    lons = np.linspace(-2.0, -0.5, 50)
+    lats = np.linspace(50.3, 51.0, 52)
+    times = np.array([0.0, 3600.0])
+    uo = np.full((2, lats.size, lons.size), 0.3, dtype=np.float32)
+    vo = np.full((2, lats.size, lons.size), -0.1, dtype=np.float32)
+    uo[:, :, :3] = np.nan  # land columns
+    grid = regrid_lonlat_to_osgb(lons, lats, times, uo, vo)
+    e, n = wgs84_to_osgb(50.65, -1.2)
+    u, v = grid.sample(np.array([e]), np.array([n]), 1800.0)
+    assert abs(u[0] - 0.3) < 1e-5
+    assert abs(v[0] + 0.1) < 1e-5
+
+
+def test_plume_field_encoding_round_trips() -> None:
+    field_result = {
+        "version": 2,
+        "windows": [{"lon0": -1.0, "lat1": 51.0, "w": 10, "h": 10}],
+        "v_max_pers": 2.0,
+        "v_max_bact": 1.0,
+        "log_decades": 4.0,  # encoder reads the decades from the header
+        "frames": [
+            [(np.array([5, 1, 42]), np.array([2.0, 0.02, 1e-9], dtype=np.float32), np.array([1.0, 0.5, 0.0], dtype=np.float32))],
+            [(np.zeros(0, dtype=np.int64), np.zeros(0, np.float32), np.zeros(0, np.float32))],
+        ],
+    }
+    raw = zlib.decompress(encode_plume_field(field_result))
+    head_len = struct.unpack("<I", raw[:4])[0]
+    header = json.loads(raw[4 : 4 + head_len])
+    assert "frames" not in header and header["windows"][0]["w"] == 10
+    off = 4 + head_len
+    count = struct.unpack("<I", raw[off : off + 4])[0]
+    assert count == 2  # the 1e-9 value is below four decades and is dropped
+    off += 4
+    idx = np.cumsum(np.frombuffer(raw[off : off + 4 * count], dtype="<u4"))
+    assert idx.tolist() == [1, 5]
+    qp = np.frombuffer(raw[off + 4 * count : off + 5 * count], dtype=np.uint8)
+    decoded = 2.0 * 10 ** ((qp.astype(float) - 1) / 254 * 4.0 - 4.0)
+    assert abs(decoded[1] - 2.0) < 1e-9
+    assert abs(decoded[0] - 0.02) / 0.02 < 0.05
+
+
+def test_cropped_diffusion_matches_full_window() -> None:
+    from csodata.analytics.coastal_plume import _diffuse_cropped
+
+    rng = np.random.default_rng(3)
+    water = rng.random((80, 90)) > 0.15
+    rows = rng.integers(30, 45, 40)
+    cols = rng.integers(35, 50, 40)
+    keep = water[rows, cols]
+    rows, cols = rows[keep], cols[keep]
+    masses = rng.random((2, rows.size))
+    full = np.zeros((2, 80, 90))
+    for k in range(2):
+        np.add.at(full[k], (rows, cols), masses[k])
+    expected = masked_diffusion(full, water, 12)
+    part, (sy, sx) = _diffuse_cropped(rows, cols, masses, water, 12)
+    got = np.zeros_like(expected)
+    got[:, sy, sx] = part
+    assert np.allclose(got, expected)

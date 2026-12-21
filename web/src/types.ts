@@ -520,8 +520,8 @@ export interface BathingWaterAttribution {
 
 // Tuple: [feature_id, bact, pers, n_spillers, cum_pers]
 export type ReachFrameTuple = [number, number, number, number, number];
-// Tuple: [lon, lat, sigma_m, bact, pers, is_river_mouth]
-export type PuffFrameTuple = [number, number, number, number, number, number];
+// Tuple: [lon, lat, is_river_mouth] for a sampled model particle (always in water)
+export type ParticleFrameTuple = [number, number, number];
 
 export interface TransportTimeline {
   timestamps: string[];
@@ -533,9 +533,12 @@ export interface TransportTimeline {
   direct_coastal_sources: number;
   land_repositioned_sources?: number;
   unplaceable_sources?: number;
-  land_collision_holds?: number;
+  shoreline_contacts?: number;
+  forcing_tier?: "amm15" | "open_meteo" | "synthetic";
+  mask_source?: string;
+  land_cells_nonzero?: number;
   reach_frames: ReachFrameTuple[][];
-  puff_frames: PuffFrameTuple[][];
+  particle_frames?: ParticleFrameTuple[][];
   outfall_uids?: string[];
   outfall_frames?: number[][];
   outfall_recent_frames?: number[][];
