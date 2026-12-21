@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import csv
+import gzip
+import io
 import json
-from datetime import UTC, datetime, timedelta
+from collections import defaultdict
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -231,23 +236,39 @@ async def fetch_ea_river_flow_stations(
     return resp.json().get("items") or []
 
 
+def _flow_station_id(measure_uri: str) -> str:
+    """Station notation from an EA measure URI (.../id/measures/{station}-flow-...)."""
+    tail = measure_uri.rsplit("/", 1)[-1]
+    return tail.split("-flow")[0] if "-flow" in tail else tail.split("-")[0]
+
+
+def flow_station_coords(
+    stations: list[dict[str, Any]],
+) -> dict[str, tuple[float | None, float | None]]:
+    """Map station notation to (lat, lon) from an EA stations listing."""
+    coords: dict[str, tuple[float | None, float | None]] = {}
+    for s in stations:
+        not_id = s.get("notation") or s.get("stationReference")
+        if not not_id:
+            continue
+        lat = s.get("lat")
+        lon = s.get("long")
+        coords[str(not_id)] = (
+            float(lat) if lat is not None else None,
+            float(lon) if lon is not None else None,
+        )
+    return coords
+
+
 async def fetch_ea_latest_river_flows(
     client: httpx.AsyncClient,
+    stations: list[dict[str, Any]] | None = None,
 ) -> list[EnvMeasurement]:
     """Fetch latest 15-min river flow readings (m3/s) across England from EA Flood Monitoring."""
     try:
-        stations = await fetch_ea_river_flow_stations(client, limit=1500)
-        station_coords: dict[str, tuple[float | None, float | None]] = {}
-        for s in stations:
-            not_id = s.get("notation") or s.get("stationReference")
-            if not not_id:
-                continue
-            lat = s.get("lat")
-            lon = s.get("long")
-            station_coords[str(not_id)] = (
-                float(lat) if lat is not None else None,
-                float(lon) if lon is not None else None,
-            )
+        if stations is None:
+            stations = await fetch_ea_river_flow_stations(client, limit=1500)
+        station_coords = flow_station_coords(stations)
 
         resp = await client.get(
             f"{EA_FLOOD_ROOT}/data/readings",
@@ -273,9 +294,7 @@ async def fetch_ea_latest_river_flows(
             continue
         if fval < 0.0:
             continue
-        # Measure URI format: .../id/measures/{station_notation}-flow-...
-        tail = measure_uri.rsplit("/", 1)[-1]
-        station_id = tail.split("-flow")[0] if "-flow" in tail else tail.split("-")[0]
+        station_id = _flow_station_id(measure_uri)
         lat, lon = station_coords.get(station_id, (None, None))
         out.append(
             EnvMeasurement(
@@ -290,6 +309,192 @@ async def fetch_ea_latest_river_flows(
                 lon=lon,
             )
         )
+    return out
+
+
+# Hourly river flow history. The readings API caps one request at 10,000 rows and
+# allows `since` only per measure, so whole days are fetched in pages across all
+# flow measures, averaged to hourly values per station and cached one file per day.
+EA_FLOW_PAGE_ROWS = 10_000
+EA_FLOW_MAX_PAGES = 40
+EA_FLOW_ATTEMPTS = 3
+# A day is treated as final once fetched this long after it ended (EA backfills batches).
+EA_FLOW_FINAL_AFTER = timedelta(hours=6)
+# A day that is not yet final is fetched again when its cache is older than this.
+EA_FLOW_REFRESH_AFTER = timedelta(minutes=60)
+
+
+def parse_ea_flow_csv_hourly(
+    text: str,
+    acc: dict[str, dict[str, list[float]]] | None = None,
+) -> tuple[dict[str, dict[str, list[float]]], int]:
+    """Add one readings CSV page to per-measure hourly [sum, count] totals.
+
+    Returns the accumulator, keyed by measure URI then hour (ISO, UTC), and the
+    number of data rows in the page.
+    """
+    acc = acc if acc is not None else defaultdict(dict)
+    rows = 0
+    for rec in csv.DictReader(io.StringIO(text)):
+        rows += 1
+        measure = (rec.get("measure") or "").strip()
+        dt_str = (rec.get("dateTime") or "").strip()
+        raw = (rec.get("value") or "").strip()
+        if not measure or not dt_str or not raw:
+            continue
+        # A few measures report "a|b" when two values share a timestamp: take the first.
+        try:
+            val = float(raw.split("|")[0])
+        except ValueError:
+            continue
+        if val < 0.0:
+            continue
+        try:
+            hour = _parse_iso_utc(dt_str).replace(minute=0, second=0, microsecond=0)
+        except ValueError:
+            continue
+        cell = acc[measure].setdefault(hour.isoformat(), [0.0, 0.0])
+        cell[0] += val
+        cell[1] += 1.0
+    return acc, rows
+
+
+def hourly_flow_by_station(
+    acc: dict[str, dict[str, list[float]]],
+) -> dict[str, list[list[Any]]]:
+    """Collapse per-measure hourly totals to one hourly mean series per station.
+
+    Where a station has several flow measures, the one with the most hours is kept.
+    """
+    best: dict[str, tuple[int, str]] = {}
+    for measure, hours in acc.items():
+        sid = _flow_station_id(measure)
+        if sid not in best or len(hours) > best[sid][0]:
+            best[sid] = (len(hours), measure)
+    out: dict[str, list[list[Any]]] = {}
+    for sid, (_n, measure) in best.items():
+        hours = acc[measure]
+        out[sid] = [
+            [h, round(tot / cnt, 4)] for h, (tot, cnt) in sorted(hours.items()) if cnt > 0
+        ]
+    return out
+
+
+async def fetch_ea_flow_day_hourly(
+    client: httpx.AsyncClient, day: date
+) -> dict[str, list[list[Any]]]:
+    """Fetch every flow reading for one UTC day and return hourly means per station."""
+    acc: dict[str, dict[str, list[float]]] = defaultdict(dict)
+    for page in range(EA_FLOW_MAX_PAGES):
+        params = {
+            "parameter": "flow",
+            "date": day.isoformat(),
+            "_limit": EA_FLOW_PAGE_ROWS,
+            "_offset": page * EA_FLOW_PAGE_ROWS,
+        }
+        for attempt in range(EA_FLOW_ATTEMPTS):
+            try:
+                resp = await client.get(f"{EA_FLOOD_ROOT}/data/readings.csv", params=params)
+                resp.raise_for_status()
+                break
+            except httpx.HTTPError:
+                if attempt == EA_FLOW_ATTEMPTS - 1:
+                    raise
+                await asyncio.sleep(2.0 * (attempt + 1))
+        acc, rows = parse_ea_flow_csv_hourly(resp.text, acc)
+        # Pages can come back a few rows short of the limit mid-sequence, so only an
+        # empty page marks the end.
+        if rows == 0:
+            break
+    return hourly_flow_by_station(acc)
+
+
+def _flow_cache_path(cache_dir: Path, day: date) -> Path:
+    return cache_dir / f"flow_hourly_{day.isoformat()}.json.gz"
+
+
+def _read_flow_cache(path: Path) -> dict[str, Any] | None:
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _flow_cache_usable(cached: dict[str, Any], day: date, now: datetime) -> bool:
+    fetched_at = _parse_iso_utc(str(cached.get("fetched_at") or "1970-01-01T00:00:00Z"))
+    day_end = datetime(day.year, day.month, day.day, tzinfo=UTC) + timedelta(days=1)
+    if fetched_at >= day_end + EA_FLOW_FINAL_AFTER:
+        return True
+    return now - fetched_at < EA_FLOW_REFRESH_AFTER
+
+
+async def fetch_ea_flow_history(
+    client: httpx.AsyncClient,
+    start_utc: datetime,
+    end_utc: datetime,
+    cache_dir: Path,
+    station_coords: dict[str, tuple[float | None, float | None]] | None = None,
+    now: datetime | None = None,
+    max_concurrent_days: int = 3,
+) -> list[EnvMeasurement]:
+    """Hourly mean river flow (m3/s) per EA station between two times, stamped mid-hour.
+
+    Each UTC day is cached as ``flow_hourly_YYYY-MM-DD.json.gz``. A day fetched at
+    least 6 h after it ended is final and never fetched again; a more recent day is
+    fetched again once its cache is an hour old. A day that fails to download is
+    skipped, so the model falls back to whatever flow data it has.
+    """
+    now = now or datetime.now(UTC)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    first = start_utc.astimezone(UTC).date()
+    last = end_utc.astimezone(UTC).date()
+    days = [first + timedelta(days=i) for i in range((last - first).days + 1)]
+    sem = asyncio.Semaphore(max_concurrent_days)
+
+    async def _one(day: date) -> dict[str, list[list[Any]]]:
+        path = _flow_cache_path(cache_dir, day)
+        cached = _read_flow_cache(path) if path.exists() else None
+        if cached is not None and _flow_cache_usable(cached, day, now):
+            return cached.get("stations") or {}
+        async with sem:
+            try:
+                stations = await fetch_ea_flow_day_hourly(client, day)
+            except (httpx.HTTPError, ValueError):
+                return (cached or {}).get("stations") or {}
+        payload = {"day": day.isoformat(), "fetched_at": now.isoformat(), "stations": stations}
+        tmp = path.with_suffix(".tmp")
+        with gzip.open(tmp, "wt", encoding="utf-8") as fh:
+            json.dump(payload, fh, separators=(",", ":"))
+        tmp.replace(path)
+        return stations
+
+    per_day = await asyncio.gather(*(_one(d) for d in days))
+    coords = station_coords or {}
+    out: list[EnvMeasurement] = []
+    lo = start_utc.astimezone(UTC)
+    hi = end_utc.astimezone(UTC)
+    for stations in per_day:
+        for sid, series in stations.items():
+            lat, lon = coords.get(sid, (None, None))
+            for hour_iso, val in series:
+                # Label each hourly mean at the middle of its hour.
+                ts = _parse_iso_utc(str(hour_iso)) + timedelta(minutes=30)
+                if ts < lo or ts > hi:
+                    continue
+                out.append(
+                    EnvMeasurement(
+                        station_id=sid,
+                        provider="ea_flow",
+                        timestamp_utc=ts,
+                        parameter="river_flow_m3s",
+                        value=float(val),
+                        unit="m3/s",
+                        qa_flag="ea_hourly_mean",
+                        lat=lat,
+                        lon=lon,
+                    )
+                )
     return out
 
 

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from csodata.analytics.river_transport import (
     BACTERIA_T90_HOURS,
@@ -12,7 +14,8 @@ from csodata.analytics.river_transport import (
     export_impacted_river_geojson,
     run_river_transport,
 )
-from csodata.schema import Asset, MonitorObservation, SpillEvent, StatusCode
+from csodata.geo import osgb_to_wgs84
+from csodata.schema import Asset, EnvMeasurement, MonitorObservation, SpillEvent, StatusCode
 from csodata.storage import LakehouseStore
 
 
@@ -263,3 +266,110 @@ def test_build_outfall_frames_tracks_recent_48h_and_interframe_spills(tmp_path: 
         assert short not in recent_frames[5]
         assert obs_only not in recent_frames[5]
         assert svt in recent_frames[5]
+
+
+def _gauge_series(
+    t_from: datetime, t_to: datetime, flow_at: Callable[[datetime], float]
+) -> list[EnvMeasurement]:
+    """Hourly gauge readings on the l_dn midpoint (OSGB 435000, 115000)."""
+    lat, lon = osgb_to_wgs84(435000.0, 115000.0)
+    out: list[EnvMeasurement] = []
+    t = t_from
+    while t <= t_to:
+        out.append(
+            EnvMeasurement(
+                station_id="g1",
+                provider="ea_flow",
+                timestamp_utc=t,
+                parameter="river_flow_m3s",
+                value=flow_at(t),
+                unit="m3/s",
+                lat=lat,
+                lon=lon,
+            )
+        )
+        t += timedelta(hours=1)
+    return out
+
+
+def _one_hour_spill(uid: str, asset: str, start: datetime) -> SpillEvent:
+    return SpillEvent(
+        event_uid=uid,
+        asset_uid=asset,
+        start_utc=start,
+        end_utc=start + timedelta(hours=1),
+        duration_mins=60.0,
+    )
+
+
+def _mouth_lag(res: Any, asset: str) -> float:
+    for c in res.mouth_fluxes["n_sea"]["top_contributors"]:
+        if c["asset_uid"] == asset:
+            return float(c["lag_h"])
+    raise AssertionError(f"{asset} did not reach the mouth")
+
+
+def test_high_gauged_flow_shortens_travel_time(tmp_path: Path) -> None:
+    t_ref = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
+    t_start = t_ref - timedelta(hours=48)
+    lags = {}
+    for label, q in (("low", 0.5), ("flood", 16.0)):
+        with LakehouseStore(tmp_path / label) as store:
+            _seed_two_branch_river(store)
+            store.upsert_spill_events([_one_hour_spill("ev1", "a1", t_start + timedelta(hours=2))])
+            readings = _gauge_series(t_start - timedelta(hours=96), t_ref, lambda _t, q=q: q)
+            res = run_river_transport(
+                store, hours=48, flow_readings=readings, reference_time_utc=t_ref
+            )
+            assert res.gauges_matched == 1
+            assert res.gauges_with_history == 1
+            lags[label] = _mouth_lag(res, "a1")
+    assert lags["flood"] < 0.5 * lags["low"]
+
+
+def test_rising_flow_speeds_water_released_later(tmp_path: Path) -> None:
+    """Hour-by-hour flow: a spill after the river rises reaches the sea sooner."""
+    t_ref = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
+    t_start = t_ref - timedelta(hours=48)
+    t_rise = t_start + timedelta(hours=20)
+    with LakehouseStore(tmp_path) as store:
+        _seed_two_branch_river(store)
+        store.upsert_spill_events(
+            [
+                _one_hour_spill("ev_before", "a1", t_start + timedelta(hours=2)),
+                _one_hour_spill("ev_after", "a2", t_start + timedelta(hours=30)),
+            ]
+        )
+        readings = _gauge_series(
+            t_start - timedelta(hours=96), t_ref, lambda t: 16.0 if t >= t_rise else 0.5
+        )
+        res = run_river_transport(store, hours=48, flow_readings=readings, reference_time_utc=t_ref)
+
+        assert _mouth_lag(res, "a2") < 0.5 * _mouth_lag(res, "a1")
+        # Persistent tracer is conserved: two 1-hour unit releases reach the mouth.
+        mouth_dose = sum(res.mouth_fluxes["n_sea"]["pers_flux"])
+        assert 1.85 <= mouth_dose <= 2.15
+        # Every reach on the route still sees both spills.
+        assert max(res.reach_spillers["l_dn"]) >= 1
+        assert sum(res.reach_pers["l_dn"]) > 0.0
+
+
+def test_steady_hourly_readings_match_a_single_reading(tmp_path: Path) -> None:
+    t_ref = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
+    t_start = t_ref - timedelta(hours=48)
+    results = []
+    for label in ("single", "hourly"):
+        with LakehouseStore(tmp_path / label) as store:
+            _seed_two_branch_river(store)
+            store.upsert_spill_events([_one_hour_spill("ev1", "a1", t_start + timedelta(hours=2))])
+            readings = _gauge_series(t_start - timedelta(hours=96), t_ref, lambda _t: 4.0)
+            if label == "single":
+                readings = readings[-1:]
+            results.append(
+                run_river_transport(
+                    store, hours=48, flow_readings=readings, reference_time_utc=t_ref
+                )
+            )
+    single, hourly = results
+    assert single.mouth_fluxes["n_sea"]["pers_flux"] == hourly.mouth_fluxes["n_sea"]["pers_flux"]
+    assert single.reach_pers == hourly.reach_pers

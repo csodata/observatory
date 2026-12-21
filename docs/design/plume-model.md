@@ -22,7 +22,7 @@ uv run csodata build-water-mask /path/to/land-polygons-split-4326/land_polygons.
 
 The mask ships in the package as `src/csodata/export/assets/gb_land_100m.npz` (about 0.7 MB, ODbL), so scheduled builds need no download. To refresh it from a newer OSM extract, run the command with `--package` and commit the file. A local rebuild in `data/cache/water_mask/` takes precedence over the packaged copy. Only if both are missing does the model fall back to the 1 km generalised coastline, and the export then reports `mask_source: generalised_coastline_1km`. A test fails if the packaged mask is missing.
 
-Known limit: OSM draws the coastline across some estuary mouths and maps the upper tidal reaches as river water. The Thames above about Southend, for example, counts as land in the mask. There the river transport model carries the load to its sea outlet, and the coastal model takes over from that outlet.
+Known limit: OSM draws the coastline across some estuary mouths and maps the upper tidal reaches as river water. The Thames above about Southend, for example, counts as land in the mask. There the [river transport model](river-model.md) carries the load to its sea outlet, and the coastal model takes over from that outlet.
 
 **Forcing.** Tiers, best first, reported as `forcing_tier`:
 

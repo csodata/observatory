@@ -21,6 +21,17 @@ from csodata.storage import LakehouseStore
 BACTERIA_T90_HOURS = 24.0
 BACTERIA_K_PER_HOUR = math.log(10.0) / BACTERIA_T90_HOURS  # ~0.09594 h^-1
 
+# Spill water released more than this long before the window start is not routed.
+ROUTING_LOOKBACK_HOURS = 96.0
+# Each spill is split into release parcels at most this long, and at most this many.
+PARCEL_MIN_HOURS = 0.5
+PARCEL_MAX_COUNT = 320
+# Arrival-time histogram resolution (hours) before Gaussian dispersion is applied.
+FINE_STEP_HOURS = 0.25
+# Gauge-to-estimate flow ratios are clipped to this range, as for single readings.
+GAUGE_RATIO_MIN = 0.2
+GAUGE_RATIO_MAX = 8.0
+
 FLOW_MODE_MULTIPLIER = {
     "low_flow": 0.5,
     "gauged": 1.0,
@@ -41,15 +52,83 @@ class RiverTransportResult:
     top_basins: list[dict[str, Any]]
     gauges_matched: int
     events_modeled: int
+    # Gauges whose readings span at least 6 h of the run, so flow varies hour by hour.
+    gauges_with_history: int = 0
 
 
-def _assign_reach_hydraulics(
+@dataclass
+class FlowField:
+    """Hourly river discharge per link, from a static estimate and gauge ratios.
+
+    ``q_base`` is the ungauged estimate per link (m3/s). ``basin_factor`` holds, per
+    basin with gauges, the median gauge-to-estimate ratio on an hourly grid whose
+    first point is ``grid_h0`` hours after the window start. Links in basins without
+    gauges keep their estimate. Times outside the grid hold the nearest value.
+    """
+
+    q_base: np.ndarray
+    lengths_m: np.ndarray
+    forms: list[str | None]
+    basin_ids: list[str | None]
+    grid_h0: float
+    basin_factor: dict[str, np.ndarray]
+    gauges_matched: int
+    gauges_with_history: int
+
+    def _factor(self, link: int, t_h: np.ndarray) -> np.ndarray:
+        bid = self.basin_ids[link]
+        f = self.basin_factor.get(bid) if bid else None
+        if f is None:
+            return np.ones_like(t_h)
+        if f.size == 1:
+            return np.full_like(t_h, float(f[0]))
+        return np.interp(t_h - self.grid_h0, np.arange(f.size, dtype=float), f)
+
+    def is_steady(self, link: int) -> bool:
+        bid = self.basin_ids[link]
+        f = self.basin_factor.get(bid) if bid else None
+        return f is None or f.size == 1 or float(np.ptp(f)) < 1e-9
+
+    def discharge(self, link: int, t_h: np.ndarray) -> np.ndarray:
+        """Discharge (m3/s) on a link at times t_h (hours after the window start)."""
+        q = self.q_base[link] * self._factor(link, t_h)
+        if self.basin_ids[link] in self.basin_factor:
+            q = np.clip(q, 0.05, 500.0)
+        return q
+
+    def reference_discharge(self, link: int) -> float:
+        """Time-median discharge, used for dilution between links."""
+        bid = self.basin_ids[link]
+        f = self.basin_factor.get(bid) if bid else None
+        if f is None:
+            return float(self.q_base[link])
+        return float(np.clip(self.q_base[link] * float(np.median(f)), 0.05, 500.0))
+
+    def travel_hours(self, link: int, t_h: np.ndarray) -> np.ndarray:
+        """Hours to traverse a whole link for water entering it at times t_h."""
+        v = np.asarray(
+            estimate_reach_velocity_ms(self.discharge(link, t_h), self.forms[link]), dtype=float
+        )
+        return (self.lengths_m[link] / v) / 3600.0
+
+
+def build_flow_field(
     links: list[dict[str, Any]],
-    link_idx_by_id: dict[str, int],
     flow_readings: list[EnvMeasurement],
+    t_start: datetime,
+    grid_h0: float,
+    grid_h1: float,
     flow_mode: str = "gauged",
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
-    """Compute per-link discharge Q (m3/s), velocity v (m/s), and travel time tau (hours)."""
+) -> FlowField:
+    """Estimate each link's discharge and scale it hour by hour from EA flow gauges.
+
+    Each gauge is snapped to the nearest link midpoint within 600 m. Its readings are
+    interpolated onto an hourly grid from ``grid_h0`` to ``grid_h1`` (hours after
+    ``t_start``), holding the first and last values beyond them, and divided by that
+    link's ungauged estimate. A basin's factor for each hour is the median over its
+    gauges. With only one reading per gauge the factor is constant, which is the
+    previous static behaviour.
+    """
     n = len(links)
     mult = FLOW_MODE_MULTIPLIER.get(flow_mode, 1.0)
     up_lens = np.array(
@@ -57,13 +136,23 @@ def _assign_reach_hydraulics(
         dtype=float,
     )
     lengths = np.array([max(1.0, float(lk["length_m"])) for lk in links], dtype=float)
-
     # Default ungauged discharge scaled from upstream cumulative river length
-    q_arr = np.clip(0.00012 * (up_lens ** 0.95) * mult, 0.08, 120.0)
+    q_base = np.clip(0.00012 * (up_lens ** 0.95) * mult, 0.08, 120.0)
+    forms = [lk.get("form") for lk in links]
+    basin_ids = [str(lk["basin_id"]) if lk.get("basin_id") else None for lk in links]
 
+    grid = np.arange(grid_h0, grid_h1 + 1.0, 1.0)
     gauges_matched = 0
-    if flow_readings:
-        # Snap EA flow stations onto nearest river link midpoints
+    gauges_with_history = 0
+    basin_ratios: dict[str, list[np.ndarray]] = defaultdict(list)
+
+    by_station: dict[str, list[EnvMeasurement]] = defaultdict(list)
+    for m in flow_readings:
+        if m.lat is None or m.lon is None or m.value <= 0.0:
+            continue
+        by_station[m.station_id].append(m)
+
+    if by_station and n:
         pts = np.array(
             [
                 [
@@ -75,44 +164,101 @@ def _assign_reach_hydraulics(
             dtype=float,
         )
         tree = cKDTree(pts)
-        basin_gauge_ratios: dict[str, list[float]] = defaultdict(list)
-
-        for m in flow_readings:
-            if m.lat is None or m.lon is None or m.value <= 0.0:
-                continue
-            ge, gn = wgs84_to_osgb(m.lat, m.lon)
+        for readings in by_station.values():
+            ref = readings[0]
+            ge, gn = wgs84_to_osgb(ref.lat, ref.lon)
             if ge is None or gn is None:
                 continue
             dist, idx = tree.query([ge, gn], distance_upper_bound=600.0)
             if not np.isfinite(dist) or idx >= n:
                 continue
+            bid = basin_ids[idx]
+            if not bid:
+                continue
             gauges_matched += 1
-            bid = links[idx].get("basin_id")
-            if bid:
-                ratio = float(m.value) / max(0.05, float(q_arr[idx]))
-                basin_gauge_ratios[str(bid)].append(max(0.2, min(8.0, ratio)))
+            pairs = sorted(
+                (
+                    ((ensure_utc(m.timestamp_utc) or t_start) - t_start).total_seconds() / 3600.0,
+                    float(m.value),
+                )
+                for m in readings
+            )
+            t_obs = np.array([p[0] for p in pairs], dtype=float)
+            q_obs = np.array([p[1] for p in pairs], dtype=float)
+            ratio = np.clip(q_obs / max(0.05, float(q_base[idx])), GAUGE_RATIO_MIN, GAUGE_RATIO_MAX)
+            if t_obs.size == 1 or float(t_obs[-1] - t_obs[0]) < 6.0:
+                basin_ratios[bid].append(np.full(1, float(np.median(ratio))))
+                continue
+            gauges_with_history += 1
+            basin_ratios[bid].append(np.interp(grid, t_obs, ratio))
 
-        if basin_gauge_ratios:
-            basin_factor = {
-                bid: float(np.median(vals)) for bid, vals in basin_gauge_ratios.items()
-            }
-            for i, lk in enumerate(links):
-                bid = lk.get("basin_id")
-                if bid and str(bid) in basin_factor:
-                    q_arr[i] = float(
-                        np.clip(q_arr[i] * basin_factor[str(bid)], 0.05, 500.0)
-                    )
+    basin_factor: dict[str, np.ndarray] = {}
+    for bid, series in basin_ratios.items():
+        if all(s.size == 1 for s in series):
+            basin_factor[bid] = np.array([float(np.median([s[0] for s in series]))])
+        else:
+            stacked = np.vstack([np.broadcast_to(s, grid.shape) for s in series])
+            basin_factor[bid] = np.median(stacked, axis=0)
 
-    # Form-aware reach velocity (m/s): slower subtidal flushing & lake/canal detention
-    v_arr = np.array(
-        [
-            float(estimate_reach_velocity_ms(float(q_arr[i]), links[i].get("form")))
-            for i in range(n)
-        ],
-        dtype=float,
+    return FlowField(
+        q_base=q_base,
+        lengths_m=lengths,
+        forms=forms,
+        basin_ids=basin_ids,
+        grid_h0=float(grid_h0),
+        basin_factor=basin_factor,
+        gauges_matched=gauges_matched,
+        gauges_with_history=gauges_with_history,
     )
-    tau_hours = (lengths / v_arr) / 3600.0
-    return q_arr, v_arr, tau_hours, gauges_matched
+
+
+_KERNEL_CACHE: dict[int, np.ndarray] = {}
+
+
+def _gaussian_kernel(sigma_h: float) -> np.ndarray:
+    """Normalised Gaussian on the fine grid, cached by sigma in 0.05 h steps."""
+    key = max(1, int(round(sigma_h / 0.05)))
+    k = _KERNEL_CACHE.get(key)
+    if k is None:
+        sig = key * 0.05
+        half = int(math.ceil(4.0 * sig / FINE_STEP_HOURS))
+        x = np.arange(-half, half + 1, dtype=float) * FINE_STEP_HOURS
+        k = np.exp(-0.5 * (x / sig) ** 2)
+        k /= k.sum()
+        _KERNEL_CACHE[key] = k
+    return k
+
+
+def _parcel_series(
+    arrive_h: np.ndarray,
+    weights: np.ndarray,
+    sigma_h: float,
+    hours: int,
+) -> np.ndarray | None:
+    """Hourly concentration from parcels arriving at given times.
+
+    Each parcel carries ``weight`` release-hours of unit-strength spill. Parcels are
+    binned at FINE_STEP_HOURS and spread by a Gaussian of ``sigma_h``. A steady
+    release therefore reads 1.0, matching the analytic pulse. Returns None when no
+    parcel reaches the window.
+    """
+    kernel = _gaussian_kernel(sigma_h)
+    half = (kernel.size - 1) // 2
+    steps_per_hour = int(round(1.0 / FINE_STEP_HOURS))
+    n_fine = hours * steps_per_hour + 1 + 2 * half
+    idx = np.rint(arrive_h / FINE_STEP_HOURS).astype(np.int64) + half
+    keep = (idx >= 0) & (idx < n_fine)
+    if not np.any(keep):
+        return None
+    hist = np.bincount(idx[keep], weights=weights[keep], minlength=n_fine) / FINE_STEP_HOURS
+    conv = np.convolve(hist, kernel, mode="same")
+    return conv[half : half + hours * steps_per_hour + 1 : steps_per_hour]
+
+
+def _sigma_hours(lag_h: float, tidal: bool) -> float:
+    if tidal:
+        return max(0.45, 0.28 * math.sqrt(max(0.05, lag_h)))
+    return max(0.30, 0.18 * math.sqrt(max(0.05, lag_h)))
 
 
 def run_river_transport(
@@ -184,9 +330,6 @@ def run_river_transport(
         r["node_id"]: r for r in outlets_df.to_dicts()
     }
 
-    q_arr, _v_arr, tau_hours, gauges_matched = _assign_reach_hydraulics(
-        links, link_idx_by_id, flow_readings or [], flow_mode=flow_mode
-    )
     is_tidal_arr = ["tidal" in (lk.get("form") or "").lower() for lk in links]
 
     # Determine hourly timeline grid [t_0 .. t_H]
@@ -205,6 +348,18 @@ def run_river_transport(
     t_lookback = t_start - timedelta(hours=72)
     t_hours = np.arange(0, hours + 1, dtype=float)
     timestamps = [(t_start + timedelta(hours=int(h))).isoformat() for h in t_hours]
+
+    # Hourly discharge per link. The grid runs from the earliest routed release to
+    # well past the window end, so slow tidal routes still read flows (held at ends).
+    flow = build_flow_field(
+        links,
+        flow_readings or [],
+        t_start,
+        grid_h0=-ROUTING_LOOKBACK_HOURS,
+        grid_h1=float(hours) + 1.0,
+        flow_mode=flow_mode,
+    )
+    gauges_matched = flow.gauges_matched
 
     # Fetch snapped live spill events overlapping [t_lookback, t_end]
     events_df = store.query_df(
@@ -298,6 +453,45 @@ def run_river_transport(
     sqrt2 = math.sqrt(2.0)
     events_modeled = 0
 
+    def _add_reach(
+        cur: int,
+        asset_uid: str,
+        site_name: str,
+        p_unit: np.ndarray,
+        b_unit: np.ndarray,
+        lag_h: float,
+        dil: float,
+    ) -> None:
+        p_vec = dil * p_unit
+        b_vec = dil * b_unit
+        if cur not in reach_bact_arr:
+            reach_bact_arr[cur] = np.zeros(n_steps, dtype=float)
+            reach_pers_arr[cur] = np.zeros(n_steps, dtype=float)
+        reach_bact_arr[cur] += b_vec
+        reach_pers_arr[cur] += p_vec
+
+        mask_key = (cur, asset_uid)
+        active_mask = p_unit >= 0.05
+        if mask_key not in reach_spiller_masks:
+            reach_spiller_masks[mask_key] = active_mask
+        else:
+            reach_spiller_masks[mask_key] |= active_mask
+
+        c_entry = reach_contrib_map[cur].get(asset_uid)
+        dose_add = float(np.sum(p_vec))
+        peak_add = float(np.max(p_vec))
+        if c_entry is None:
+            reach_contrib_map[cur][asset_uid] = {
+                "asset_uid": asset_uid,
+                "site_name": site_name,
+                "lag_h": round(lag_h, 1),
+                "peak_pers": peak_add,
+                "dose_pers": dose_add,
+            }
+        else:
+            c_entry["peak_pers"] = max(c_entry["peak_pers"], peak_add)
+            c_entry["dose_pers"] += dose_add
+
     for ev in events:
         # Near-mouth estuarine outfalls (<=0.5 km) are routed directly as marine sources in Phase 4
         if (
@@ -325,15 +519,28 @@ def run_river_transport(
         events_modeled += 1
         asset_uid = str(ev["asset_uid"])
         site_name = str(ev.get("site_name") or asset_uid)
-        q_src = max(0.2, float(q_arr[start_idx]))
+        q_src = max(0.2, flow.reference_discharge(start_idx))
 
         # Fraction of initial link remaining downstream of the outfall snap point
         lk0 = links[start_idx]
         len0 = max(1.0, float(lk0["length_m"]))
         rem_frac = max(0.05, min(1.0, 1.0 - float(ev.get("chainage_m") or 0.0) / len0))
 
+        # Release parcels. While every link so far has steady flow, all parcels share
+        # one lag and the analytic block pulse is used. Once a link's flow varies in
+        # time, each parcel is timed separately: water entering a link during high
+        # flow crosses it faster than water entering at low flow.
+        rel_s = max(s_h, -ROUTING_LOOKBACK_HOURS)
+        rel_e = max(e_h, rel_s + 0.25)
+        n_par = max(1, min(PARCEL_MAX_COUNT, math.ceil((rel_e - rel_s) / PARCEL_MIN_HOURS)))
+        dt_par = (rel_e - rel_s) / n_par
+        t0 = rel_s + (np.arange(n_par, dtype=float) + 0.5) * dt_par
+        w_par = np.full(n_par, dt_par)
+        cum = np.zeros(n_par)
+        steady = True
+        steady_lag = 0.0
+
         cur: int | None = start_idx
-        cum_t_h = 0.0
         visited = 0
         last_outlet: str | None = lk0.get("outlet_node_id")
         last_basin: str | None = lk0.get("basin_id")
@@ -341,54 +548,47 @@ def run_river_transport(
 
         while cur is not None and visited < 5000:
             visited += 1
-            step_tau = float(tau_hours[cur]) * (rem_frac if visited == 1 else 1.0)
-            eval_t_h = cum_t_h + 0.5 * step_tau
-            if is_tidal_arr[cur]:
-                sigma_t = max(0.45, 0.28 * math.sqrt(max(0.05, eval_t_h)))
+            frac = rem_frac if visited == 1 else 1.0
+            dil = min(1.0, q_src / max(0.2, flow.reference_discharge(cur)))
+            tidal = is_tidal_arr[cur]
+
+            if steady and flow.is_steady(cur):
+                step_tau = float(flow.travel_hours(cur, np.zeros(1))[0]) * frac
+                eval_t_h = steady_lag + 0.5 * step_tau
+                denom = sqrt2 * _sigma_hours(eval_t_h, tidal)
+                pulse = 0.5 * (
+                    erf((t_hours - (s_h + eval_t_h)) / denom)
+                    - erf((t_hours - (e_h + eval_t_h)) / denom)
+                )
+                if float(np.max(pulse)) >= 1e-4:
+                    decay_b = math.exp(-BACTERIA_K_PER_HOUR * eval_t_h)
+                    _add_reach(cur, asset_uid, site_name, pulse, decay_b * pulse, eval_t_h, dil)
+                steady_lag += step_tau
             else:
-                sigma_t = max(0.30, 0.18 * math.sqrt(max(0.05, eval_t_h)))
-            denom = sqrt2 * sigma_t
+                if steady:
+                    steady = False
+                    cum = np.full(n_par, steady_lag)
+                tau = flow.travel_hours(cur, t0 + cum) * frac
+                lag_mid = cum + 0.5 * tau
+                mean_lag = float(np.mean(lag_mid))
+                sigma = _sigma_hours(mean_lag, tidal)
+                arrive = t0 + lag_mid
+                if float(arrive.min()) <= hours + 4.0 * sigma and float(arrive.max()) >= -4.0 * sigma:
+                    p_unit = _parcel_series(arrive, w_par, sigma, hours)
+                    if p_unit is not None and float(np.max(p_unit)) >= 1e-4:
+                        b_w = w_par * np.exp(-BACTERIA_K_PER_HOUR * lag_mid)
+                        b_unit = _parcel_series(arrive, b_w, sigma, hours)
+                        _add_reach(
+                            cur,
+                            asset_uid,
+                            site_name,
+                            p_unit,
+                            b_unit if b_unit is not None else np.zeros(n_steps),
+                            mean_lag,
+                            dil,
+                        )
+                cum = cum + tau
 
-            pulse = 0.5 * (
-                erf((t_hours - (s_h + eval_t_h)) / denom)
-                - erf((t_hours - (e_h + eval_t_h)) / denom)
-            )
-            if float(np.max(pulse)) >= 1e-4:
-                dil = min(1.0, q_src / max(0.2, float(q_arr[cur])))
-                decay_b = math.exp(-BACTERIA_K_PER_HOUR * eval_t_h)
-
-                b_vec = dil * decay_b * pulse
-                p_vec = dil * pulse
-
-                if cur not in reach_bact_arr:
-                    reach_bact_arr[cur] = np.zeros(n_steps, dtype=float)
-                    reach_pers_arr[cur] = np.zeros(n_steps, dtype=float)
-                reach_bact_arr[cur] += b_vec
-                reach_pers_arr[cur] += p_vec
-
-                mask_key = (cur, asset_uid)
-                active_mask = pulse >= 0.05
-                if mask_key not in reach_spiller_masks:
-                    reach_spiller_masks[mask_key] = active_mask
-                else:
-                    reach_spiller_masks[mask_key] |= active_mask
-
-                c_entry = reach_contrib_map[cur].get(asset_uid)
-                dose_add = float(np.sum(p_vec))
-                peak_add = float(np.max(p_vec))
-                if c_entry is None:
-                    reach_contrib_map[cur][asset_uid] = {
-                        "asset_uid": asset_uid,
-                        "site_name": site_name,
-                        "lag_h": round(eval_t_h, 1),
-                        "peak_pers": peak_add,
-                        "dose_pers": dose_add,
-                    }
-                else:
-                    c_entry["peak_pers"] = max(c_entry["peak_pers"], peak_add)
-                    c_entry["dose_pers"] += dose_add
-
-            cum_t_h += step_tau
             if links[cur].get("outlet_node_id"):
                 last_outlet = str(links[cur]["outlet_node_id"])
             if links[cur].get("basin_id"):
@@ -399,18 +599,29 @@ def run_river_transport(
 
         # Accumulate undiluted river-mouth flux at the terminal sea outlet
         if last_outlet:
-            sigma_m = max(0.35, 0.18 * math.sqrt(max(0.05, cum_t_h)))
-            denom_m = sqrt2 * sigma_m
-            pulse_m = 0.5 * (
-                erf((t_hours - (s_h + cum_t_h)) / denom_m)
-                - erf((t_hours - (e_h + cum_t_h)) / denom_m)
-            )
+            if steady:
+                cum_t_h = steady_lag
+                sigma_m = max(0.35, 0.18 * math.sqrt(max(0.05, cum_t_h)))
+                denom_m = sqrt2 * sigma_m
+                pulse_m = 0.5 * (
+                    erf((t_hours - (s_h + cum_t_h)) / denom_m)
+                    - erf((t_hours - (e_h + cum_t_h)) / denom_m)
+                )
+                bact_m = math.exp(-BACTERIA_K_PER_HOUR * cum_t_h) * pulse_m
+            else:
+                cum_t_h = float(np.mean(cum))
+                sigma_m = max(0.35, 0.18 * math.sqrt(max(0.05, cum_t_h)))
+                pm = _parcel_series(t0 + cum, w_par, sigma_m, hours)
+                bm = _parcel_series(
+                    t0 + cum, w_par * np.exp(-BACTERIA_K_PER_HOUR * cum), sigma_m, hours
+                )
+                pulse_m = pm if pm is not None else np.zeros(n_steps)
+                bact_m = bm if bm is not None else np.zeros(n_steps)
             if float(np.max(pulse_m)) >= 1e-4:
-                decay_bm = math.exp(-BACTERIA_K_PER_HOUR * cum_t_h)
                 if last_outlet not in mouth_bact_arr:
                     mouth_bact_arr[last_outlet] = np.zeros(n_steps, dtype=float)
                     mouth_pers_arr[last_outlet] = np.zeros(n_steps, dtype=float)
-                mouth_bact_arr[last_outlet] += decay_bm * pulse_m
+                mouth_bact_arr[last_outlet] += bact_m
                 mouth_pers_arr[last_outlet] += pulse_m
 
                 mkey = (last_outlet, asset_uid)
@@ -607,6 +818,7 @@ def run_river_transport(
         top_basins=top_basins,
         gauges_matched=gauges_matched,
         events_modeled=events_modeled,
+        gauges_with_history=flow.gauges_with_history,
     )
 
 

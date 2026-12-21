@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from csodata.analytics.monthly_report import generate_monthly_report
 from csodata.analytics.pipeline import run_forensic_analysis
 from csodata.analytics.receptors import classify_all_assets
 from csodata.analytics.river_transport import (
+    ROUTING_LOOKBACK_HOURS,
     build_outfall_frames,
     export_impacted_river_geojson,
     run_river_transport,
@@ -42,7 +44,10 @@ from csodata.ingest.consents import (
 from csodata.ingest.ea_registry import apply_ea_crosswalk, sync_ea_annual_returns
 from csodata.ingest.environment import (
     enrich_company_environment,
+    fetch_ea_flow_history,
     fetch_ea_latest_river_flows,
+    fetch_ea_river_flow_stations,
+    flow_station_coords,
 )
 from csodata.ingest.legacy_beachbuoy import (
     DEFAULT_LEGACY_URL,
@@ -489,13 +494,36 @@ def model_transport(
     import httpx
 
     flow_readings = []
+    flow_history = []
+    # The model window ends at the latest monitor observation, which can be older than now.
+    with LakehouseStore(data_dir) as store:
+        row = store.conn.execute("SELECT MAX(observed_at_utc) FROM monitor_observations").fetchone()
+    model_end = row[0] if row and row[0] else datetime.now(UTC)
     if not offline_env:
         async def _get_flows():
             headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
-            async with httpx.AsyncClient(timeout=25.0, headers=headers, follow_redirects=True) as c:
-                return await fetch_ea_latest_river_flows(c)
+            async with httpx.AsyncClient(timeout=60.0, headers=headers, follow_redirects=True) as c:
+                try:
+                    stations = await fetch_ea_river_flow_stations(c, limit=1500)
+                except httpx.HTTPError:
+                    stations = []
+                latest = await fetch_ea_latest_river_flows(c, stations=stations or None)
+                # Hourly gauge flows from the earliest routed release to now, so river
+                # speed follows the hydrograph instead of one reading.
+                history = await fetch_ea_flow_history(
+                    c,
+                    model_end - timedelta(hours=hours + ROUTING_LOOKBACK_HOURS + 2),
+                    datetime.now(UTC),
+                    data_dir / "cache" / "ea_flow",
+                    flow_station_coords(stations),
+                )
+                return latest, history
 
-        flow_readings = asyncio.run(_get_flows())
+        flow_readings, flow_history = asyncio.run(_get_flows())
+        console.print(
+            f"EA flow: {len(flow_readings)} latest readings, "
+            f"{len({m.station_id for m in flow_history})} gauges with hourly history"
+        )
 
     with LakehouseStore(data_dir) as store:
         if flow_readings:
@@ -504,7 +532,7 @@ def model_transport(
             store,
             hours=hours,
             flow_mode=flow_mode,
-            flow_readings=flow_readings,
+            flow_readings=flow_history + flow_readings,
         )
         plume_res = simulate_coastal_plumes(
             store,
@@ -548,6 +576,7 @@ def model_transport(
         "timestamps": riv_res.timestamps,
         "flow_mode": flow_mode,
         "gauges_matched": riv_res.gauges_matched,
+        "gauges_with_history": riv_res.gauges_with_history,
         "events_modeled": riv_res.events_modeled,
         "marine_sources": plume_res["marine_sources"],
         "river_mouth_sources": plume_res.get("river_mouth_sources", 0),

@@ -253,11 +253,11 @@ export const GLOSSARY = {
   river_transport_model: {
     title: "1D River Advection-Dispersion-Decay",
     summary:
-      "Routes active spills down the OS Open Rivers DAG using EA river-flow gauges (m³/s) and Leopold–Maddock velocity, summing overlapping upstream CSOs by linear superposition.",
+      "Routes active spills down the OS Open Rivers DAG and sums overlapping upstream CSOs by linear superposition. River speed follows hourly EA river-flow gauges (m³/s), so water spilled at high flow reaches the sea sooner than water spilled at low flow.",
     formula:
-      "C(r,t) = Σ s_i · min(1, Q_src/Q_r) · exp(−k·T) · P_erf(t − T − lag, σ_t), with v = clip(0.35·Q^0.34, 0.15, 1.60) m/s.",
+      "C(r,t) = Σ s_i · min(1, Q_src/Q_r) · exp(−k·T) · P(t − T − lag, σ_t), with v = clip(0.35·Q^0.34, 0.15, 1.60) m/s. Q_r(t) = Q_est,r × the basin median of hourly gauge ÷ estimate ratios, clipped to 0.2–8. Each part of a spill is timed through each reach using the flow when it enters that reach.",
     caveat:
-      "EDMs record binary on/off duration—not flow volume (m³/s) or concentration. Outputs are relative CSO-hour indices, not calibrated mg/L or CFU/100ml.",
+      "EDMs record binary on/off duration—not flow volume (m³/s) or concentration. Outputs are relative CSO-hour indices, not calibrated mg/L or CFU/100ml. Basins with no EA flow gauge use a constant flow estimated from upstream river length.",
     methodAnchor: "method-transport",
   },
   tracer_modes: {

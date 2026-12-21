@@ -533,6 +533,7 @@ export interface TransportTimeline {
   timestamps: string[];
   flow_mode: string;
   gauges_matched: number;
+  gauges_with_history?: number;
   events_modeled: number;
   marine_sources: number;
   river_mouth_sources: number;
