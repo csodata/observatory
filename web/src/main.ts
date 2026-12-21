@@ -504,7 +504,11 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
     </div>
     <div id="drawer-tab-overview">
       <table class="drawer-table">
-        <tr><th>Receiving Water</th><td>${escapeHtml(props.w)}${props.crw && props.crw.toLowerCase() !== props.w.toLowerCase() ? ` <span class="muted-inline">(permit: ${escapeHtml(props.crw)})</span>` : ""}</td></tr>
+        <tr><th>Receiving Water</th><td>${
+          props.lk && mapInstance?.hasReach(props.lk)
+            ? `<button type="button" class="popover-link" id="drawer-receiving-water" aria-label="Show ${escapeHtml(props.rn ?? props.w)} on the map, the river reach this outfall is routed to">${escapeHtml(props.w)}</button>`
+            : escapeHtml(props.w)
+        }${props.crw && props.crw.toLowerCase() !== props.w.toLowerCase() ? ` <span class="muted-inline">(permit: ${escapeHtml(props.crw)})</span>` : ""}</td></tr>
         <tr><th>Permit ${explainBtn("dwf_consent")}</th><td>${escapeHtml(props.p ?? "Not matched")}${props.dwf ? ` <span class="tier-tag tier-tag-reported">Reported</span> <span class="muted-inline">DWF ${props.dwf.toLocaleString()} m&sup3;/d</span>` : ""}</td></tr>
         ${props.fft || props.stk || (props.uv !== undefined && props.uv !== null) ? `<tr><th>WwTW capacity</th><td><span class="tier-tag tier-tag-reported">Reported</span> ${props.fft ? `FFT ${props.fft.toLocaleString()} L/s` : "FFT &mdash;"}${props.stk ? ` &middot; Tank ${props.stk.toLocaleString()} m&sup3;` : ""}${props.uv !== undefined && props.uv !== null ? ` &middot; UV ${props.uv ? "Yes" : "No"}` : ""}</td></tr>` : ""}
         ${props.cdm !== undefined && props.cdm !== null && props.cdm > 500 ? `<tr><th>Permit coord delta ${explainBtn("consent_coord_discrepancy")}</th><td><span class="tier-tag">Derived</span> ${Math.round(props.cdm).toLocaleString()} m from permit NGR</td></tr>` : ""}
@@ -681,6 +685,9 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
   });
   document.getElementById("drawer-trace")?.addEventListener("click", () => {
     if (props.lk) mapInstance?.traceOutfallToSea(props.lk, true);
+  });
+  document.getElementById("drawer-receiving-water")?.addEventListener("click", () => {
+    if (props.lk) mapInstance?.focusReach(props.lk);
   });
   if (props.lk) {
     mapInstance?.traceOutfallToSea(props.lk, false);

@@ -171,6 +171,11 @@ def test_tidal_hydraulics_and_geojson_downstream_closure(tmp_path: Path) -> None
         assert "l1" in lids
         assert "l_dn" in lids  # retained via downstream path closure!
 
+        # max_links=0 caps annual-only reaches, never reaches the 72 h model routed
+        gj0 = export_impacted_river_geojson(store, res, max_links=0)
+        lids0 = {f["properties"]["lid"] for f in gj0["features"]}
+        assert set(res.reach_pers) <= lids0
+
 
 def test_build_outfall_frames_tracks_recent_48h_and_interframe_spills(tmp_path: Path) -> None:
     timestamps = [

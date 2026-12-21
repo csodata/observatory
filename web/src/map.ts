@@ -1713,6 +1713,10 @@ export class ObservatoryMap {
     });
   }
 
+  hasReach(lid: string | null | undefined): boolean {
+    return Boolean(lid && this.riverByLid.has(lid));
+  }
+
   focusReach(lid: string, fly = true): RiverReachFeature | null {
     const feat = this.riverByLid.get(lid) ?? null;
     if (!feat) return null;
