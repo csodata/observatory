@@ -1,6 +1,6 @@
 import { renderBarChartSvg, wireChartInteractivity } from "./charts";
 import { copyCitation, downloadEntitySummaryCardPng, downloadSvgChartAsPng } from "./exportUtils";
-import { COMPANY_LABELS, STATUS_META, escapeHtml } from "./format";
+import { COMPANY_LABELS, STATUS_META, escapeHtml, formatRelativeAge, formatUkDateTime } from "./format";
 import { explainBtn } from "./popover";
 import { renderSortableTable } from "./table";
 import type {
@@ -55,11 +55,55 @@ function matchOutfallsForEntity(
   });
 }
 
+/** Plain current-status summary that leads a place page (T1.1, T1.2). */
+function renderPlaceNow(e: EntitySummary, observedAtIso: string | null): string {
+  const n = e.assets;
+  const monitors = (k: number) => `${k.toLocaleString()} ${k === 1 ? "monitor" : "monitors"}`;
+  const tone =
+    e.discharging > 0 ? "discharging" : e.recent_48h > 0 ? "recent_48h" : "not_discharging";
+  const lead =
+    n === 1
+      ? e.discharging > 0
+        ? "Its one monitor is discharging"
+        : e.recent_48h > 0
+          ? "Its one monitor stopped discharging in the last 48 h"
+          : e.offline > 0
+            ? "Its one monitor is offline"
+            : "Its one monitor is not discharging"
+      : e.discharging > 0
+      ? `${e.discharging.toLocaleString()} of ${monitors(n)} discharging`
+      : e.recent_48h > 0
+        ? `None of ${monitors(n)} discharging; ${e.recent_48h.toLocaleString()} stopped in the last 48 h`
+        : `None of ${monitors(n)} discharging`;
+  const parts: string[] = [];
+  if (n > 1 && e.discharging > 0 && e.recent_48h > 0) {
+    parts.push(`${e.recent_48h.toLocaleString()} more stopped in the last 48 h.`);
+  }
+  if (n > 1 && e.offline > 0) {
+    parts.push(`${e.offline.toLocaleString()} offline, status unknown.`);
+  }
+  if (e.discharging < n) {
+    parts.push("Not discharging does not mean the water is safe.");
+  }
+  if (e.kind === "beach" || e.kind === "shellfish") {
+    parts.push("Counts monitors that discharge directly to this water, not those upstream.");
+  }
+  const when = observedAtIso
+    ? `<span class="place-now-when"><span class="tier-tag">Observed</span> At the latest observation, ${escapeHtml(formatUkDateTime(observedAtIso))} (${escapeHtml(formatRelativeAge(observedAtIso))}).</span>`
+    : "";
+  return `<section class="drawer-now drawer-now-${tone} place-now" aria-label="Right now">
+      <p class="drawer-now-lead">${escapeHtml(lead)}</p>
+      <p class="drawer-now-sub">${escapeHtml(parts.join(" "))} ${when}</p>
+    </section>`;
+}
+
 export function renderPlacesView(opts: {
   root: HTMLElement;
   bundle: EntityIndexBundle;
   outfalls: OutfallGeoJSON | null;
   outfallsStatus?: "ready" | "loading" | "failed";
+  /** Time of the latest poll, for the "Right now" block. Read at render time. */
+  getObservedAtIso?: () => string | null;
   state: PlacesViewState;
   onChange: (next: PlacesViewState) => void;
   onShowOnMap: (entity: EntitySummary) => void;
@@ -148,6 +192,8 @@ export function renderPlacesView(opts: {
             </div>
           </div>
 
+          ${renderPlaceNow(selected, opts.getObservedAtIso?.() ?? null)}
+
           <div class="kpi-strip">
             <div class="kpi">
               <div class="kpi-label">Hours per monitor</div>
@@ -158,16 +204,6 @@ export function renderPlacesView(opts: {
               <div class="kpi-label">Total spill hours</div>
               <div class="kpi-value">${selected.latest_hours.toLocaleString()} h</div>
               <div class="kpi-sub">${selected.latest_spills.toLocaleString()} counted 12/24h spills</div>
-            </div>
-            <div class="kpi">
-              <div class="kpi-label">Discharging now</div>
-              <div class="kpi-value">${selected.discharging.toLocaleString()}</div>
-              <div class="kpi-sub"><span class="tier-tag">Observed</span> ${selected.recent_48h.toLocaleString()} recent &le;48 h</div>
-            </div>
-            <div class="kpi">
-              <div class="kpi-label">Offline now</div>
-              <div class="kpi-value">${selected.offline.toLocaleString()}</div>
-              <div class="kpi-sub">of ${selected.assets.toLocaleString()} monitors</div>
             </div>
             <div class="kpi">
               <div class="kpi-label">Low / zero reporting ${explainBtn("entity_reporting_gaps")}</div>
@@ -228,7 +264,7 @@ export function renderPlacesView(opts: {
         <div class="table-card">
           <div class="card-head">
             <h2>Monitors in ${escapeHtml(selected.name)}${outfallsStatus === "ready" ? ` (${entityOutfalls.length.toLocaleString()})` : ""}</h2>
-            <span class="card-hint">Select a row to inspect on the live map</span>
+            <span class="card-hint">Select a monitor to open its page</span>
           </div>
           <div id="entity-outfalls-table"></div>
         </div>
@@ -318,7 +354,7 @@ export function renderPlacesView(opts: {
                 ? "Monitor list could not be loaded. Refresh to try again."
                 : "No live monitors matched for this area.",
           onRowClick: (f) => onInspectOutfall(f.properties.u),
-          rowTitle: (f) => `Inspect ${f.properties.n} on the live map`,
+          rowTitle: (f) => `Open the ${f.properties.n} monitor page`,
           columns: [
             {
               key: "name",

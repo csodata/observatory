@@ -7,7 +7,17 @@ import type {
   TracerMode,
 } from "./types";
 
-export type TabId = "overview" | "live" | "places" | "forensics" | "trends" | "reaudit" | "coastal" | "methods";
+export type TabId =
+  | "overview"
+  | "live"
+  | "places"
+  | "forensics"
+  | "trends"
+  | "reaudit"
+  | "coastal"
+  | "methods"
+  | "monitor"
+  | "company";
 export type TrendsNorm = "totals" | "per_monitor";
 export type TrendsMetric = "hours" | "spills";
 export type ReauditMode = "onset" | "active_under24" | "not_genuine";
@@ -64,6 +74,12 @@ export interface MethodsUrlState {
   section?: string;
 }
 
+/** Monitor (#monitor?id=<uid>) and company (#company?id=<slug>) profiles. */
+export interface ProfileUrlState {
+  monitor?: string;
+  company?: string;
+}
+
 export interface PlacesUrlState {
   kind: EntityKind;
   slug?: string;
@@ -78,6 +94,7 @@ export interface ParsedRoute {
   reaudit: ReauditUrlState;
   coastal: CoastalUrlState;
   methods: MethodsUrlState;
+  profile: ProfileUrlState;
 }
 
 export interface FullRouteState {
@@ -87,6 +104,7 @@ export interface FullRouteState {
   reaudit: ReauditUrlState;
   coastal: CoastalUrlState;
   methods: MethodsUrlState;
+  profile?: ProfileUrlState;
 }
 
 export const VALID_TABS = new Set<TabId>([
@@ -98,6 +116,8 @@ export const VALID_TABS = new Set<TabId>([
   "reaudit",
   "coastal",
   "methods",
+  "monitor",
+  "company",
 ]);
 
 export const VALID_ENTITY_KINDS = new Set<EntityKind>([
@@ -300,6 +320,7 @@ export function parseRoute(hash: string): ParsedRoute {
   const reaudit = createDefaultReauditState();
   const coastal = createDefaultCoastalState();
   const methods = createDefaultMethodsState();
+  const profile: ProfileUrlState = {};
 
   // Friendly #entity/<kind>/<slug> redirect support; bare root lands on #overview
   let tab: TabId = VALID_TABS.has(tabPart as TabId) ? (tabPart as TabId) : "overview";
@@ -442,9 +463,15 @@ export function parseRoute(hash: string): ParsedRoute {
     if (section && /^[a-zA-Z0-9_-]+$/.test(section)) {
       methods.section = section;
     }
+  } else if (tab === "monitor" || tab === "company") {
+    const id = params.get("id")?.trim();
+    if (id && id.length <= 200) {
+      if (tab === "monitor") profile.monitor = id;
+      else if (/^[a-z_]+$/.test(id)) profile.company = id;
+    }
   }
 
-  return { tab, live, places, trends, reaudit, coastal, methods };
+  return { tab, live, places, trends, reaudit, coastal, methods, profile };
 }
 
 export function serializeRoute(tab: TabId, state: FullRouteState): string {
@@ -543,6 +570,10 @@ export function serializeRoute(tab: TabId, state: FullRouteState): string {
     if (state.coastal.mode !== "compare") qs.set("mode", state.coastal.mode);
   } else if (tab === "methods") {
     if (state.methods.section) qs.set("section", state.methods.section);
+  } else if (tab === "monitor") {
+    if (state.profile?.monitor) qs.set("id", state.profile.monitor);
+  } else if (tab === "company") {
+    if (state.profile?.company) qs.set("id", state.profile.company);
   }
 
   const str = qs.toString();

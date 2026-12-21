@@ -1707,6 +1707,34 @@ export class ObservatoryMap {
     src.setData({ type: "FeatureCollection", features } as unknown as GeoJSON.GeoJSON);
   }
 
+  /**
+   * Keep an outfall visible above a bottom overlay such as the mobile sheet.
+   * Sets bottom camera padding so later moves respect the sheet; pass 0 to clear.
+   */
+  keepPointAboveInset(uid: string | null, insetPx: number): void {
+    const bottom = Math.max(0, Math.round(insetPx));
+    const padding = { top: 0, right: 0, left: 0, bottom };
+    const feat = uid ? this.byUid.get(uid) : undefined;
+    if (!feat || bottom === 0) {
+      if (this.map.getPadding().bottom !== bottom) {
+        this.map.easeTo({ padding, duration: this.motionDuration(250) });
+      }
+      return;
+    }
+    const coords = feat.geometry.coordinates as [number, number];
+    const pt = this.map.project(coords);
+    const h = this.map.getContainer().clientHeight;
+    const margin = 32;
+    // A camera move in flight (deep link, search, focusOutfall) is replaced by
+    // this ease, so always recentre then; otherwise only when the sheet hides it.
+    const hidden = this.map.isMoving() || pt.y > h - bottom - margin || pt.y < margin;
+    this.map.easeTo({
+      padding,
+      ...(hidden ? { center: coords } : {}),
+      duration: this.motionDuration(300),
+    });
+  }
+
   focusOutfall(uid: string, fly = true): OutfallFeature | null {
     const feat = this.byUid.get(uid) ?? null;
     if (!feat) return null;

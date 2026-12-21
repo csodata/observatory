@@ -37,6 +37,7 @@ export interface OverviewRenderOptions {
   onPrefetchLive: () => void;
   onOpenTab: (tab: TabId) => void;
   onOpenEntity: (kind: EntityKind, slug: string) => void;
+  onOpenCompany: (company: string) => void;
   onOpenNotableEvent: (ev: NotableEvent) => void;
 }
 
@@ -327,7 +328,7 @@ export function renderOverview(opts: OverviewRenderOptions): void {
         <div class="card-head">
           <div>
             <h2 id="ov-company-heading">Live coverage across all 11 UK water companies</h2>
-            <p class="overview-section-sub">Current monitor counts from the latest snapshot. Select a row to filter and zoom the live map.</p>
+            <p class="overview-section-sub">Current monitor counts from the latest snapshot. Select a company for its profile, or Map to see it on the live map.</p>
           </div>
           <button type="button" class="btn-ghost btn-sm" id="ov-company-open-map">View all on map</button>
         </div>
@@ -401,8 +402,8 @@ export function renderOverview(opts: OverviewRenderOptions): void {
     renderSortableTable<CompanySummary>(compEl, {
       rows: stats.companies,
       initialSort: { key: "discharging", dir: "desc" },
-      rowTitle: (c) => `Open live map filtered to ${COMPANY_LABELS[c.company] ?? c.company}`,
-      onRowClick: (c) => onOpenLive({ company: c.company }),
+      rowTitle: (c) => `Open the ${COMPANY_LABELS[c.company] ?? c.company} profile`,
+      onRowClick: (c) => opts.onOpenCompany(c.company),
       columns: [
         {
           key: "company",
@@ -478,10 +479,22 @@ export function renderOverview(opts: OverviewRenderOptions): void {
           label: "Map",
           align: "right",
           sortValue: () => 0,
-          render: () => `<span class="btn-ghost btn-xs">View</span>`,
+          render: (c) =>
+            `<button type="button" class="btn-ghost btn-xs overview-company-map" data-company="${escapeHtml(c.company)}" aria-label="Show ${escapeHtml(COMPANY_LABELS[c.company] ?? c.company)} on the live map">Map</button>`,
         },
       ],
     });
+    // The Map button opens the live map; the rest of the row opens the profile.
+    compEl.addEventListener(
+      "click",
+      (e) => {
+        const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(".overview-company-map");
+        if (!btn) return;
+        e.stopPropagation();
+        onOpenLive({ company: btn.dataset.company });
+      },
+      true
+    );
   } else if (compEl) {
     compEl.innerHTML = `<p class="muted-inline">Loading company monitor counts…</p>`;
   }

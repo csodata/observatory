@@ -1688,6 +1688,79 @@ body {
   font-size: 0.82rem;
 }
 
+/* Monitor popup: the current status leads, then where it goes, then the record. */
+.drawer-now {
+  margin: 0.2rem 0 0.75rem;
+  padding: 0.55rem 0.7rem;
+  border-left: 3px solid var(--status-idle);
+  background: var(--surface-2);
+  border-radius: 0 6px 6px 0;
+}
+.drawer-now-discharging { border-left-color: var(--red); }
+.drawer-now-recent_48h { border-left-color: var(--amber); }
+.drawer-now-offline { border-left-color: var(--purple); border-left-style: dashed; }
+
+.drawer-now-lead {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--text);
+}
+.drawer-now-sub {
+  margin: 0.2rem 0 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.place-now {
+  margin: 0.6rem 0 0.8rem;
+}
+.place-now .drawer-now-lead {
+  font-size: 1.05rem;
+}
+.place-now-when {
+  display: block;
+  margin-top: 0.25rem;
+}
+
+.drawer-stale-note {
+  display: block;
+  margin-top: 0.25rem;
+  color: var(--text);
+}
+
+.drawer-section-head {
+  margin: 0.8rem 0 0.3rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.drawer-more {
+  margin-top: 0.8rem;
+  border-top: 1px solid var(--border);
+  padding-top: 0.5rem;
+}
+.drawer-more > summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 600;
+  min-height: 24px;
+  display: list-item;
+}
+.drawer-more > summary .muted-inline {
+  font-weight: 400;
+  margin-left: 0.35rem;
+}
+.drawer-more[open] > summary {
+  margin-bottom: 0.4rem;
+}
+
+/* Expand control is only used for the mobile bottom sheet. */
+.drawer-expand {
+  display: none;
+}
+
 .badge {
   display: inline-block;
   padding: 0.2rem 0.55rem;
@@ -2256,13 +2329,26 @@ a {
     min-height: 320px;
     max-height: 480px;
   }
+  /* Bottom sheet: a peek height that shows the status and keeps the selected
+     marker visible above it (see ObservatoryMap.keepPointAboveInset). */
   .drawer {
     top: auto;
     left: 8px;
     right: 8px;
     bottom: 8px;
     width: auto;
-    max-height: 56%;
+    max-height: 44%;
+    transition: max-height 0.2s ease;
+  }
+  .drawer.is-expanded {
+    max-height: calc(100% - 16px);
+  }
+  .drawer-expand {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    margin-left: auto;
+    margin-right: 0.35rem;
   }
   .filter-meta {
     margin-left: 0;
@@ -3021,4 +3107,41 @@ input[type="search"] {
   font-size: 0.95rem;
   font-weight: 600;
   color: var(--text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drawer {
+    transition: none;
+  }
+}
+
+/* Monitor and company profile pages */
+.profile-title {
+  margin: 0.4rem 0 0;
+}
+.profile-sub {
+  margin: 0.2rem 0 0;
+}
+.profile-h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+.profile-section-head {
+  margin: 1rem 0 0.4rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.profile-table {
+  width: 100%;
+  font-size: 0.88rem;
+}
+.profile-table th {
+  width: 38%;
+  text-align: left;
+  font-weight: 500;
+  color: var(--muted);
+}
+.profile-card .place-now {
+  margin-top: 0.8rem;
 }

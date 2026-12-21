@@ -32,6 +32,13 @@ import {
   ledgerCoverage,
 } from "./format";
 import { renderPlacesView } from "./entities";
+import {
+  monitorNowHtml,
+  renderCompanyProfile,
+  renderMonitorProfile,
+  STALE_OBSERVATION_MS,
+  type ProfileCallbacks,
+} from "./profiles";
 import { renderOverview } from "./overview";
 import { copyCitation, downloadSvgChartAsPng } from "./exportUtils";
 import { ObservatoryMap, type FilterResult } from "./map";
@@ -96,6 +103,7 @@ import {
   type LiveUrlState,
   type MethodsUrlState,
   type PlacesUrlState,
+  type ProfileUrlState,
   type ReauditMode,
   type ReauditUrlState,
   type TabId,
@@ -160,6 +168,9 @@ let trendsState: TrendsUrlState = createDefaultTrendsState();
 let reauditState: ReauditUrlState = createDefaultReauditState();
 let coastalState: CoastalUrlState = createDefaultCoastalState();
 let methodsState: MethodsUrlState = createDefaultMethodsState();
+let profileState: ProfileUrlState = {};
+let openMonitorProfileFn: ((uid: string) => void) | null = null;
+let openCompanyProfileFn: ((company: string) => void) | null = null;
 
 let liveStateGetter: (() => LiveUrlState) | null = null;
 let applyLiveRouteFn: ((live: LiveUrlState) => void) | null = null;
@@ -179,6 +190,7 @@ function getCurrentHash(): string {
     reaudit: reauditState,
     coastal: coastalState,
     methods: methodsState,
+    profile: profileState,
   });
 }
 
@@ -198,7 +210,10 @@ function replaceHashNow(): void {
 }
 
 function scheduleUrlSync(immediate = false): void {
-  if (bootHydrating) return;
+  // bootHydrating guards the live map while it restores its state from the
+  // URL. It stays set until the map has loaded, which may never happen on a
+  // visit that only uses other views, so it must not block their URL updates.
+  if (bootHydrating && activeTab === "live") return;
   if (urlSyncTimer !== null) {
     window.clearTimeout(urlSyncTimer);
     urlSyncTimer = null;
@@ -367,14 +382,46 @@ function formatLiveDurationSec(startIso: string | null | undefined): string | nu
   return `${m} min ${s} s`;
 }
 
+const mobileSheetMq = window.matchMedia("(max-width: 768px)");
+
+/** On narrow screens the drawer is a bottom sheet: keep the marker above it. */
+function syncDrawerSheet(uid: string | null): void {
+  const drawer = document.getElementById("drawer");
+  if (!drawer || !mapInstance) return;
+  if (!mobileSheetMq.matches || drawer.classList.contains("hidden") || !uid) {
+    mapInstance.keepPointAboveInset(null, 0);
+    return;
+  }
+  requestAnimationFrame(() => {
+    mapInstance?.keepPointAboveInset(uid, drawer.offsetHeight + 8);
+  });
+}
+
+function wireDrawerExpand(uid: string): void {
+  const drawer = document.getElementById("drawer");
+  const btn = document.getElementById("drawer-expand");
+  if (!drawer || !btn) return;
+  drawer.classList.remove("is-expanded");
+  btn.addEventListener("click", () => {
+    const expanded = drawer.classList.toggle("is-expanded");
+    btn.setAttribute("aria-expanded", String(expanded));
+    btn.textContent = expanded ? "Less" : "More";
+    drawer.scrollTop = 0;
+    // An expanded sheet covers the map by choice; only keep the marker clear when collapsed.
+    if (!expanded) syncDrawerSheet(uid);
+  });
+}
+
 function closeDrawer(): void {
   const drawer = document.getElementById("drawer");
   if (!drawer) return;
   stopDrawerTimer();
+  drawer.classList.remove("is-expanded");
   drawerOverlapping = [];
   selectedOutfallUid = null;
   selectedReachLid = null;
   drawer.classList.add("hidden");
+  mapInstance?.keepPointAboveInset(null, 0);
   mapInstance?.clearSelection();
   scheduleUrlSync(true);
 }
@@ -410,43 +457,63 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
 
   const receptorLabel = props.rc ? RECEPTOR_LABELS[props.rc] ?? props.rc : null;
   const mouthLoad = props.bs ? riverMouthById.get(props.bs) : undefined;
+  const receivingWaterRow = `<tr><th>Receiving water</th><td>${
+    props.lk && mapInstance?.hasReach(props.lk)
+      ? `<button type="button" class="popover-link" id="drawer-receiving-water" aria-label="Show ${escapeHtml(props.rn ?? props.w)} on the map, the river reach this outfall is routed to">${escapeHtml(props.w)}</button>`
+      : escapeHtml(props.w)
+  }${props.crw && props.crw.toLowerCase() !== props.w.toLowerCase() ? ` <span class="muted-inline">(permit: ${escapeHtml(props.crw)})</span>` : ""}</td></tr>`;
+  const receptorRow = receptorLabel
+    ? `<tr><th>Water type ${explainBtn("hydro_receptors")}</th><td>${escapeHtml(receptorLabel)}</td></tr>`
+    : "";
   const receptorRows = [
-    receptorLabel
-      ? `<tr><th>Receptor ${explainBtn("hydro_receptors")}</th><td>${escapeHtml(receptorLabel)}</td></tr>`
-      : "",
     props.rn
-      ? `<tr><th>Snapped River ${explainBtn("river_transport_model")}</th><td>${escapeHtml(props.rn)}${props.rk !== null && props.rk !== undefined ? ` <span class="muted-inline">(${props.rk.toFixed(1)} km${props.th !== null && props.th !== undefined ? `, ~${props.th.toFixed(1)}h` : ""} to sea)</span>` : ""}</td></tr>`
+      ? `<tr><th>River routing ${explainBtn("river_transport_model")}</th><td>${escapeHtml(props.rn)}${props.rk !== null && props.rk !== undefined ? ` <span class="muted-inline">(${props.rk.toFixed(1)} km${props.th !== null && props.th !== undefined ? `, ~${props.th.toFixed(1)}h` : ""} to sea)</span>` : ""}</td></tr>`
       : "",
     mouthLoad
       ? `<tr><th>72 h mouth load ${explainBtn("coastal_plume_model")}</th><td><span class="tier-tag">Model estimate</span> ${mouthLoad.total_pers_dose.toFixed(1)} relative CSO-hour index <span class="muted-inline">(${mouthLoad.max_spillers} peak active spill${mouthLoad.max_spillers === 1 ? "" : "s"} in basin)</span></td></tr>`
       : "",
     !props.bw && !props.sf && props.dbw
-      ? `<tr><th>Feeds Bathing/Shellfish ${explainBtn("coastal_upstream_range")}</th><td>${escapeHtml(props.dbw)}${props.dmk !== null && props.dmk !== undefined ? ` <span class="muted-inline">(mouth ${props.dmk.toFixed(1)} km)</span>` : ""}</td></tr>`
+      ? `<tr><th>Feeds bathing or shellfish water ${explainBtn("coastal_upstream_range")}</th><td>${escapeHtml(props.dbw)}${props.dmk !== null && props.dmk !== undefined ? ` <span class="muted-inline">(mouth ${props.dmk.toFixed(1)} km)</span>` : ""}</td></tr>`
       : "",
     props.bw
-      ? `<tr><th>Bathing Water</th><td><button type="button" class="popover-link drawer-entity-link" data-ekind="beach" data-ename="${escapeHtml(props.bw)}">${escapeHtml(props.bw)}</button></td></tr>`
+      ? `<tr><th>Bathing water</th><td><button type="button" class="popover-link drawer-entity-link" data-ekind="beach" data-ename="${escapeHtml(props.bw)}">${escapeHtml(props.bw)}</button></td></tr>`
       : "",
     props.sf
-      ? `<tr><th>Shellfish Water</th><td><button type="button" class="popover-link drawer-entity-link" data-ekind="shellfish" data-ename="${escapeHtml(props.sf)}">${escapeHtml(props.sf)}</button></td></tr>`
-      : "",
-    weatherLabel
-      ? `<tr><th>Weather Class ${explainBtn("weather_attribution")}</th><td><span class="weather-pill weather-${escapeHtml(props.wc)}">${escapeHtml(weatherLabel)}</span></td></tr>`
-      : "",
-    props.tc !== undefined && props.tc !== null
-      ? `<tr><th>M2 Tidal Cycles ${explainBtn("m2_tidal_cycle")}</th><td>${escapeHtml(props.tc)} cycles (~12.42h ea)</td></tr>`
+      ? `<tr><th>Shellfish water</th><td><button type="button" class="popover-link drawer-entity-link" data-ekind="shellfish" data-ename="${escapeHtml(props.sf)}">${escapeHtml(props.sf)}</button></td></tr>`
       : "",
   ].join("");
 
-  const liveTickAnchor = props.s === "discharging" ? props.ls ?? props.ss : props.s === "offline" ? props.ss : null;
-  const initialTick = liveTickAnchor ? formatLiveDurationSec(liveTickAnchor) : null;
+  // Weather class and tidal cycles describe the latest reconstructed event,
+  // which may not be the discharge in progress.
+  const latestEventRows = [
+    weatherLabel
+      ? `<tr><th>Weather class ${explainBtn("weather_attribution")}</th><td><span class="weather-pill weather-${escapeHtml(props.wc)}">${escapeHtml(weatherLabel)}</span></td></tr>`
+      : "",
+    props.tc !== undefined && props.tc !== null
+      ? `<tr><th>M2 tidal cycles ${explainBtn("m2_tidal_cycle")}</th><td>${escapeHtml(props.tc)} cycles (about 12.42 h each)${props.s === "discharging" ? ` <span class="muted-inline">(up to when the event was last reconstructed)</span>` : ""}</td></tr>`
+      : "",
+  ].join("");
 
-  const startTxt = props.ls
-    ? `${escapeHtml(formatUkDateTime(props.ls))}${props.s === "discharging" && (initialTick || elapsed) ? ` <span class="muted-inline">(ongoing <span id="drawer-live-elapsed">${escapeHtml(initialTick ?? elapsed ?? "")}</span>)</span>` : ""}`
-    : "&mdash;";
-  const stopTxt = props.le
-    ? `${escapeHtml(formatUkDateTime(props.le))}${props.s !== "discharging" && elapsed ? ` <span class="muted-inline">(${escapeHtml(elapsed)} duration)</span>` : ""}`
-    : "&mdash;";
+  // A live counter is only honest while the data is fresh. When the latest
+  // observation is old, durations run to that observation, not to now.
+  const observedIso = loadedSummaryStats?.observed_at_utc ?? null;
+  const observedStale =
+    observedIso !== null && Date.now() - new Date(observedIso).getTime() > STALE_OBSERVATION_MS;
+  const tickAnchor = props.s === "discharging" ? props.ls ?? props.ss : props.s === "offline" ? props.ss : null;
+  const liveTickAnchor = observedStale ? null : tickAnchor;
+  const initialTick = liveTickAnchor
+    ? formatLiveDurationSec(liveTickAnchor)
+    : tickAnchor && observedIso
+      ? formatElapsedBetween(tickAnchor, observedIso)
+      : null;
+
   const statusSinceTxt = `${escapeHtml(formatUkDateTime(props.ss))}${props.s === "offline" && initialTick ? ` <span class="muted-inline">(offline <span id="drawer-live-elapsed">${escapeHtml(initialTick)}</span>)</span>` : ""}`;
+
+  const nowHtml = monitorNowHtml(props, {
+    durationHtml: `<span id="drawer-live-elapsed">${escapeHtml(initialTick ?? elapsed ?? "")}</span>`,
+    observedIso,
+    stale: observedStale,
+  });
 
   const ppRow =
     props.pp_h && props.pp_h > 0
@@ -473,7 +540,7 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
       : "";
 
   const vintageRow = props.cl
-    ? `<tr><th>EDM Vintage ${explainBtn("edm_vintage")}</th><td>${escapeHtml(props.cl)}${props.cc && VINTAGE_COHORT_LABELS[props.cc] ? ` <span class="muted-inline">(${escapeHtml(VINTAGE_COHORT_LABELS[props.cc])})</span>` : ""}</td></tr>`
+    ? `<tr><th>Monitor installed ${explainBtn("edm_vintage")}</th><td>${escapeHtml(props.cl)}${props.cc && VINTAGE_COHORT_LABELS[props.cc] ? ` <span class="muted-inline">(${escapeHtml(VINTAGE_COHORT_LABELS[props.cc])})</span>` : ""}</td></tr>`
     : "";
 
   const faultRow =
@@ -484,20 +551,23 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
   const sensorLabel = props.st ? SENSOR_TYPE_LABELS[props.st] ?? props.st : null;
   const sensorDetail = [props.smf, props.smd].filter(Boolean).join(" ");
   const sensorRow = sensorLabel
-    ? `<tr><th>Sensor Hardware ${explainBtn("sensor_hardware_eir")}</th><td>${escapeHtml(sensorLabel)}${sensorDetail ? ` <span class="muted-inline">(${escapeHtml(sensorDetail)})</span>` : ""}${props.sm ? ` &middot; <span class="muted-inline">${escapeHtml(props.sm)}</span>` : ""}</td></tr>`
-    : `<tr><th>Sensor Hardware ${explainBtn("sensor_hardware_eir")}</th><td><span class="muted-inline">Undisclosed (EIR required)</span></td></tr>`;
+    ? `<tr><th>Sensor hardware ${explainBtn("sensor_hardware_eir")}</th><td>${escapeHtml(sensorLabel)}${sensorDetail ? ` <span class="muted-inline">(${escapeHtml(sensorDetail)})</span>` : ""}${props.sm ? ` &middot; <span class="muted-inline">${escapeHtml(props.sm)}</span>` : ""}</td></tr>`
+    : `<tr><th>Sensor hardware ${explainBtn("sensor_hardware_eir")}</th><td><span class="muted-inline">Undisclosed (EIR required)</span></td></tr>`;
 
   drawer.innerHTML = `
     <div class="drawer-head">
       <span class="badge ${escapeHtml(props.s)}">${escapeHtml(statusInfo.label)}</span>
+      <button type="button" class="btn-ghost btn-xs drawer-expand" id="drawer-expand" aria-expanded="false" aria-controls="drawer">More</button>
       <button type="button" class="drawer-close" id="drawer-close" aria-label="Close outfall details">&times;</button>
     </div>
     ${overlapHtml}
     <h3 class="drawer-title">${escapeHtml(props.n)}</h3>
     <p class="drawer-sub">
-      ${escapeHtml(COMPANY_LABELS[props.c] ?? props.c)} &middot; ID: <code>${escapeHtml(props.id)}</code>
+      <button type="button" class="popover-link" id="drawer-company-link">${escapeHtml(COMPANY_LABELS[props.c] ?? props.c)}</button> &middot; ID: <code>${escapeHtml(props.id)}</code>
     </p>
+    <div class="drawer-now drawer-now-${escapeHtml(props.s)}" aria-live="polite">${nowHtml}</div>
     <div class="drawer-actions">
+      <button type="button" class="btn-primary btn-sm" id="drawer-open-profile">Monitor page</button>
       <button type="button" class="btn-ghost btn-sm" id="drawer-zoom">Zoom in</button>
       ${props.lk ? `<button type="button" class="btn-ghost btn-sm" id="drawer-trace">Trace to sea</button>` : ""}
       <button type="button" class="btn-ghost btn-sm" id="drawer-copy-link">Copy link</button>
@@ -509,33 +579,52 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
       <button type="button" class="drawer-tab" role="tab" aria-selected="false" data-dtab="offline">Offline history</button>
     </div>
     <div id="drawer-tab-overview">
+      <h4 class="drawer-section-head">Where it discharges</h4>
       <table class="drawer-table">
-        <tr><th>Receiving Water</th><td>${
-          props.lk && mapInstance?.hasReach(props.lk)
-            ? `<button type="button" class="popover-link" id="drawer-receiving-water" aria-label="Show ${escapeHtml(props.rn ?? props.w)} on the map, the river reach this outfall is routed to">${escapeHtml(props.w)}</button>`
-            : escapeHtml(props.w)
-        }${props.crw && props.crw.toLowerCase() !== props.w.toLowerCase() ? ` <span class="muted-inline">(permit: ${escapeHtml(props.crw)})</span>` : ""}</td></tr>
-        <tr><th>Permit ${explainBtn("dwf_consent")}</th><td>${escapeHtml(props.p ?? "Not matched")}${props.dwf ? ` <span class="tier-tag tier-tag-reported">Reported</span> <span class="muted-inline">DWF ${props.dwf.toLocaleString()} m&sup3;/d</span>` : ""}</td></tr>
-        ${props.fft || props.stk || (props.uv !== undefined && props.uv !== null) ? `<tr><th>WwTW capacity</th><td><span class="tier-tag tier-tag-reported">Reported</span> ${props.fft ? `FFT ${props.fft.toLocaleString()} L/s` : "FFT &mdash;"}${props.stk ? ` &middot; Tank ${props.stk.toLocaleString()} m&sup3;` : ""}${props.uv !== undefined && props.uv !== null ? ` &middot; UV ${props.uv ? "Yes" : "No"}` : ""}</td></tr>` : ""}
-        ${props.cdm !== undefined && props.cdm !== null && props.cdm > 500 ? `<tr><th>Permit coord delta ${explainBtn("consent_coord_discrepancy")}</th><td><span class="tier-tag">Derived</span> ${Math.round(props.cdm).toLocaleString()} m from permit NGR</td></tr>` : ""}
-        ${props.at ? `<tr><th>Asset Type</th><td>${escapeHtml(props.at)}</td></tr>` : ""}
-        ${props.co ? `<tr><th>Constituency</th><td><button type="button" class="popover-link drawer-entity-link" data-ekind="constituency" data-ename="${escapeHtml(props.co)}">${escapeHtml(props.co)}</button></td></tr>` : ""}
-        ${props.scn ? `<tr><th>Senedd Constituency</th><td><button type="button" class="popover-link drawer-entity-link" data-ekind="senedd" data-ename="${escapeHtml(props.scn)}">${escapeHtml(props.scn)}</button></td></tr>` : ""}
-        ${props.ao?.length ? `<tr><th>AONB / Landscape ${explainBtn("aonb_protected_landscape")}</th><td>${props.ao.map((a) => `<button type="button" class="popover-link drawer-entity-link" data-ekind="aonb" data-ename="${escapeHtml(a)}">${escapeHtml(a)}</button>`).join(", ")}</td></tr>` : ""}
+        ${receivingWaterRow}
+        ${receptorRows}
+        ${receptorRow}
+      </table>
+
+      <h4 class="drawer-section-head">Record</h4>
+      <table class="drawer-table">
         ${eaBlock}
         ${ppRow}
-        ${vintageRow}
-        ${faultRow}
-        ${sensorRow}
-        ${receptorRows}
-        <tr><th>Latest Start</th><td>${startTxt}</td></tr>
-        <tr><th>Latest Stop</th><td>${stopTxt}</td></tr>
-        <tr><th>Status Since</th><td>${statusSinceTxt}</td></tr>
+        ${props.co ? `<tr><th>Constituency</th><td><button type="button" class="popover-link drawer-entity-link" data-ekind="constituency" data-ename="${escapeHtml(props.co)}">${escapeHtml(props.co)}</button></td></tr>` : ""}
+        ${props.scn ? `<tr><th>Senedd constituency</th><td><button type="button" class="popover-link drawer-entity-link" data-ekind="senedd" data-ename="${escapeHtml(props.scn)}">${escapeHtml(props.scn)}</button></td></tr>` : ""}
+        ${props.ao?.length ? `<tr><th>AONB / landscape ${explainBtn("aonb_protected_landscape")}</th><td>${props.ao.map((a) => `<button type="button" class="popover-link drawer-entity-link" data-ekind="aonb" data-ename="${escapeHtml(a)}">${escapeHtml(a)}</button>`).join(", ")}</td></tr>` : ""}
       </table>
+
+      ${latestEventRows ? `<h4 class="drawer-section-head">Latest recorded event</h4>
+      <table class="drawer-table">
+        <tr><th>Started</th><td>${props.ls ? escapeHtml(formatUkDateTime(props.ls)) : "&mdash;"}</td></tr>
+        <tr><th>Stopped</th><td>${props.le ? escapeHtml(formatUkDateTime(props.le)) : props.s === "discharging" ? "Ongoing" : "&mdash;"}</td></tr>
+        ${latestEventRows}
+      </table>` : ""}
+
+      <details class="drawer-more">
+        <summary>Technical detail <span class="muted-inline">Permit, capacity, monitor hardware</span></summary>
+        <table class="drawer-table">
+          <tr><th>Permit ${explainBtn("dwf_consent")}</th><td>${escapeHtml(props.p ?? "Not matched")}${props.dwf ? ` <span class="tier-tag tier-tag-reported">Reported</span> <span class="muted-inline">DWF ${props.dwf.toLocaleString()} m&sup3;/d</span>` : ""}</td></tr>
+          ${props.fft || props.stk || (props.uv !== undefined && props.uv !== null) ? `<tr><th>WwTW capacity</th><td><span class="tier-tag tier-tag-reported">Reported</span> ${props.fft ? `FFT ${props.fft.toLocaleString()} L/s` : "FFT &mdash;"}${props.stk ? ` &middot; Tank ${props.stk.toLocaleString()} m&sup3;` : ""}${props.uv !== undefined && props.uv !== null ? ` &middot; UV ${props.uv ? "Yes" : "No"}` : ""}</td></tr>` : ""}
+          ${props.cdm !== undefined && props.cdm !== null && props.cdm > 500 ? `<tr><th>Distance from permit location ${explainBtn("consent_coord_discrepancy")}</th><td><span class="tier-tag">Derived</span> ${Math.round(props.cdm).toLocaleString()} m from permit grid reference</td></tr>` : ""}
+          ${props.at ? `<tr><th>Asset type</th><td>${escapeHtml(props.at)}</td></tr>` : ""}
+          ${vintageRow}
+          ${faultRow}
+          ${sensorRow}
+          <tr><th>Status since</th><td>${statusSinceTxt}</td></tr>
+          <tr><th>Feed ID</th><td><code>${escapeHtml(props.id)}</code></td></tr>
+        </table>
+      </details>
     </div>
     <div id="drawer-tab-spills" class="hidden"></div>
     <div id="drawer-tab-offline" class="hidden"></div>
   `;
+
+  wireDrawerExpand(props.u);
+  syncDrawerSheet(props.u);
+  document.getElementById("drawer-open-profile")?.addEventListener("click", () => openMonitorProfileFn?.(props.u));
+  document.getElementById("drawer-company-link")?.addEventListener("click", () => openCompanyProfileFn?.(props.c));
 
   if (liveTickAnchor && (props.s === "discharging" || props.s === "offline")) {
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -731,6 +820,8 @@ function renderReachDrawer(props: RiverReachProps): void {
   selectedOutfallUid = null;
   drawer.setAttribute("aria-label", "River reach details");
   drawer.classList.remove("hidden");
+  drawer.classList.remove("is-expanded");
+  mapInstance?.keepPointAboveInset(null, 0);
   mapInstance?.traceOutfallToSea(props.lid, false);
 
   const tl = loadedTimeline;
@@ -837,6 +928,8 @@ function renderProtectedWaterDrawer(props: ProtectedWaterProps): void {
   selectedReachLid = null;
   drawer.setAttribute("aria-label", "Protected water details");
   drawer.classList.remove("hidden");
+  drawer.classList.remove("is-expanded");
+  mapInstance?.keepPointAboveInset(null, 0);
 
   const kindLabel = props.kind === "bathing" ? "Designated bathing water" : "Shellfish water";
   drawer.innerHTML = `
@@ -2619,6 +2712,7 @@ async function boot(): Promise<void> {
   reauditState = initialRoute.reaudit;
   coastalState = initialRoute.coastal;
   methodsState = initialRoute.methods;
+  profileState = initialRoute.profile;
   selectedOutfallUid = initialRoute.live.outfall ?? null;
   selectedReachLid = initialRoute.live.reach ?? null;
   currentCamera = initialRoute.live.camera;
@@ -2637,8 +2731,11 @@ async function boot(): Promise<void> {
       reauditState = nextRoute.reaudit;
       coastalState = nextRoute.coastal;
       methodsState = nextRoute.methods;
+      profileState = nextRoute.profile;
       if (nextRoute.tab !== activeTab) {
         activateTab(nextRoute.tab, false);
+      } else if (nextRoute.tab === "monitor" || nextRoute.tab === "company") {
+        ensureTabDataFn?.(nextRoute.tab);
       }
       if (nextRoute.tab === "live") {
         applyLiveRouteFn?.(nextRoute.live);
@@ -2841,13 +2938,15 @@ async function boot(): Promise<void> {
               bundle,
               outfalls: loadedOutfalls,
               outfallsStatus: loadedOutfalls ? "ready" : outfallsLoadFailed ? "failed" : "loading",
+              getObservedAtIso: () =>
+                loadedSummaryStats?.observed_at_utc ?? loadedSummaryStats?.generated_at_utc ?? null,
               state: placesState,
               onChange: (next) => {
                 placesState = next;
                 scheduleUrlSync(true);
               },
               onShowOnMap: showEntityOnMap,
-              onInspectOutfall: inspectOutfall,
+              onInspectOutfall: (uid) => openMonitorProfileFn?.(uid),
             });
           };
 
@@ -2895,6 +2994,7 @@ async function boot(): Promise<void> {
         void ensureLiveMapLoaded();
       },
       onOpenTab: (tab) => activateTab(tab, true),
+      onOpenCompany: (company) => openCompanyProfileFn?.(company),
       onOpenEntity: (kind, slug) => {
         placesState = { ...placesState, kind, slug };
         activateTab("places", true);
@@ -2957,6 +3057,14 @@ async function boot(): Promise<void> {
     }
     if (tab === "places") {
       void ensureEntityIndex();
+      return;
+    }
+    if (tab === "monitor") {
+      void renderMonitorRoute();
+      return;
+    }
+    if (tab === "company") {
+      void renderCompanyRoute();
       return;
     }
     if (tab === "trends") {
@@ -3072,6 +3180,95 @@ async function boot(): Promise<void> {
     activateTab("live", true);
     void ensureLiveMapLoaded();
   };
+
+  // ── Monitor and company profiles (#monitor?id=…, #company?id=…) ──
+  const profileCallbacks: ProfileCallbacks = {
+    onShowMonitorOnMap: (uid) => inspectOutfall(uid),
+    onShowCompanyOnMap: (company) => openLiveWithOpts({ company }),
+    onOpenCompany: (company) => openCompanyProfile(company),
+    onOpenMonitor: (uid) => openMonitorProfile(uid),
+    onOpenPlace: (kind, name) => {
+      void ensureEntityIndex().then(() => openEntityViewFn?.(kind, name));
+    },
+    onCopyLink: (btn) => handleCopyLinkClick(btn),
+  };
+
+  const renderMonitorRoute = async (): Promise<void> => {
+    const root = document.getElementById("monitor-content");
+    if (!root) return;
+    const uid = profileState.monitor;
+    if (!uid) {
+      root.innerHTML = `<div class="info-card">No monitor selected. <a href="#live">Open the live map</a> and select a monitor.</div>`;
+      return;
+    }
+    root.innerHTML = `<div class="info-card">Loading monitor&hellip;</div>`;
+    try {
+      await ensureOverviewData();
+      const geo = await ensureOutfalls();
+      const feat = geo.features.find((f) => f.properties.u === uid) ?? null;
+      const shard = feat ? await loadCompanyHistoryShard(feat.properties.c) : null;
+      if (activeTab !== "monitor" || profileState.monitor !== uid) return;
+      renderMonitorProfile({
+        root,
+        uid,
+        props: feat?.properties ?? null,
+        history: shard?.assets[uid] ?? null,
+        shard,
+        stats: loadedSummaryStats,
+        observedIso: loadedSummaryStats?.observed_at_utc ?? null,
+        buildIso: loadedSummaryStats?.generated_at_utc ?? null,
+        callbacks: profileCallbacks,
+      });
+    } catch (err) {
+      console.error("Failed to load monitor profile:", err);
+      root.innerHTML = `<div class="info-card">The monitor data could not be loaded. Refresh to try again.</div>`;
+    }
+  };
+
+  const renderCompanyRoute = async (): Promise<void> => {
+    const root = document.getElementById("company-content");
+    if (!root) return;
+    const company = profileState.company;
+    if (!company) {
+      root.innerHTML = `<div class="info-card">No water company selected. <a href="#overview">Choose one from the overview</a>.</div>`;
+      return;
+    }
+    root.innerHTML = `<div class="info-card">Loading water company&hellip;</div>`;
+    try {
+      await ensureOverviewData();
+      // Outfalls only link the top-monitor rows; render without them if they fail.
+      const geo = await ensureOutfalls().catch(() => null);
+      if (activeTab !== "company" || profileState.company !== company) return;
+      renderCompanyProfile({
+        root,
+        company,
+        stats: loadedSummaryStats,
+        trends: loadedEaTrends,
+        outfalls: geo,
+        buildIso: loadedSummaryStats?.generated_at_utc ?? null,
+        callbacks: profileCallbacks,
+      });
+    } catch (err) {
+      console.error("Failed to load company profile:", err);
+      root.innerHTML = `<div class="info-card">The company data could not be loaded. Refresh to try again.</div>`;
+    }
+  };
+
+  // Profiles add a history entry (via hashchange) so Back returns to where
+  // the reader came from. Other views replace the current entry.
+  const openProfile = (tab: "monitor" | "company", id: string) => {
+    const nextHash = `#${tab}?${new URLSearchParams({ id }).toString()}`;
+    window.scrollTo({ top: 0 });
+    if (window.location.hash === nextHash) {
+      ensureTabDataFn?.(tab);
+    } else {
+      window.location.hash = nextHash;
+    }
+  };
+  const openMonitorProfile = (uid: string) => openProfile("monitor", uid);
+  const openCompanyProfile = (company: string) => openProfile("company", company);
+  openMonitorProfileFn = openMonitorProfile;
+  openCompanyProfileFn = openCompanyProfile;
 
   // Outfalls are shared by the live map and place pages. Place pages opened
   // from a shared link must not depend on the live map having loaded first.

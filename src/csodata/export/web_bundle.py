@@ -138,6 +138,10 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         """
     ).to_dicts()
 
+    # Outfall rows carry the raw ONS constituency name; publish the display form.
+    for row in [*top_outfalls_2025, *outfalls_by_co_rows]:
+        if row.get("constituency"):
+            row["constituency"] = display_constituency_name(row["constituency"])
     top_outfalls_by_company_2025: dict[str, list[dict[str, Any]]] = {}
     for row in outfalls_by_co_rows:
         top_outfalls_by_company_2025.setdefault(row["company"], []).append(row)
