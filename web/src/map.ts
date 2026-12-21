@@ -1186,9 +1186,16 @@ export class ObservatoryMap {
     mouthSrc?.setData(this.buildHoverOutletFC() as unknown as GeoJSON.GeoJSON);
   }
 
-  setTransportData(rivers: RiverNetworkGeoJSON, timeline: TransportTimeline): void {
+  setTransportData(
+    rivers: RiverNetworkGeoJSON,
+    timeline: TransportTimeline,
+    initialState?: Partial<TransportRenderState>
+  ): void {
     this.riverData = rivers;
     this.timelineData = timeline;
+    if (initialState) {
+      this.transportState = { ...this.transportState, ...initialState };
+    }
     this.riverByLid.clear();
     for (const f of rivers.features) {
       this.riverByLid.set(f.properties.lid, f);
@@ -1206,7 +1213,7 @@ export class ObservatoryMap {
   }
 
   private syncRiverLayerFilter(): void {
-    if (!this.map.isStyleLoaded()) return;
+    if (!this.map.getLayer(RIVER_BASE) && !this.map.getLayer(RIVER_ACTIVE)) return;
     const cs = this.lastCoastalScope;
     let filter: maplibregl.FilterSpecification | null = null;
     if (cs.enabled && cs.mode !== "direct") {
@@ -1229,7 +1236,9 @@ export class ObservatoryMap {
   }
 
   private applyTransportToMap(): void {
-    if (!this.map.isStyleLoaded() || !this.map.getSource(RIVER_SRC)) return;
+    // Do not gate on isStyleLoaded(): MapLibre returns false immediately after rSrc.setData()
+    // marks the river source in _updatedSources, which would skip populating PLUME_SRC on load.
+    if (!this.map.getSource(RIVER_SRC)) return;
     const { showRivers, showPlumes, showPuffRings, tracerMode, cumulative, frameIdx } =
       this.transportState;
 

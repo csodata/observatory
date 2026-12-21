@@ -18,10 +18,10 @@ export const STATUS_META: Record<
   DisplayState,
   { label: string; short: string; color: string }
 > = {
-  discharging: { label: "Active Discharge", short: "Discharging", color: "var(--red)" },
-  recent_48h: { label: "Recent ≤48h", short: "Recent ≤48h", color: "var(--amber)" },
-  not_discharging: { label: "Not Discharging", short: "Not Discharging", color: "var(--status-idle)" },
-  offline: { label: "Offline / No Data", short: "Offline", color: "var(--purple)" },
+  discharging: { label: "Discharging", short: "Discharging", color: "var(--red)" },
+  recent_48h: { label: "Recent ≤48 h", short: "Recent ≤48 h", color: "var(--amber)" },
+  not_discharging: { label: "Not discharging", short: "Not discharging", color: "var(--status-idle)" },
+  offline: { label: "Offline / no data", short: "Offline", color: "var(--purple)" },
 };
 
 export const WEATHER_LABELS: Record<string, string> = {
@@ -223,4 +223,13 @@ export function formatCompact(n: number): string {
   if (abs >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
   if (Number.isInteger(n)) return n.toLocaleString();
   return n.toFixed(1);
+}
+
+/** Readable hours without invented SI prefixes like "Mh" or "kh" (content-style.md). */
+export function formatHoursReadable(hours: number): string {
+  if (!Number.isFinite(hours)) return "—";
+  if (Math.abs(hours) >= 1_000_000) {
+    return `${(hours / 1_000_000).toFixed(1)} million h`;
+  }
+  return `${Math.round(hours).toLocaleString()} h`;
 }

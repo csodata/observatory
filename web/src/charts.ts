@@ -44,10 +44,10 @@ export interface BarChartOptions {
 export function renderBarChartSvg(opts: BarChartOptions): string {
   const { data, color, title, yUnit, breakBeforeIndex, breakLabel } = opts;
   const width = 760;
-  const height = 248;
+  const height = 262;
   const padL = 62;
   const padR = 20;
-  const padT = 42;
+  const padT = 56;
   const padB = 34;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
@@ -77,9 +77,9 @@ export function renderBarChartSvg(opts: BarChartOptions): string {
     const bx = padL + breakBeforeIndex * slotW;
     const lbl = breakLabel ?? "Coverage change";
     breakOverlay = `
-      <line x1="${bx.toFixed(1)}" y1="${padT - 8}" x2="${bx.toFixed(1)}" y2="${padT + plotH}"
+      <line x1="${bx.toFixed(1)}" y1="${padT - 18}" x2="${bx.toFixed(1)}" y2="${padT + plotH}"
             stroke="var(--amber)" stroke-width="1.4" stroke-dasharray="4 3" />
-      <text x="${(bx + 5).toFixed(1)}" y="${padT - 12}" fill="var(--amber)" font-size="10.5" font-weight="600">${escapeHtml(lbl)}</text>
+      <text x="${(bx + 5).toFixed(1)}" y="${padT - 24}" fill="var(--amber)" font-size="10.5" font-weight="600">${escapeHtml(lbl)}</text>
     `;
   }
 

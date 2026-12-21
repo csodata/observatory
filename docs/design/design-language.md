@@ -99,11 +99,23 @@ Contrast: body text and figures at least 4.5:1 against their surface; large figu
 
 ## Layout
 
-### Live view
+### Header and navigation
+
+- Keep the persistent top bar to a single slim row (~52–56 px tall). Never repeat read-once introductory prose on every tab.
+- Group primary tasks (`Overview`, `Live map`, `Places`) directly in the bar. Put analytical studies and reference docs (`Trends 2021–25`, `Can the data be trusted?`, `Coastal waters`, `Southern Water 2020–23 audit`, `Methods and data`) under a single `Research` disclosure menu, and utilities (theme, copy citation, downloads) under a compact `Menu` disclosure.
+- On narrow viewports (`<900 px`), collapse navigation and utilities into a slide-down menu so no tabs hide off-screen in a horizontal scroll strip.
+
+### Overview / landing view (`#overview`, default route)
+
+- Bare `/` loads `#overview` with a lightweight bundle (~110 KB) so first-time visitors get an answer fast without downloading the ~34 MB map and transport timeline up front.
+- Sections in order: concise one-sentence purpose line (`max-width: 65ch`), place search + "Locate me", primary "Open live map" action, four Observed status KPI cards (never implying safety), full 11-company coverage table (clicking jumps to `#live?company=...`), two-column national context (5-year per-monitor trend headline + receiving-water breakdown), notable events strip, and cards linking into `Places` and `Research`.
+- Existing deep links (`#live?...`, `#places?...`, `#trends`, `#forensics`, `#coastal`, `#reaudit`, `#methods`, `#entity/...`) keep resolving straight to their target view.
+
+### Live view (`#live`)
 
 - The map is the primary artefact and is visible at load at every width.
-- At 1280 px and above: sidebar (about 40%) and map (about 60%) side by side, as now.
-- Below 1280 px: header, one-line KPI summary, map at 60vh, then a "Filters (n active)" button opening a sheet, then tables.
+- At 1280 px and above: a collapsible slim panel (`340 px`, collapsed by default to maximise map space, persisted in `localStorage`) with `Filters`, `Companies` (slim 4-column switcher) and `Basins` sub-tabs, giving the map 75–100% of viewport width.
+- Below 1280 px: header, one-line KPI summary, map at 60vh, then a "Filters (n active)" button opening a sheet, then the slim switcher and basins tables.
 - The map dock (key and timeline) never covers more than 30% of the map area. Collapsed state persists between visits.
 
 ### Analysis views (trends, data quality, coastal, audit)

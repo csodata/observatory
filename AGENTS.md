@@ -35,7 +35,7 @@ Non-negotiables, in short:
 - No hex colours or inline `style="color:..."` in TypeScript. Use tokens in `web/src/style.css`, defined for dark, light and system-light.
 - Neutral, exact wording. Describe the rule, not a verdict.
 - No duplicate element IDs. Explain buttons and toggles have at least 24 × 24 px hit areas.
-- The live map stays visible at load at every width.
+- The Overview landing page (`#overview`) shows a concise intro, place search, headline stats and a primary "Open live map" action with a lightweight payload; the Live map view (`#live`) keeps the live map visible at load at every width.
 
 If a rule blocks a change you believe is right, propose the rule change in `docs/design/` with a reason rather than working around it.
 

@@ -18,13 +18,105 @@
   <body>
     <header class="topbar">
       <div class="topbar-row">
-        <div class="brand">
+        <a href="#overview" class="brand" id="brand-home-link">
           <span class="brand-dot" aria-hidden="true"></span>
-          <div>
-            <h1>UK Storm Overflow Observatory</h1>
-            <p class="subtitle">Live storm overflow discharges, multi-year trends and data-quality checks across all 11 UK water companies.</p>
+          <span class="brand-title">UK Storm Overflow Observatory</span>
+        </a>
+
+        <nav class="primary-nav" aria-label="Observatory sections">
+          <button
+            type="button"
+            class="nav-item active"
+            id="tabbtn-overview"
+            data-tab="overview"
+            aria-current="page"
+          >
+            Overview
+          </button>
+          <button
+            type="button"
+            class="nav-item"
+            id="tabbtn-live"
+            data-tab="live"
+          >
+            Live map
+          </button>
+          <button
+            type="button"
+            class="nav-item"
+            id="tabbtn-places"
+            data-tab="places"
+          >
+            Places
+          </button>
+          <div class="nav-dropdown" id="research-dropdown">
+            <button
+              type="button"
+              class="nav-item nav-dropdown-trigger"
+              id="research-menu-btn"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-controls="research-menu"
+            >
+              <span>Research</span>
+              <span class="nav-caret" aria-hidden="true">&#9662;</span>
+            </button>
+            <div id="research-menu" class="nav-menu-panel hidden" role="menu" aria-labelledby="research-menu-btn">
+              <button
+                type="button"
+                class="nav-menu-item"
+                role="menuitem"
+                id="tabbtn-trends"
+                data-tab="trends"
+              >
+                <span class="nav-menu-title">Trends 2021&ndash;25</span>
+                <span class="nav-menu-desc">Per-monitor &amp; total annual returns with rainfall context</span>
+              </button>
+              <button
+                type="button"
+                class="nav-menu-item"
+                role="menuitem"
+                id="tabbtn-forensics"
+                data-tab="forensics"
+              >
+                <span class="nav-menu-title">Can the data be trusted?</span>
+                <span class="nav-menu-desc">Dry-day spills, offline gaps, sensor faults &amp; ML audit</span>
+              </button>
+              <button
+                type="button"
+                class="nav-menu-item"
+                role="menuitem"
+                id="tabbtn-coastal"
+                data-tab="coastal"
+              >
+                <span class="nav-menu-title">Coastal waters</span>
+                <span class="nav-menu-desc">Tidal persistence, bathing waters &amp; WwTW screening</span>
+              </button>
+              <button
+                type="button"
+                class="nav-menu-item"
+                role="menuitem"
+                id="tabbtn-reaudit"
+                data-tab="reaudit"
+              >
+                <span class="nav-menu-title">Southern Water 2020&ndash;23 audit</span>
+                <span class="nav-menu-desc">Re-audit of the peer-reviewed 2021&ndash;23 Beachbuoy record</span>
+              </button>
+              <div class="nav-menu-sep" role="separator"></div>
+              <button
+                type="button"
+                class="nav-menu-item"
+                role="menuitem"
+                id="tabbtn-methods"
+                data-tab="methods"
+              >
+                <span class="nav-menu-title">Methods and data</span>
+                <span class="nav-menu-desc">Formulae, citations, raw downloads &amp; DuckDB query</span>
+              </button>
+            </div>
           </div>
-        </div>
+        </nav>
+
         <div class="topbar-utils">
           <button
             type="button"
@@ -34,7 +126,7 @@
             aria-expanded="false"
             title="View per-company observation timestamps"
           >
-            Snapshot: loading&hellip;
+            Loading&hellip;
           </button>
           <button
             type="button"
@@ -49,159 +141,179 @@
             </svg>
             <span class="share-link-label">Copy link</span>
           </button>
-          <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch color theme">
-            <span class="theme-icon" aria-hidden="true">&#9680;</span>
-            <span>Auto</span>
-          </button>
+          <div class="nav-dropdown" id="utility-dropdown">
+            <button
+              type="button"
+              id="utility-menu-btn"
+              class="utility-menu-btn"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-controls="utility-menu"
+              aria-label="Open settings and menu"
+              title="Theme, citation, and navigation menu"
+            >
+              <span class="utility-menu-label">Menu</span>
+              <span class="nav-caret" aria-hidden="true">&#9662;</span>
+            </button>
+            <div id="utility-menu" class="nav-menu-panel nav-menu-panel-right hidden" role="menu" aria-labelledby="utility-menu-btn">
+              <div class="mobile-only-nav" role="group" aria-label="Observatory pages">
+                <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="overview">
+                  <span class="nav-menu-title">Overview</span>
+                </button>
+                <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="live">
+                  <span class="nav-menu-title">Live map</span>
+                </button>
+                <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="places">
+                  <span class="nav-menu-title">Places &amp; areas</span>
+                </button>
+                <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="trends">
+                  <span class="nav-menu-title">Trends 2021&ndash;25</span>
+                </button>
+                <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="forensics">
+                  <span class="nav-menu-title">Can the data be trusted?</span>
+                </button>
+                <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="coastal">
+                  <span class="nav-menu-title">Coastal waters</span>
+                </button>
+                <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="reaudit">
+                  <span class="nav-menu-title">Southern Water 2020&ndash;23 audit</span>
+                </button>
+                <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="methods">
+                  <span class="nav-menu-title">Methods and data</span>
+                </button>
+                <div class="nav-menu-sep" role="separator"></div>
+              </div>
+              <div class="utility-menu-row">
+                <span class="utility-menu-row-label">Theme</span>
+                <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch color theme">
+                  <span class="theme-icon" aria-hidden="true">&#9680;</span>
+                  <span>Auto</span>
+                </button>
+              </div>
+              <button type="button" class="nav-menu-item" role="menuitem" id="menu-copy-citation">
+                <span class="nav-menu-title">Copy citation</span>
+                <span class="nav-menu-desc">Observatory, build date &amp; paper DOI</span>
+              </button>
+              <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="methods">
+                <span class="nav-menu-title">Downloads &amp; DuckDB</span>
+                <span class="nav-menu-desc">Static GeoJSON / JSON exports</span>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
-      <nav class="tabs" role="tablist" aria-label="Observatory sections">
-        <button
-          type="button"
-          class="tab active"
-          role="tab"
-          id="tabbtn-live"
-          data-tab="live"
-          aria-selected="true"
-          aria-controls="tab-live"
-        >
-          Right now
-        </button>
-        <button
-          type="button"
-          class="tab"
-          role="tab"
-          id="tabbtn-places"
-          data-tab="places"
-          aria-selected="false"
-          aria-controls="tab-places"
-        >
-          Places &amp; areas
-        </button>
-        <button
-          type="button"
-          class="tab"
-          role="tab"
-          id="tabbtn-trends"
-          data-tab="trends"
-          aria-selected="false"
-          aria-controls="tab-trends"
-        >
-          Trends 2021&ndash;25
-        </button>
-        <button
-          type="button"
-          class="tab"
-          role="tab"
-          id="tabbtn-forensics"
-          data-tab="forensics"
-          aria-selected="false"
-          aria-controls="tab-forensics"
-        >
-          Can the data be trusted?
-        </button>
-        <button
-          type="button"
-          class="tab"
-          role="tab"
-          id="tabbtn-coastal"
-          data-tab="coastal"
-          aria-selected="false"
-          aria-controls="tab-coastal"
-        >
-          Coastal waters
-        </button>
-        <button
-          type="button"
-          class="tab"
-          role="tab"
-          id="tabbtn-reaudit"
-          data-tab="reaudit"
-          aria-selected="false"
-          aria-controls="tab-reaudit"
-        >
-          Southern Water 2020&ndash;23 audit
-        </button>
-        <button
-          type="button"
-          class="tab"
-          role="tab"
-          id="tabbtn-methods"
-          data-tab="methods"
-          aria-selected="false"
-          aria-controls="tab-methods"
-        >
-          Methods and data
-        </button>
-      </nav>
     </header>
 
     <main>
       <section
-        id="tab-live"
+        id="tab-overview"
         class="panel active"
-        role="tabpanel"
-        aria-labelledby="tabbtn-live"
+        role="region"
+        aria-label="Observatory overview"
       >
-        <div class="live-shell">
+        <div id="overview-content">
+          <div class="overview-shell">
+            <div class="info-card">Loading latest UK storm overflow summary&hellip;</div>
+          </div>
+        </div>
+      </section>
+
+      <section
+        id="tab-live"
+        class="panel"
+        role="region"
+        aria-label="Live storm overflow map"
+        hidden
+      >
+        <div class="live-shell is-panel-collapsed" id="live-shell">
           <div class="live-top-controls">
-            <div id="live-compact-bar" class="live-compact-bar" aria-label="Live monitor summary and filters">
-              <div id="live-compact-summary" class="live-compact-summary" aria-live="polite">
-                Loading monitors&hellip;
-              </div>
+            <div class="live-controls-bar">
               <button
                 type="button"
-                id="open-filters-btn"
-                class="btn-ghost live-filters-btn"
-                aria-haspopup="dialog"
+                id="toggle-live-panel"
+                class="btn-ghost btn-sm live-panel-toggle"
                 aria-expanded="false"
-                aria-controls="live-filter-bar"
+                aria-controls="live-sidebar-panel"
+                title="Show or hide map filters, companies and basins"
               >
-                Filters
+                <span id="toggle-live-panel-label">Show panel</span>
               </button>
-            </div>
-            <label class="sr-only" for="search-box">Search postcode, beach, river, constituency, or outfall</label>
-            <div class="place-search-wrap" id="place-search-wrap">
-              <div class="place-search-box">
-                <input
-                  id="search-box"
-                  type="search"
-                  role="combobox"
-                  aria-autocomplete="list"
+              <div id="live-compact-bar" class="live-compact-bar" aria-label="Live monitor summary and filters">
+                <div id="live-compact-summary" class="live-compact-summary" aria-live="polite">
+                  Loading monitors&hellip;
+                </div>
+                <button
+                  type="button"
+                  id="open-filters-btn"
+                  class="btn-ghost live-filters-btn"
+                  aria-haspopup="dialog"
                   aria-expanded="false"
-                  aria-controls="place-search-list"
-                  placeholder="Postcode, beach, river or town..."
-                />
-                <ul id="place-search-list" class="place-search-list hidden" role="listbox" aria-label="Matching places and outfalls"></ul>
+                  aria-controls="live-filter-bar"
+                >
+                  Filters
+                </button>
               </div>
-              <button
-                type="button"
-                id="locate-me-btn"
-                class="btn-ghost btn-sm locate-btn"
-                title="Centre map on your current location and count monitors within 3 km"
-              >
-                Locate me
-              </button>
+              <label class="sr-only" for="search-box">Search postcode, beach, river, constituency, or outfall</label>
+              <div class="place-search-wrap" id="place-search-wrap">
+                <div class="place-search-box">
+                  <input
+                    id="search-box"
+                    type="search"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-expanded="false"
+                    aria-controls="place-search-list"
+                    placeholder="Postcode, beach, river or town..."
+                  />
+                  <ul id="place-search-list" class="place-search-list hidden" role="listbox" aria-label="Matching places and outfalls"></ul>
+                </div>
+                <button
+                  type="button"
+                  id="locate-me-btn"
+                  class="btn-ghost btn-sm locate-btn"
+                  title="Centre map on your current location and count monitors within 3 km"
+                >
+                  Locate me
+                </button>
+              </div>
             </div>
             <div id="nearby-summary-pill" class="nearby-summary-pill hidden" aria-live="polite"></div>
           </div>
 
-          <div class="live-sidebar">
+          <div class="live-sidebar" id="live-sidebar-panel">
+            <div class="live-drawer-head">
+              <div class="segmented live-subtabs" role="tablist" aria-label="Map panel sections">
+                <button type="button" class="seg-btn active" role="tab" aria-selected="true" aria-controls="live-subpanel-filters" data-live-subtab="filters">Filters</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="live-subpanel-companies" data-live-subtab="companies">Companies</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="live-subpanel-basins" data-live-subtab="basins">Basins</button>
+              </div>
+              <button
+                type="button"
+                id="collapse-live-panel-btn"
+                class="btn-ghost btn-xs live-drawer-close"
+                aria-label="Hide map panel"
+                title="Hide map panel"
+              >
+                Hide
+              </button>
+            </div>
+
             <div id="kpi-strip" class="kpi-strip"></div>
 
-            <div id="filter-sheet-backdrop" class="filter-sheet-backdrop hidden" aria-hidden="true"></div>
-            <div id="live-filter-bar" class="filter-bar" aria-label="Map filters">
-              <div class="filter-sheet-head">
-                <h2>Filters</h2>
-                <button
-                  type="button"
-                  id="close-filters-btn"
-                  class="btn-ghost btn-sm"
-                  aria-label="Close filters"
-                >
-                  Done
-                </button>
-              </div>
+            <div id="live-subpanel-filters" class="live-subpanel active" role="tabpanel">
+              <div id="filter-sheet-backdrop" class="filter-sheet-backdrop hidden" aria-hidden="true"></div>
+              <div id="live-filter-bar" class="filter-bar" aria-label="Map filters">
+                <div class="filter-sheet-head">
+                  <h2>Filters</h2>
+                  <button
+                    type="button"
+                    id="close-filters-btn"
+                    class="btn-ghost btn-sm"
+                    aria-label="Close filters"
+                  >
+                    Done
+                  </button>
+                </div>
           <div class="filter-tier">
             <div class="filter-tier-label">Where</div>
             <div class="filter-scope">
@@ -502,37 +614,27 @@
             <button type="button" id="reset-filters" class="btn-ghost hidden">Reset filters</button>
           </div>
         </div>
-
-        <div class="table-card">
-          <div class="card-head">
-            <h2>Live Coverage Across All 11 UK Water &amp; Sewerage Companies</h2>
-            <span class="card-hint">Click any row to filter and zoom the map</span>
-          </div>
-          <div id="company-table"></div>
         </div>
 
-        <div class="table-card" id="receptor-card" hidden>
-          <div class="card-head">
-            <h2>Where Do UK CSOs Spill? <button type="button" class="explain-btn" data-explain-key="hydro_receptors" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain Hydrological Receptors">i</button></h2>
-            <span class="card-hint" id="receptor-card-sub">Click a receptor to filter</span>
+        <div id="live-subpanel-companies" class="live-subpanel" role="tabpanel">
+          <div class="table-card">
+            <div class="card-head">
+              <h2>Water companies</h2>
+              <span class="card-hint">Select a row to filter and zoom</span>
+            </div>
+            <div id="company-table"></div>
+            <p class="footnote"><a href="#overview">Full 10-column comparison on Overview</a></p>
           </div>
-          <div id="receptor-breakdown"></div>
         </div>
 
-        <div class="table-card" id="basins-card" hidden>
-          <div class="card-head">
-            <h2>Top River Basins &amp; Coastal Receptors <button type="button" class="explain-btn" data-explain-key="top_basins" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain Top River Basins">i</button></h2>
-            <span class="card-hint">Hover to highlight on map &middot; click to fly to mouth</span>
+        <div id="live-subpanel-basins" class="live-subpanel" role="tabpanel">
+          <div class="table-card" id="basins-card" hidden>
+            <div class="card-head">
+              <h2>Top river basins <button type="button" class="explain-btn" data-explain-key="top_basins" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain top river basins">i</button></h2>
+              <span class="card-hint">Hover to highlight &middot; click to zoom to mouth</span>
+            </div>
+            <div id="basins-table"></div>
           </div>
-          <div id="basins-table"></div>
-        </div>
-
-        <div class="table-card" id="notable-sidebar-card" hidden>
-          <div class="card-head">
-            <h2>Notable forensic events <button type="button" class="explain-btn" data-explain-key="notable_forensic_events" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain Notable forensic events">i</button></h2>
-            <span class="card-hint">Select any event to jump to location &amp; hour</span>
-          </div>
-          <div id="notable-sidebar-list"></div>
         </div>
       </div>
 

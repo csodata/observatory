@@ -7,7 +7,7 @@ import type {
   TracerMode,
 } from "./types";
 
-export type TabId = "live" | "places" | "forensics" | "trends" | "reaudit" | "coastal" | "methods";
+export type TabId = "overview" | "live" | "places" | "forensics" | "trends" | "reaudit" | "coastal" | "methods";
 export type TrendsNorm = "totals" | "per_monitor";
 export type TrendsMetric = "hours" | "spills";
 export type ReauditMode = "onset" | "active_under24" | "not_genuine";
@@ -90,6 +90,7 @@ export interface FullRouteState {
 }
 
 export const VALID_TABS = new Set<TabId>([
+  "overview",
   "live",
   "places",
   "forensics",
@@ -300,8 +301,8 @@ export function parseRoute(hash: string): ParsedRoute {
   const coastal = createDefaultCoastalState();
   const methods = createDefaultMethodsState();
 
-  // Friendly #entity/<kind>/<slug> redirect support
-  let tab: TabId = VALID_TABS.has(tabPart as TabId) ? (tabPart as TabId) : "live";
+  // Friendly #entity/<kind>/<slug> redirect support; bare root lands on #overview
+  let tab: TabId = VALID_TABS.has(tabPart as TabId) ? (tabPart as TabId) : "overview";
   if (tabPart.startsWith("entity/")) {
     const parts = tabPart.split("/");
     const k = parts[1] as EntityKind | undefined;

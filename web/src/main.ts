@@ -14,7 +14,6 @@ import {
   COMPANY_LABELS,
   FAULT_REASON_COLORS,
   FAULT_REASON_LABELS,
-  RECEPTOR_COLORS,
   RECEPTOR_LABELS,
   SECTOR_LABELS,
   SENSOR_TYPE_COLORS,
@@ -27,10 +26,12 @@ import {
   escapeHtml,
   formatCompact,
   formatElapsedBetween,
+  formatHoursReadable,
   formatRelativeAge,
   formatUkDateTime,
 } from "./format";
 import { renderPlacesView } from "./entities";
+import { renderOverview } from "./overview";
 import { copyCitation, downloadSvgChartAsPng } from "./exportUtils";
 import { ObservatoryMap, type FilterResult } from "./map";
 import { closePopover, explainBtn, initPopovers, openCustomPopover } from "./popover";
@@ -102,7 +103,7 @@ import {
   type TrendsUrlState,
 } from "./urlState";
 
-let activeTab: TabId = "live";
+let activeTab: TabId = "overview";
 let bootHydrating = true;
 let mapInstance: ObservatoryMap | null = null;
 let loadedRivers: RiverNetworkGeoJSON | null = null;
@@ -114,7 +115,28 @@ let loadedNotableEvents: NotableEventsBundle | null = null;
 let loadedMonitorActivity: MonitorActivityBundle | null = null;
 let loadedEntityIndex: EntityIndexBundle | null = null;
 let loadedSummaryStats: SummaryStats | null = null;
+let loadedEaTrends: EATrends | null = null;
+let loadedHydroSummary: HydroReceptorsSummary | null = null;
+let loadedForensicAudit: ForensicAuditSummary | null = null;
 let latestSnapshotIso: string | null = null;
+let liveMapLoadPromise: Promise<void> | null = null;
+let entityIndexPromise: Promise<EntityIndexBundle | null> | null = null;
+let overviewDataPromise: Promise<void> | null = null;
+let forensicsLoaded = false;
+let reauditLoaded = false;
+let coastalLoaded = false;
+let trendsRendered = false;
+let pendingOpenLiveOpts: {
+  company?: string;
+  receptor?: string;
+  query?: string;
+  locate?: boolean;
+} | null = null;
+let pendingNotableEvent: NotableEvent | null = null;
+let pendingInspectUid: string | null = null;
+let ensureTabDataFn: ((tab: TabId) => void) | null = null;
+let ensureLiveMapFn: (() => Promise<void>) | null = null;
+let setLiveSubtabFn: ((subtab: "filters" | "companies" | "basins") => void) | null = null;
 let protectedWatersVisible = false;
 const historyShardCache = new Map<string, CompanyHistoryShard | null>();
 let drawerDurationTimer: number | null = null;
@@ -225,23 +247,57 @@ function handleCopyLinkClick(btn: HTMLButtonElement, labelEl?: HTMLElement | nul
   });
 }
 
+const RESEARCH_TABS = new Set<TabId>(["trends", "forensics", "coastal", "reaudit", "methods"]);
+
+function closeHeaderMenus(returnFocusTo?: HTMLElement | null): void {
+  const researchMenu = document.getElementById("research-menu");
+  const researchBtn = document.getElementById("research-menu-btn");
+  const utilityMenu = document.getElementById("utility-menu");
+  const utilityBtn = document.getElementById("utility-menu-btn");
+  researchMenu?.classList.add("hidden");
+  researchBtn?.setAttribute("aria-expanded", "false");
+  utilityMenu?.classList.add("hidden");
+  utilityBtn?.setAttribute("aria-expanded", "false");
+  if (returnFocusTo) returnFocusTo.focus();
+}
+
 function activateTab(tab: TabId, syncHash = true): void {
   activeTab = tab;
   closePopover(false);
-  document.querySelectorAll<HTMLButtonElement>(".tab").forEach((btn) => {
+  closeHeaderMenus();
+
+  document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((btn) => {
     const isTarget = btn.dataset.tab === tab;
     btn.classList.toggle("active", isTarget);
-    btn.setAttribute("aria-selected", String(isTarget));
+    if (btn.classList.contains("nav-item")) {
+      if (isTarget) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    }
   });
+  document.querySelectorAll<HTMLButtonElement>("[data-menu-tab]").forEach((btn) => {
+    const isTarget = btn.dataset.menuTab === tab;
+    btn.classList.toggle("active", isTarget);
+  });
+  const researchBtn = document.getElementById("research-menu-btn");
+  if (researchBtn) {
+    researchBtn.classList.toggle("active", RESEARCH_TABS.has(tab));
+    if (RESEARCH_TABS.has(tab)) researchBtn.setAttribute("aria-current", "true");
+    else researchBtn.removeAttribute("aria-current");
+  }
+
   document.querySelectorAll<HTMLElement>(".panel").forEach((panel) => {
     const isTarget = panel.id === `tab-${tab}`;
     panel.classList.toggle("active", isTarget);
     panel.hidden = !isTarget;
   });
+
   if (tab === "live") {
-    requestAnimationFrame(() => mapInstance?.resize());
+    void ensureLiveMapFn?.().then(() => {
+      requestAnimationFrame(() => mapInstance?.resize());
+    });
   } else {
     mapInstance?.setHoveredBasin(null);
+    ensureTabDataFn?.(tab);
   }
   if (syncHash) {
     scheduleUrlSync(true);
@@ -804,58 +860,6 @@ function renderProtectedWaterDrawer(props: ProtectedWaterProps): void {
   });
 }
 
-function renderReceptorCard(
-  data: HydroReceptorsSummary,
-  activeReceptor: string,
-  onSelectReceptor: (rc: string) => void
-): void {
-  const card = document.getElementById("receptor-card");
-  const root = document.getElementById("receptor-breakdown");
-  if (!card || !root) return;
-  card.hidden = false;
-
-  const sub = document.getElementById("receptor-card-sub");
-  if (sub) {
-    sub.textContent = `${data.non_river_inland_assets.toLocaleString()} non-river inland outfalls excluded from river routing`;
-  }
-
-  const barSegs = data.breakdown
-    .map((b) => {
-      const color = RECEPTOR_COLORS[b.receptor_class] ?? "var(--cat-slate)";
-      const label = RECEPTOR_LABELS[b.receptor_class] ?? b.receptor_class;
-      return `<span style="width:${b.pct}%;background:${color}" title="${escapeHtml(label)}: ${b.assets.toLocaleString()} (${b.pct}%)"></span>`;
-    })
-    .join("");
-
-  const rowsHtml = data.breakdown
-    .map((b) => {
-      const color = RECEPTOR_COLORS[b.receptor_class] ?? "var(--cat-slate)";
-      const label = RECEPTOR_LABELS[b.receptor_class] ?? b.receptor_class;
-      const active = activeReceptor === b.receptor_class ? " active" : "";
-      return `
-        <button type="button" class="receptor-row${active}" data-rc="${escapeHtml(b.receptor_class)}">
-          <span class="receptor-row-left">
-            <i class="legend-swatch" style="background:${color}"></i>
-            <span>${escapeHtml(label)}</span>
-          </span>
-          <span class="receptor-row-right">${b.assets.toLocaleString()} (${b.pct}%) &middot; ${formatCompact(b.hours_2025)}h</span>
-        </button>`;
-    })
-    .join("");
-
-  root.innerHTML = `
-    <div class="stacked-bar" role="img" aria-label="UK CSO breakdown by hydrological receptor">${barSegs}</div>
-    <div class="receptor-list">${rowsHtml}</div>
-  `;
-
-  root.querySelectorAll<HTMLButtonElement>(".receptor-row").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const rc = btn.dataset.rc ?? "all";
-      onSelectReceptor(activeReceptor === rc ? "all" : rc);
-    });
-  });
-}
-
 function renderBasinsCard(
   timeline: TransportTimeline,
   onFlyTo: (lon: number, lat: number) => void,
@@ -899,10 +903,10 @@ function renderBasinsCard(
       },
       {
         key: "annual_2025_hours",
-        label: "2025 Hrs",
+        label: "2025 (h)",
         align: "right",
         sortValue: (b) => b.annual_2025_hours,
-        render: (b) => formatCompact(b.annual_2025_hours),
+        render: (b) => formatHoursReadable(b.annual_2025_hours),
       },
     ],
   });
@@ -912,7 +916,8 @@ function renderFreshnessPill(stats: SummaryStats): void {
   const btn = document.getElementById("freshness-btn");
   if (!btn) return;
   const age = formatRelativeAge(stats.generated_at_utc);
-  btn.innerHTML = `Snapshot: ${escapeHtml(formatUkDateTime(stats.generated_at_utc))}${age ? ` <span class="muted-inline">(${escapeHtml(age)})</span>` : ""}`;
+  btn.textContent = age ? `Updated ${age}` : `Updated ${formatUkDateTime(stats.generated_at_utc)}`;
+  btn.title = `Snapshot built ${formatUkDateTime(stats.generated_at_utc)} — click for per-company timestamps`;
 
   btn.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -951,28 +956,24 @@ function renderLiveKpis(stats: SummaryStats, filtered?: FilterResult, isFiltered
 
   kpi.innerHTML = `
     <div class="kpi">
-      <div class="kpi-label">${isFiltered ? "Matching Monitors" : "UK Monitors"}</div>
+      <div class="kpi-label">${isFiltered ? "Matching monitors" : "UK monitors"}</div>
       <div class="kpi-value">${total.toLocaleString()}</div>
       ${sub(stats.total_monitors)}
     </div>
     <div class="kpi">
-      <div class="kpi-label">Active Discharges ${explainBtn("status_discharging")}</div>
+      <div class="kpi-label">Discharging ${explainBtn("status_discharging")}</div>
       <div class="kpi-value status-text-discharging">${discharging.toLocaleString()}</div>
       ${sub(stats.total_discharging)}
     </div>
     <div class="kpi">
-      <div class="kpi-label">Recent &le;48 h ${explainBtn("status_recent_48h")}</div>
+      <div class="kpi-label">Recent ≤48 h ${explainBtn("status_recent_48h")}</div>
       <div class="kpi-value status-text-recent">${recent.toLocaleString()}</div>
       ${sub(stats.total_recent_48h)}
     </div>
     <div class="kpi">
-      <div class="kpi-label">Offline / No Data ${explainBtn("status_offline")}</div>
+      <div class="kpi-label">Offline / no data ${explainBtn("status_offline")}</div>
       <div class="kpi-value status-text-offline">${offline.toLocaleString()}</div>
       ${sub(stats.total_offline)}
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">Companies Reporting ${explainBtn("data_freshness")}</div>
-      <div class="kpi-value">${stats.companies.length} / 11</div>
     </div>
   `;
 
@@ -998,7 +999,7 @@ function renderCompanyTable(
   const tbl = document.getElementById("company-table")!;
   renderSortableTable<CompanySummary>(tbl, {
     rows: stats.companies,
-    initialSort: { key: "total", dir: "desc" },
+    initialSort: { key: "discharging", dir: "desc" },
     isRowActive: (c) => activeCompany === c.company,
     rowTitle: (c) =>
       activeCompany === c.company
@@ -1010,45 +1011,17 @@ function renderCompanyTable(
     columns: [
       {
         key: "company",
-        label: "Water Company",
+        label: "Company",
         sortValue: (c) => COMPANY_LABELS[c.company] ?? c.company,
         render: (c) =>
           `<span class="row-link">${escapeHtml(COMPANY_LABELS[c.company] ?? c.company)}</span>`,
       },
       {
-        key: "total",
-        label: "Monitors",
-        align: "right",
-        sortValue: (c) => c.total,
-        render: (c) => c.total.toLocaleString(),
-      },
-      {
         key: "discharging",
-        label: "Discharging",
+        label: "Active",
         align: "right",
         sortValue: (c) => c.discharging,
         render: (c) => `<span class="status-text-discharging">${c.discharging.toLocaleString()}</span>`,
-      },
-      {
-        key: "active_pct",
-        label: "Active %",
-        align: "right",
-        sortValue: (c) => (c.discharging / Math.max(1, c.total)) * 100,
-        render: (c) => `${((c.discharging / Math.max(1, c.total)) * 100).toFixed(1)}%`,
-      },
-      {
-        key: "recent_48h",
-        label: "Recent ≤48h",
-        align: "right",
-        sortValue: (c) => c.recent_48h,
-        render: (c) => `<span class="status-text-recent">${c.recent_48h.toLocaleString()}</span>`,
-      },
-      {
-        key: "not_discharging",
-        label: "Not Discharging",
-        align: "right",
-        sortValue: (c) => c.not_discharging,
-        render: (c) => c.not_discharging.toLocaleString(),
       },
       {
         key: "offline",
@@ -1056,32 +1029,6 @@ function renderCompanyTable(
         align: "right",
         sortValue: (c) => c.offline,
         render: (c) => `<span class="status-text-offline">${c.offline.toLocaleString()}</span>`,
-      },
-      {
-        key: "offline_pct",
-        label: "Offline %",
-        align: "right",
-        sortValue: (c) => (c.offline / Math.max(1, c.total)) * 100,
-        render: (c) => `${((c.offline / Math.max(1, c.total)) * 100).toFixed(1)}%`,
-      },
-      {
-        key: "potential_pollution_hours",
-        label: "Pot. poll. (h)",
-        align: "right",
-        explainKey: "potential_pollution_hours",
-        sortValue: (c) => c.potential_pollution_hours ?? 0,
-        render: (c) =>
-          (c.potential_pollution_hours ?? 0) > 0
-            ? (c.potential_pollution_hours ?? 0).toFixed(1)
-            : "0.0",
-      },
-      {
-        key: "focus",
-        label: "View",
-        align: "right",
-        sortValue: (c) => (activeCompany === c.company ? 1 : 0),
-        render: (c) =>
-          `<span class="btn-ghost btn-xs">${activeCompany === c.company ? "Show all" : "Focus"}</span>`,
       },
     ],
   });
@@ -2505,12 +2452,142 @@ async function boot(): Promise<void> {
   const initialTheme = initTheme();
   initPopovers(jumpToMethod);
 
-  document.querySelectorAll<HTMLButtonElement>(".tab").forEach((btn) => {
+  // Remove old sidebar receptor/notable usage cleanly; Overview now renders both
+  const widescreenMq = window.matchMedia("(min-width: 1280px)");
+
+  const initHeaderMenus = () => {
+    const bindMenu = (btnId: string, menuId: string) => {
+      const btn = document.getElementById(btnId) as HTMLButtonElement | null;
+      const menu = document.getElementById(menuId) as HTMLElement | null;
+      if (!btn || !menu) return;
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const isOpen = !menu.classList.contains("hidden");
+        closeHeaderMenus();
+        if (!isOpen) {
+          menu.classList.remove("hidden");
+          btn.setAttribute("aria-expanded", "true");
+        }
+      });
+    };
+    bindMenu("research-menu-btn", "research-menu");
+    bindMenu("utility-menu-btn", "utility-menu");
+
+    document.addEventListener("click", (ev) => {
+      const t = ev.target as Node | null;
+      if (!t) return;
+      if (
+        !document.getElementById("research-dropdown")?.contains(t) &&
+        !document.getElementById("utility-dropdown")?.contains(t)
+      ) {
+        closeHeaderMenus();
+      }
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        const researchOpen = !document.getElementById("research-menu")?.classList.contains("hidden");
+        const utilityOpen = !document.getElementById("utility-menu")?.classList.contains("hidden");
+        if (researchOpen) closeHeaderMenus(document.getElementById("research-menu-btn"));
+        else if (utilityOpen) closeHeaderMenus(document.getElementById("utility-menu-btn"));
+      }
+    });
+  };
+  initHeaderMenus();
+
+  const initLiveDrawerControls = () => {
+    const liveShell = document.getElementById("live-shell");
+    const toggleBtn = document.getElementById("toggle-live-panel") as HTMLButtonElement | null;
+    const toggleLbl = document.getElementById("toggle-live-panel-label");
+    const collapseBtn = document.getElementById("collapse-live-panel-btn") as HTMLButtonElement | null;
+
+    const applyPanelOpen = (open: boolean, persist = true) => {
+      liveShell?.classList.toggle("is-panel-collapsed", !open);
+      toggleBtn?.setAttribute("aria-expanded", String(open));
+      if (toggleLbl) toggleLbl.textContent = open ? "Hide panel" : "Show panel";
+      if (persist) {
+        try {
+          localStorage.setItem("csodata-live-panel-open", open ? "1" : "0");
+        } catch {
+          // ignore storage restrictions
+        }
+      }
+      requestAnimationFrame(() => mapInstance?.resize());
+    };
+
+    let panelOpen = false;
+    try {
+      const stored = localStorage.getItem("csodata-live-panel-open");
+      if (stored !== null) panelOpen = stored === "1";
+    } catch {
+      // ignore storage restrictions
+    }
+    applyPanelOpen(panelOpen, false);
+
+    toggleBtn?.addEventListener("click", () => {
+      const currentlyOpen = !liveShell?.classList.contains("is-panel-collapsed");
+      applyPanelOpen(!currentlyOpen, true);
+    });
+    collapseBtn?.addEventListener("click", () => applyPanelOpen(false, true));
+
+    const setSubtab = (subtab: "filters" | "companies" | "basins") => {
+      document.querySelectorAll<HTMLButtonElement>("[data-live-subtab]").forEach((b) => {
+        const act = b.dataset.liveSubtab === subtab;
+        b.classList.toggle("active", act);
+        b.setAttribute("aria-selected", String(act));
+      });
+      (["filters", "companies", "basins"] as const).forEach((name) => {
+        const p = document.getElementById(`live-subpanel-${name}`);
+        if (p) p.classList.toggle("active", name === subtab);
+      });
+    };
+    setLiveSubtabFn = setSubtab;
+
+    document.querySelectorAll<HTMLButtonElement>("[data-live-subtab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sub = btn.dataset.liveSubtab as "filters" | "companies" | "basins" | undefined;
+        if (sub) setSubtab(sub);
+      });
+    });
+  };
+  initLiveDrawerControls();
+
+  document.getElementById("brand-home-link")?.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    activateTab("overview", true);
+  });
+
+  document.getElementById("menu-copy-citation")?.addEventListener("click", (ev) => {
+    const btn = ev.currentTarget as HTMLButtonElement;
+    void copyCitation(
+      {
+        title: "UK Storm Overflow Observatory",
+        source: "csodata v2 lakehouse (all 11 UK water companies)",
+        tier: "Observed",
+        buildDateIso: latestSnapshotIso,
+      },
+      btn
+    );
+    window.setTimeout(() => closeHeaderMenus(), 1200);
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = btn.dataset.tab as TabId;
       if (target && VALID_TABS.has(target)) activateTab(target, true);
     });
   });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-menu-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.menuTab as TabId;
+      if (target && VALID_TABS.has(target)) activateTab(target, true);
+    });
+  });
+
+  // Intent prefetch on desktop Live map nav hover/focus
+  document.getElementById("tabbtn-live")?.addEventListener("pointerenter", () => {
+    void ensureLiveMapFn?.();
+  }, { once: true });
 
   const initialRoute = parseRoute(window.location.hash);
   placesState = initialRoute.places;
@@ -2521,11 +2598,6 @@ async function boot(): Promise<void> {
   selectedOutfallUid = initialRoute.live.outfall ?? null;
   selectedReachLid = initialRoute.live.reach ?? null;
   currentCamera = initialRoute.live.camera;
-
-  activateTab(initialRoute.tab, false);
-  if (initialRoute.tab === "methods" && initialRoute.methods.section) {
-    scrollToMethodAnchor(initialRoute.methods.section);
-  }
 
   const copyViewBtn = document.getElementById("copy-view-link") as HTMLButtonElement | null;
   copyViewBtn?.addEventListener("click", () => {
@@ -2562,7 +2634,6 @@ async function boot(): Promise<void> {
     }
   });
 
-  const widescreenMq = window.matchMedia("(min-width: 1280px)");
   const syncTopbarHeight = () => {
     const topbar = document.querySelector<HTMLElement>(".topbar");
     if (topbar) {
@@ -2574,24 +2645,6 @@ async function boot(): Promise<void> {
   if (topbarEl && typeof ResizeObserver !== "undefined") {
     new ResizeObserver(syncTopbarHeight).observe(topbarEl);
   }
-
-  const map = new ObservatoryMap(
-    "map",
-    renderDrawer,
-    initialTheme,
-    !widescreenMq.matches,
-    renderReachDrawer,
-    initialRoute.live.camera,
-    (cam) => {
-      currentCamera = cam;
-      if (activeTab === "live") {
-        scheduleUrlSync(false);
-      }
-    }
-  );
-  mapInstance = map;
-  map.setOnSelectProtectedWater(renderProtectedWaterDrawer);
-  onThemeChange((resolved) => map.setTheme(resolved));
 
   document.addEventListener("click", (ev) => {
     const target = ev.target as HTMLElement | null;
@@ -2643,8 +2696,8 @@ async function boot(): Promise<void> {
   });
 
   widescreenMq.addEventListener("change", (ev) => {
-    map.setCooperativeGestures(!ev.matches);
-    requestAnimationFrame(() => map.resize());
+    mapInstance?.setCooperativeGestures(!ev.matches);
+    requestAnimationFrame(() => mapInstance?.resize());
   });
 
   document.addEventListener("keydown", (e) => {
@@ -2678,7 +2731,7 @@ async function boot(): Promise<void> {
   let pendingReachLid: string | null = initialRoute.live.reach ?? null;
 
   liveStateGetter = () => ({
-    camera: currentCamera ?? map.getCamera(),
+    camera: currentCamera ?? mapInstance?.getCamera(),
     outfall: selectedOutfallUid ?? undefined,
     reach: selectedReachLid ?? pendingReachLid ?? undefined,
     company: activeCompany,
@@ -2707,7 +2760,6 @@ async function boot(): Promise<void> {
     clusterRadius,
     clusterMaxZoom,
   });
-  let hydroSummary: HydroReceptorsSummary | null = null;
   let hwSummaryData: MonitorHardwareSummary | null = null;
   let resetAllFiltersFn: (() => void) | null = null;
   let applyMonitorViewFn:
@@ -2717,24 +2769,309 @@ async function boot(): Promise<void> {
   const loadingOverlay = document.getElementById("map-loading");
   const emptyOverlay = document.getElementById("map-empty");
 
-  try {
-    const [statsRes, geoRes] = await Promise.all([
-      fetch("./data/summary_stats.json"),
-      fetch("./data/uk_outfalls.geojson"),
-    ]);
-    if (!statsRes.ok || !geoRes.ok) {
-      throw new Error(`HTTP ${statsRes.status} / ${geoRes.status}`);
-    }
-    const stats: SummaryStats = await statsRes.json();
-    const geo: OutfallGeoJSON = await geoRes.json();
-    loadedSummaryStats = stats;
-    latestSnapshotIso = stats.generated_at_utc;
-    loadedOutfalls = geo;
+  const ensureEntityIndex = (): Promise<EntityIndexBundle | null> => {
+    if (loadedEntityIndex) return Promise.resolve(loadedEntityIndex);
+    if (entityIndexPromise) return entityIndexPromise;
+    entityIndexPromise = fetch("./data/entity_index.json")
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((bundle: EntityIndexBundle) => {
+        loadedEntityIndex = bundle;
+        const placesRoot = document.getElementById("places-content");
+        if (placesRoot) {
+          const showEntityOnMap = (entity: EntitySummary) => {
+            openLiveWithOpts({
+              query:
+                entity.kind === "constituency" ||
+                entity.kind === "beach" ||
+                entity.kind === "shellfish"
+                  ? entity.name
+                  : undefined,
+            });
+            void ensureLiveMapLoaded().then(() => {
+              const [minLon, minLat, maxLon, maxLat] = entity.bbox;
+              const cLon = (minLon + maxLon) / 2;
+              const cLat = (minLat + maxLat) / 2;
+              requestAnimationFrame(() => {
+                mapInstance?.resize();
+                mapInstance?.flyToPoint(cLon, cLat, entity.kind === "beach" ? 12 : 10.5);
+                document.getElementById("map")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+              });
+            });
+          };
 
-    renderFreshnessPill(stats);
-    map.setData(geo);
-    placeSearchIndex.build(geo, loadedProtectedWaters, loadedRivers, null);
-    loadingOverlay?.classList.add("hidden");
+          const mountPlaces = (nextState: PlacesUrlState) => {
+            placesState = nextState;
+            renderPlacesView({
+              root: placesRoot,
+              bundle,
+              outfalls: loadedOutfalls,
+              state: placesState,
+              onChange: (next) => {
+                placesState = next;
+                scheduleUrlSync(true);
+              },
+              onShowOnMap: showEntityOnMap,
+              onInspectOutfall: inspectOutfall,
+            });
+          };
+
+          applyPlacesRouteFn = mountPlaces;
+          openEntityViewFn = (kind, name) => {
+            const list = loadedEntityIndex?.entities[kind] ?? [];
+            const match = list.find((e) => e.name.toLowerCase() === name.trim().toLowerCase());
+            activateTab("places", false);
+            mountPlaces({
+              kind,
+              slug: match?.slug,
+              norm: placesState.norm,
+            });
+            scheduleUrlSync(true);
+          };
+
+          mountPlaces(placesState);
+        }
+        return bundle;
+      })
+      .catch((err) => {
+        console.error("Failed to load entity index:", err);
+        const el = document.getElementById("places-content");
+        if (el) el.innerHTML = `<div class="info-card">Failed to load UK places &amp; areas index.</div>`;
+        entityIndexPromise = null;
+        return null;
+      });
+    return entityIndexPromise;
+  };
+
+  const renderOverviewNow = () => {
+    const ovRoot = document.getElementById("overview-content");
+    if (!ovRoot) return;
+    renderOverview({
+      root: ovRoot,
+      stats: loadedSummaryStats,
+      trends: loadedEaTrends,
+      hydro: loadedHydroSummary,
+      notable: loadedNotableEvents,
+      forensicAudit: loadedForensicAudit,
+      getEntityIndex: () => loadedEntityIndex,
+      ensureEntityIndex,
+      onOpenLive: (opts) => openLiveWithOpts(opts),
+      onPrefetchLive: () => {
+        void ensureLiveMapLoaded();
+      },
+      onOpenTab: (tab) => activateTab(tab, true),
+      onOpenEntity: (kind, slug) => {
+        placesState = { ...placesState, kind, slug };
+        activateTab("places", true);
+        void ensureEntityIndex().then(() => {
+          applyPlacesRouteFn?.(placesState);
+        });
+      },
+      onOpenNotableEvent: (ev) => {
+        pendingNotableEvent = ev;
+        activateTab("live", true);
+        void ensureLiveMapLoaded();
+      },
+    });
+  };
+
+  const ensureOverviewData = (): Promise<void> => {
+    if (overviewDataPromise) return overviewDataPromise;
+    overviewDataPromise = Promise.all([
+      fetch("./data/summary_stats.json")
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch("./data/ea_trends.json")
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch("./data/hydro_receptors.json")
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch("./data/notable_events.json")
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch("./data/forensic_audit.json")
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ]).then(([stats, trends, hydro, notable, fa]) => {
+      if (stats) {
+        loadedSummaryStats = stats as SummaryStats;
+        latestSnapshotIso = loadedSummaryStats.generated_at_utc;
+        renderFreshnessPill(loadedSummaryStats);
+      }
+      if (trends) loadedEaTrends = trends as EATrends;
+      if (hydro) loadedHydroSummary = hydro as HydroReceptorsSummary;
+      if (notable) loadedNotableEvents = notable as NotableEventsBundle;
+      if (fa) loadedForensicAudit = fa as ForensicAuditSummary;
+      renderOverviewNow();
+      if (activeTab === "trends" && loadedEaTrends && !trendsRendered) {
+        trendsRendered = true;
+        renderEATrends(loadedEaTrends, trendsState, (next) => {
+          trendsState = next;
+          scheduleUrlSync(true);
+        });
+      }
+    });
+    return overviewDataPromise;
+  };
+
+  const ensureTabData = (tab: TabId) => {
+    if (tab === "overview") {
+      void ensureOverviewData();
+      return;
+    }
+    if (tab === "places") {
+      void ensureEntityIndex();
+      return;
+    }
+    if (tab === "trends") {
+      if (loadedEaTrends && !trendsRendered) {
+        trendsRendered = true;
+        renderEATrends(loadedEaTrends, trendsState, (next) => {
+          trendsState = next;
+          scheduleUrlSync(true);
+        });
+      } else if (!loadedEaTrends) {
+        void ensureOverviewData();
+      }
+      return;
+    }
+    if (tab === "forensics" && !forensicsLoaded) {
+      forensicsLoaded = true;
+      void Promise.all([
+        loadedForensicAudit
+          ? Promise.resolve(loadedForensicAudit)
+          : fetch("./data/forensic_audit.json")
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null),
+        fetch("./data/anomaly_report.json")
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        hwSummaryData
+          ? Promise.resolve(hwSummaryData)
+          : fetch("./data/monitor_hardware.json")
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null),
+        fetch("./data/monitor_activity.json")
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]).then(([fa, anomaly, hw, activity]) => {
+        if (fa) loadedForensicAudit = fa as ForensicAuditSummary;
+        if (hw) hwSummaryData = hw as MonitorHardwareSummary;
+        if (activity) loadedMonitorActivity = activity as MonitorActivityBundle;
+        renderForensicsTab(
+          loadedForensicAudit,
+          (anomaly as AnomalyReport | null) ?? null,
+          hwSummaryData,
+          inspectOutfall,
+          (opts) => {
+            activateTab("live", true);
+            void ensureLiveMapLoaded().then(() => {
+              applyMonitorViewFn?.(opts);
+            });
+          }
+        );
+      });
+      return;
+    }
+    if (tab === "reaudit" && !reauditLoaded) {
+      reauditLoaded = true;
+      fetch("./data/legacy_reaudit.json")
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+        .then((reaudit: LegacyReaudit) =>
+          renderReaudit(reaudit, reauditState, (next) => {
+            reauditState = next;
+            scheduleUrlSync(true);
+          })
+        )
+        .catch((err) => {
+          console.error("Failed to load legacy reaudit bundle:", err);
+          reauditLoaded = false;
+          document.getElementById("reaudit-content")!.innerHTML =
+            `<div class="info-card">Failed to load 2020&ndash;2023 re-audit data.</div>`;
+        });
+      return;
+    }
+    if (tab === "coastal" && !coastalLoaded) {
+      coastalLoaded = true;
+      fetch("./data/coastal_study.json")
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+        .then((coastal: CoastalStudy) =>
+          renderCoastalStudy(coastal, coastalState, (next) => {
+            coastalState = next;
+            scheduleUrlSync(true);
+          })
+        )
+        .catch((err) => {
+          console.error("Failed to load coastal study bundle:", err);
+          coastalLoaded = false;
+          document.getElementById("coastal-content")!.innerHTML =
+            `<div class="info-card">Failed to load coastal &amp; Solent study data.</div>`;
+        });
+      fetch("./data/wwtw_forensics.json")
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+        .then((wwtw: WWTWForensicsBundle) => renderWWTWForensics(wwtw, inspectOutfall))
+        .catch(() => {
+          const el = document.getElementById("wwtw-forensics-content");
+          if (el) el.innerHTML = "";
+        });
+    }
+  };
+  ensureTabDataFn = ensureTabData;
+
+  const inspectOutfall = (uid: string) => {
+    pendingInspectUid = uid;
+    activateTab("live", true);
+    void ensureLiveMapLoaded();
+  };
+
+  const openLiveWithOpts = (opts?: {
+    company?: string;
+    receptor?: string;
+    query?: string;
+    locate?: boolean;
+  }) => {
+    if (opts) {
+      pendingOpenLiveOpts = opts;
+    }
+    activateTab("live", true);
+    void ensureLiveMapLoaded();
+  };
+
+  const ensureLiveMapLoaded = (): Promise<void> => {
+    if (liveMapLoadPromise) return liveMapLoadPromise;
+    liveMapLoadPromise = (async () => {
+      const map = new ObservatoryMap(
+        "map",
+        renderDrawer,
+        initialTheme,
+        !widescreenMq.matches,
+        renderReachDrawer,
+        initialRoute.live.camera,
+        (cam) => {
+          currentCamera = cam;
+          if (activeTab === "live") {
+            scheduleUrlSync(false);
+          }
+        }
+      );
+      mapInstance = map;
+      map.setOnSelectProtectedWater(renderProtectedWaterDrawer);
+      onThemeChange((resolved) => map.setTheme(resolved));
+
+      try {
+        await ensureOverviewData();
+        const stats: SummaryStats | null = loadedSummaryStats;
+        const geoRes = await fetch("./data/uk_outfalls.geojson");
+        if (!geoRes.ok || !stats) {
+          throw new Error(`HTTP ${geoRes.status}`);
+        }
+        const geo: OutfallGeoJSON = await geoRes.json();
+        latestSnapshotIso = stats.generated_at_utc;
+        loadedOutfalls = geo;
+
+        map.setData(geo);
+        placeSearchIndex.build(geo, loadedProtectedWaters, loadedRivers, null);
+        loadingOverlay?.classList.add("hidden");
 
     const select = document.getElementById("company-filter") as HTMLSelectElement;
     stats.companies.forEach((c) => {
@@ -2884,15 +3221,6 @@ async function boot(): Promise<void> {
       resetBtn.classList.toggle("hidden", !isFiltered);
       emptyOverlay?.classList.toggle("hidden", res.total > 0);
       renderCompanyTable(stats, activeCompany, setCompany);
-      if (hydroSummary) {
-        renderReceptorCard(hydroSummary, activeReceptor, setReceptor);
-      }
-    };
-
-    const setReceptor = (rc: string) => {
-      activeReceptor = rc;
-      receptorSelect.value = rc;
-      update(false);
     };
 
     const setCompany = (company: string) => {
@@ -3520,16 +3848,11 @@ async function boot(): Promise<void> {
       applyLegendMinimized(legendMin, true);
     });
 
-    // Load hydrological receptor summary, river network, and transport timeline asynchronously
+    // Load river network and transport timeline asynchronously (only once #live is opened)
     Promise.all([
-      fetch("./data/hydro_receptors.json").then((r) => (r.ok ? r.json() : null)).catch(() => null),
       fetch("./data/river_network_impacted.geojson").then((r) => (r.ok ? r.json() : null)).catch(() => null),
       fetch("./data/transport_timeline.json").then((r) => (r.ok ? r.json() : null)).catch(() => null),
-    ]).then(([hydro, rivers, timeline]: [HydroReceptorsSummary | null, RiverNetworkGeoJSON | null, TransportTimeline | null]) => {
-      if (hydro) {
-        hydroSummary = hydro;
-        renderReceptorCard(hydro, activeReceptor, setReceptor);
-      }
+    ]).then(([rivers, timeline]: [RiverNetworkGeoJSON | null, TransportTimeline | null]) => {
       if (rivers && timeline) {
         loadedRivers = rivers;
         loadedTimeline = timeline;
@@ -3541,7 +3864,14 @@ async function boot(): Promise<void> {
         }
         currentFrameIdx = resolveTimelineFrameIndex(timeline.timestamps, pendingTimelineTs);
         pendingTimelineTs = undefined;
-        map.setTransportData(rivers, timeline);
+        map.setTransportData(rivers, timeline, {
+          showRivers,
+          showPlumes,
+          showPuffRings,
+          tracerMode: currentTracerMode,
+          cumulative: cumulativeMode,
+          frameIdx: currentFrameIdx,
+        });
         if (pendingReachLid) {
           const lid = pendingReachLid;
           pendingReachLid = null;
@@ -3762,26 +4092,55 @@ async function boot(): Promise<void> {
         }
       }
     });
-  } catch (err) {
-    bootHydrating = false;
-    console.error("Failed to load live bundles:", err);
-    if (loadingOverlay) {
-      loadingOverlay.innerHTML = `<div class="map-overlay-card">Unable to load live UK outfall telemetry. Please refresh or check <code>data/uk_outfalls.geojson</code>.</div>`;
-    }
-  }
-
-  const inspectOutfall = (uid: string) => {
-    activateTab("live", false);
-    if (resetAllFiltersFn) resetAllFiltersFn();
-    selectedOutfallUid = uid;
-    selectedReachLid = null;
-    scheduleUrlSync(true);
-    requestAnimationFrame(() => {
-      map.resize();
-      map.focusOutfall(uid);
-      document.getElementById("map")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    });
+        renderMapLegend(activeColorMode, hwSummaryData);
+        if (pendingOpenLiveOpts) {
+          const opts = pendingOpenLiveOpts;
+          pendingOpenLiveOpts = null;
+          if (opts.company) {
+            setCompany(opts.company);
+            setLiveSubtabFn?.("companies");
+          } else if (opts.receptor) {
+            activeReceptor = opts.receptor;
+            receptorSelect.value = opts.receptor;
+            update(false);
+          } else if (opts.query) {
+            activeQuery = opts.query;
+            searchInput.value = opts.query;
+            update(false);
+          }
+          if (opts.locate) {
+            document.getElementById("locate-me-btn")?.click();
+          }
+        }
+        if (pendingInspectUid) {
+          const uid = pendingInspectUid;
+          pendingInspectUid = null;
+          resetAllFiltersFn?.();
+          selectedOutfallUid = uid;
+          selectedReachLid = null;
+          scheduleUrlSync(true);
+          requestAnimationFrame(() => {
+            map.resize();
+            map.focusOutfall(uid);
+          });
+        }
+        if (pendingNotableEvent) {
+          const ev = pendingNotableEvent;
+          pendingNotableEvent = null;
+          jumpToNotableEventFn?.(ev);
+        }
+      } catch (err) {
+        bootHydrating = false;
+        liveMapLoadPromise = null;
+        console.error("Failed to load live bundles:", err);
+        if (loadingOverlay) {
+          loadingOverlay.innerHTML = `<div class="map-overlay-card">Unable to load live UK outfall telemetry. Please refresh or check <code>data/uk_outfalls.geojson</code>.</div>`;
+        }
+      }
+    })();
+    return liveMapLoadPromise;
   };
+  ensureLiveMapFn = ensureLiveMapLoaded;
 
   jumpToNotableEventFn = (ev) => {
     activateTab("live", false);
@@ -3796,185 +4155,22 @@ async function boot(): Promise<void> {
       }
     }
     requestAnimationFrame(() => {
-      map.resize();
+      mapInstance?.resize();
       if (ev.asset_uid) {
-        map.focusOutfall(ev.asset_uid, true);
+        mapInstance?.focusOutfall(ev.asset_uid, true);
       } else {
-        map.flyToPoint(ev.lon, ev.lat, 8.5);
+        mapInstance?.flyToPoint(ev.lon, ev.lat, 8.5);
       }
       document.getElementById("map")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     });
   };
 
-  let faData: ForensicAuditSummary | null = null;
-  let anomalyData: AnomalyReport | null = null;
-  await Promise.all([
-    fetch("./data/forensic_audit.json")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => (faData = d))
-      .catch(() => null),
-    fetch("./data/anomaly_report.json")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => (anomalyData = d))
-      .catch(() => null),
-    fetch("./data/monitor_hardware.json")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => (hwSummaryData = d))
-      .catch(() => null),
-    fetch("./data/notable_events.json")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => (loadedNotableEvents = d))
-      .catch(() => null),
-    fetch("./data/monitor_activity.json")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => (loadedMonitorActivity = d))
-      .catch(() => null),
-  ]);
-
-  if (loadedNotableEvents?.events?.length) {
-    const sbCard = document.getElementById("notable-sidebar-card");
-    const sbList = document.getElementById("notable-sidebar-list");
-    if (sbCard && sbList) {
-      sbCard.hidden = false;
-      sbList.className = "notable-list";
-      sbList.innerHTML = loadedNotableEvents.events
-        .slice(0, 5)
-        .map(
-          (ev) => `
-          <button type="button" class="notable-item" data-sb-ev-id="${escapeHtml(ev.id)}">
-            <span class="notable-item-head">
-              <span>${escapeHtml(ev.title)}</span>
-            </span>
-            <span class="notable-item-meta">${escapeHtml(ev.summary)}</span>
-          </button>`
-        )
-        .join("");
-      sbList.querySelectorAll<HTMLButtonElement>(".notable-item").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const ev = (loadedNotableEvents?.events ?? []).find((x) => x.id === btn.dataset.sbEvId);
-          if (ev) jumpToNotableEventFn?.(ev);
-        });
-      });
-    }
+  // Boot: load lightweight Overview metadata (~109 KB) first; defer 34 MB map until needed.
+  activateTab(initialRoute.tab, false);
+  if (initialRoute.tab === "methods" && initialRoute.methods.section) {
+    scrollToMethodAnchor(initialRoute.methods.section);
   }
-  renderMapLegend(activeColorMode, hwSummaryData);
-  renderForensicsTab(
-    faData,
-    anomalyData,
-    hwSummaryData,
-    inspectOutfall,
-    (opts) => applyMonitorViewFn?.(opts)
-  );
-
-  fetch("./data/legacy_reaudit.json")
-    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-    .then((reaudit: LegacyReaudit) =>
-      renderReaudit(reaudit, reauditState, (next) => {
-        reauditState = next;
-        scheduleUrlSync(true);
-      })
-    )
-    .catch((err) => {
-      console.error("Failed to load legacy reaudit bundle:", err);
-      document.getElementById("reaudit-content")!.innerHTML =
-        `<div class="info-card">Failed to load 2020&ndash;2023 re-audit data.</div>`;
-    });
-
-  fetch("./data/coastal_study.json")
-    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-    .then((coastal: CoastalStudy) =>
-      renderCoastalStudy(coastal, coastalState, (next) => {
-        coastalState = next;
-        scheduleUrlSync(true);
-      })
-    )
-    .catch((err) => {
-      console.error("Failed to load coastal study bundle:", err);
-      document.getElementById("coastal-content")!.innerHTML =
-        `<div class="info-card">Failed to load coastal &amp; Solent study data.</div>`;
-    });
-
-  fetch("./data/ea_trends.json")
-    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-    .then((trends: EATrends) =>
-      renderEATrends(trends, trendsState, (next) => {
-        trendsState = next;
-        scheduleUrlSync(true);
-      })
-    )
-    .catch((err) => {
-      console.error("Failed to load EA trends bundle:", err);
-      document.getElementById("trends-content")!.innerHTML =
-        `<div class="info-card">Failed to load 5-year UK trends data.</div>`;
-    });
-
-  fetch("./data/entity_index.json")
-    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-    .then((bundle: EntityIndexBundle) => {
-      loadedEntityIndex = bundle;
-      const placesRoot = document.getElementById("places-content")!;
-      const showEntityOnMap = (entity: EntitySummary) => {
-        activateTab("live", false);
-        if (resetAllFiltersFn) resetAllFiltersFn();
-        const searchEl = document.getElementById("search-box") as HTMLInputElement | null;
-        if (searchEl && (entity.kind === "constituency" || entity.kind === "beach" || entity.kind === "shellfish")) {
-          searchEl.value = entity.name;
-          searchEl.dispatchEvent(new Event("input", { bubbles: true }));
-        }
-        const [minLon, minLat, maxLon, maxLat] = entity.bbox;
-        const cLon = (minLon + maxLon) / 2;
-        const cLat = (minLat + maxLat) / 2;
-        requestAnimationFrame(() => {
-          map.resize();
-          map.flyToPoint(cLon, cLat, entity.kind === "beach" ? 12 : 10.5);
-          document.getElementById("map")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        });
-      };
-
-      const mountPlaces = (nextState: PlacesUrlState) => {
-        placesState = nextState;
-        renderPlacesView({
-          root: placesRoot,
-          bundle,
-          outfalls: loadedOutfalls,
-          state: placesState,
-          onChange: (next) => {
-            placesState = next;
-            scheduleUrlSync(true);
-          },
-          onShowOnMap: showEntityOnMap,
-          onInspectOutfall: inspectOutfall,
-        });
-      };
-
-      applyPlacesRouteFn = mountPlaces;
-      openEntityViewFn = (kind, name) => {
-        const list = loadedEntityIndex?.entities[kind] ?? [];
-        const match = list.find((e) => e.name.toLowerCase() === name.trim().toLowerCase());
-        activateTab("places", false);
-        mountPlaces({
-          kind,
-          slug: match?.slug,
-          norm: placesState.norm,
-        });
-        scheduleUrlSync(true);
-      };
-
-      mountPlaces(placesState);
-    })
-    .catch((err) => {
-      console.error("Failed to load entity index:", err);
-      const el = document.getElementById("places-content");
-      if (el) el.innerHTML = `<div class="info-card">Failed to load UK places &amp; areas index.</div>`;
-    });
-
-  fetch("./data/wwtw_forensics.json")
-    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-    .then((wwtw: WWTWForensicsBundle) => renderWWTWForensics(wwtw, inspectOutfall))
-    .catch(() => {
-      const el = document.getElementById("wwtw-forensics-content");
-      if (el) el.innerHTML = "";
-    });
+  await ensureOverviewData();
 }
 
 function renderWWTWForensics(
