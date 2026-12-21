@@ -38,6 +38,8 @@ export interface OverviewRenderOptions {
   onOpenTab: (tab: TabId) => void;
   onOpenEntity: (kind: EntityKind, slug: string) => void;
   onOpenCompany: (company: string) => void;
+  /** Mount the site-wide search on an input and its listbox. */
+  mountSearch: (input: HTMLInputElement, list: HTMLUListElement) => void;
   onOpenNotableEvent: (ev: NotableEvent) => void;
 }
 
@@ -49,35 +51,6 @@ const ENTITY_KIND_LABELS: Record<EntityKind, string> = {
   river: "River",
   aonb: "National Landscape",
 };
-
-interface OverviewSuggestion {
-  label: string;
-  sub: string;
-  kind: EntityKind;
-  slug: string;
-}
-
-function searchEntityIndex(bundle: EntityIndexBundle, rawQuery: string): OverviewSuggestion[] {
-  const q = rawQuery.trim().toLowerCase();
-  if (!q) return [];
-  const results: OverviewSuggestion[] = [];
-  const kinds: EntityKind[] = ["beach", "constituency", "river", "shellfish", "aonb", "senedd"];
-  for (const kind of kinds) {
-    const rows = bundle.entities[kind] ?? [];
-    for (const row of rows) {
-      const nameLower = row.name.toLowerCase();
-      if (!nameLower.includes(q)) continue;
-      results.push({
-        label: row.name,
-        sub: `${ENTITY_KIND_LABELS[kind]} · ${row.assets.toLocaleString()} monitors`,
-        kind,
-        slug: row.slug,
-      });
-      if (results.length >= 12) return results;
-    }
-  }
-  return results;
-}
 
 export function renderOverview(opts: OverviewRenderOptions): void {
   const {
@@ -243,7 +216,7 @@ export function renderOverview(opts: OverviewRenderOptions): void {
           </div>
           <div class="overview-hero-actions">
             <div class="place-search-wrap overview-search-wrap">
-              <label class="sr-only" for="overview-search-box">Search beach, river, constituency or outfall</label>
+              <label class="sr-only" for="overview-search-box">Search places, water companies and monitors</label>
               <div class="place-search-box">
                 <input
                   id="overview-search-box"
@@ -252,11 +225,11 @@ export function renderOverview(opts: OverviewRenderOptions): void {
                   aria-autocomplete="list"
                   aria-expanded="false"
                   aria-controls="overview-search-list"
-                  placeholder="Beach, river, constituency or town..."
+                  autocomplete="off"
+                  placeholder="Beach, river, town, postcode or monitor"
                 />
-                <ul id="overview-search-list" class="place-search-list hidden" role="listbox" aria-label="Matching places and areas"></ul>
+                <ul id="overview-search-list" class="place-search-list hidden" role="listbox" aria-label="Search results"></ul>
               </div>
-              <button type="button" id="overview-search-go" class="btn-ghost locate-btn">Find on map</button>
               <button type="button" id="overview-locate-btn" class="btn-ghost locate-btn" title="Open the live map near your current location">Locate me</button>
             </div>
             <div class="overview-cta-row">
@@ -308,7 +281,7 @@ export function renderOverview(opts: OverviewRenderOptions): void {
           <div class="kpi-sub">${stats ? `${pct(discharging)} of ${totalMonitors.toLocaleString()} monitors` : "Loading snapshot"} &middot; Observed</div>
         </div>
         <div class="kpi">
-          <div class="kpi-label">Recent (<span class="nowrap">&le;48 h</span>) ${explainBtn("status_recent_48h")}</div>
+          <div class="kpi-label"><span>Recent <span class="nowrap">&le;48 h</span></span> ${explainBtn("status_recent_48h")}</div>
           <div class="kpi-value status-text-recent">${stats ? recent.toLocaleString() : "—"}</div>
           <div class="kpi-sub">${stats ? `${pct(recent)} of ${totalMonitors.toLocaleString()} monitors` : "Loading snapshot"} &middot; Observed</div>
         </div>
@@ -380,7 +353,7 @@ export function renderOverview(opts: OverviewRenderOptions): void {
             <p>${escapeHtml(dataQualityCopy)}</p>
           </button>
           <button type="button" class="overview-nav-card" data-ov-tab="coastal">
-            <h3>Coastal waters</h3>
+            <h3>Solent coastal case study</h3>
             <p>Tidal persistence, bathing water comparisons, and wastewater permit screening around coastal harbours.</p>
           </button>
           <button type="button" class="overview-nav-card" data-ov-tab="reaudit">
@@ -551,123 +524,8 @@ export function renderOverview(opts: OverviewRenderOptions): void {
     });
   });
 
-  // Wire lightweight place search (lazily loads entity_index.json only on focus/input)
+  // The hero search is the same component as the header search.
   const searchInput = root.querySelector<HTMLInputElement>("#overview-search-box");
   const searchList = root.querySelector<HTMLUListElement>("#overview-search-list");
-  const searchGo = root.querySelector<HTMLButtonElement>("#overview-search-go");
-
-  if (searchInput && searchList) {
-    let suggestions: OverviewSuggestion[] = [];
-    let activeIdx = -1;
-
-    const closeList = () => {
-      searchList.classList.add("hidden");
-      searchInput.setAttribute("aria-expanded", "false");
-      activeIdx = -1;
-    };
-
-    const renderList = () => {
-      const q = searchInput.value.trim();
-      if (!q) {
-        closeList();
-        return;
-      }
-      const bundle = getEntityIndex();
-      if (!bundle) {
-        searchList.innerHTML = `<li class="place-search-opt" aria-disabled="true"><span>Loading places index…</span></li>`;
-        searchList.classList.remove("hidden");
-        searchInput.setAttribute("aria-expanded", "true");
-        return;
-      }
-      suggestions = searchEntityIndex(bundle, q);
-      if (suggestions.length === 0) {
-        searchList.innerHTML = `<li class="place-search-opt" data-ov-map-query="1"><span>Search "${escapeHtml(q)}" on live map</span><span class="place-search-kind">Outfalls / postcodes</span></li>`;
-      } else {
-        searchList.innerHTML = suggestions
-          .map(
-            (s, i) => `
-            <li class="place-search-opt" role="option" aria-selected="${i === activeIdx}" data-ov-sidx="${i}">
-              <span>${escapeHtml(s.label)}</span>
-              <span class="place-search-kind">${escapeHtml(s.sub)}</span>
-            </li>`
-          )
-          .join("");
-      }
-      searchList.classList.remove("hidden");
-      searchInput.setAttribute("aria-expanded", "true");
-    };
-
-    const triggerLazyLoad = () => {
-      if (!getEntityIndex()) {
-        void ensureEntityIndex().then(() => {
-          if (searchInput.value.trim()) renderList();
-        });
-      }
-    };
-
-    searchInput.addEventListener("focus", triggerLazyLoad);
-    searchInput.addEventListener("input", () => {
-      activeIdx = -1;
-      triggerLazyLoad();
-      renderList();
-    });
-    searchInput.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") {
-        closeList();
-        return;
-      }
-      if (ev.key === "ArrowDown" && suggestions.length > 0) {
-        ev.preventDefault();
-        activeIdx = Math.min(suggestions.length - 1, activeIdx + 1);
-        renderList();
-        return;
-      }
-      if (ev.key === "ArrowUp" && suggestions.length > 0) {
-        ev.preventDefault();
-        activeIdx = Math.max(0, activeIdx - 1);
-        renderList();
-        return;
-      }
-      if (ev.key === "Enter") {
-        ev.preventDefault();
-        if (activeIdx >= 0 && suggestions[activeIdx]) {
-          const picked = suggestions[activeIdx];
-          closeList();
-          onOpenEntity(picked.kind, picked.slug);
-        } else {
-          const q = searchInput.value.trim();
-          closeList();
-          onOpenLive(q ? { query: q } : undefined);
-        }
-      }
-    });
-
-    searchList.addEventListener("mousedown", (ev) => {
-      const li = (ev.target as HTMLElement | null)?.closest<HTMLLIElement>(".place-search-opt");
-      if (!li) return;
-      ev.preventDefault();
-      if (li.dataset.ovMapQuery) {
-        const q = searchInput.value.trim();
-        closeList();
-        onOpenLive(q ? { query: q } : undefined);
-        return;
-      }
-      const idx = Number(li.dataset.ovSidx);
-      const picked = suggestions[idx];
-      if (picked) {
-        closeList();
-        onOpenEntity(picked.kind, picked.slug);
-      }
-    });
-
-    searchInput.addEventListener("blur", () => {
-      window.setTimeout(closeList, 140);
-    });
-
-    searchGo?.addEventListener("click", () => {
-      const q = searchInput.value.trim();
-      closeList();
-      onOpenLive(q ? { query: q } : undefined);
-    });
-  }
+  if (searchInput && searchList) opts.mountSearch(searchInput, searchList);
 }

@@ -278,6 +278,16 @@ export const GLOSSARY = {
       "Screening estimate, not yet checked against bathing-water samples. Coarse forcing tiers miss harbour and channel circulation, and the upper tidal reaches of some estuaries (for example the Thames above Southend) sit outside the coastal mask and are covered by the river model instead.",
     methodAnchor: "method-transport",
   },
+  map_mode: {
+    title: "Monitors or spread estimate",
+    summary:
+      "The map shows one kind of evidence at a time. Monitors (observed) shows what each storm overflow monitor last reported. Spread estimate (model) adds the 72-hour river and coastal model, with its timeline.",
+    formula:
+      "Observed: latest company feed status per monitor. Model: river load and coastal plume field from the transport model, driven by reported discharge durations (Model estimate).",
+    caveat:
+      "The spread estimate is a screening model built from discharge durations, not water samples. It does not show where water is safe or unsafe.",
+    methodAnchor: "method-transport",
+  },
   puff_contours: {
     title: "Model particles",
     summary:

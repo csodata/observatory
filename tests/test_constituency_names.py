@@ -1,7 +1,9 @@
 from csodata.export.constituency_names import (
     ConstituencyResolver,
     display_constituency_name,
+    senedd_2026_for,
 )
+from csodata.export.entity_index import split_water_names
 
 
 def _resolver() -> ConstituencyResolver:
@@ -48,3 +50,20 @@ def test_scottish_seat_with_ons_suffix_stays_scottish() -> None:
         "Scotland",
         True,
     )
+
+
+def test_split_water_names() -> None:
+    assert split_water_names("Langstone Harbour; Portsmouth Harbour") == [
+        "Langstone Harbour",
+        "Portsmouth Harbour",
+    ]
+    assert split_water_names("A; A ;") == ["A"]
+    assert split_water_names(None) == []
+
+
+def test_senedd_2026_pairs_westminster_seats() -> None:
+    assert senedd_2026_for("Caerfyrddin") == "Sir Gaerfyrddin"
+    assert senedd_2026_for("Llanelli") == "Sir Gaerfyrddin"
+    assert senedd_2026_for("Montgomeryshire and Glyndwr") == "Gwynedd Maldwyn"
+    assert senedd_2026_for("Ogmore") is None
+    assert senedd_2026_for("Forest of Dean Co Const") is None

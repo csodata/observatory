@@ -95,6 +95,8 @@ export interface CompanySummary {
 
 export interface SummaryStats {
   generated_at_utc: string;
+  /** Identifier of this data build, cited with every figure. */
+  dataset_version?: string;
   /** Latest poll in the ledger. Older builds omit it; fall back to generated_at_utc. */
   observed_at_utc?: string | null;
   ledger_start_utc?: string | null;
@@ -236,6 +238,7 @@ export interface EATrends {
   }>;
   top_outfalls_2025: Array<{
     unique_id: string;
+    permit_ref?: string | null;
     site_name: string;
     company: string;
     constituency: string | null;
@@ -257,6 +260,7 @@ export interface EATrends {
     string,
     Array<{
       unique_id: string;
+      permit_ref?: string | null;
       site_name: string;
       company: string;
       constituency: string | null;

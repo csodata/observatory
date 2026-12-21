@@ -17,7 +17,8 @@ export type TabId =
   | "coastal"
   | "methods"
   | "monitor"
-  | "company";
+  | "company"
+  | "compare";
 export type TrendsNorm = "totals" | "per_monitor";
 export type TrendsMetric = "hours" | "spills";
 export type ReauditMode = "onset" | "active_under24" | "not_genuine";
@@ -29,7 +30,11 @@ export interface CameraState {
   zoom: number;
 }
 
+export type MapMode = "observed" | "model";
+
 export interface LiveUrlState {
+  /** Which evidence tier the map shows: observed monitors, or model spread. */
+  mapMode: MapMode;
   camera?: CameraState;
   outfall?: string;
   reach?: string;
@@ -78,6 +83,8 @@ export interface MethodsUrlState {
 export interface ProfileUrlState {
   monitor?: string;
   company?: string;
+  /** Places on the compare page, as "kind:slug". */
+  compare?: string[];
 }
 
 export interface PlacesUrlState {
@@ -118,6 +125,7 @@ export const VALID_TABS = new Set<TabId>([
   "methods",
   "monitor",
   "company",
+  "compare",
 ]);
 
 export const VALID_ENTITY_KINDS = new Set<EntityKind>([
@@ -184,6 +192,7 @@ export const DEFAULT_CLUSTER_MAX_ZOOM = 9;
 
 export function createDefaultLiveState(): LiveUrlState {
   return {
+    mapMode: "observed",
     company: "all",
     receptor: "all",
     statuses: [...ALL_STATUSES],
@@ -345,6 +354,7 @@ export function parseRoute(hash: string): ParsedRoute {
       live.reach = reach;
     }
 
+    if (params.get("mode") === "model") live.mapMode = "model";
     const company = params.get("company")?.trim();
     if (company) live.company = company;
 
@@ -463,6 +473,13 @@ export function parseRoute(hash: string): ParsedRoute {
     if (section && /^[a-zA-Z0-9_-]+$/.test(section)) {
       methods.section = section;
     }
+  } else if (tab === "compare") {
+    const raw = params.get("p") ?? "";
+    profile.compare = raw
+      .split(",")
+      .map((x) => x.trim())
+      .filter((x) => /^[a-z]+:[a-z0-9-]+$/.test(x))
+      .slice(0, 4);
   } else if (tab === "monitor" || tab === "company") {
     const id = params.get("id")?.trim();
     if (id && id.length <= 200) {
@@ -532,6 +549,7 @@ export function serializeRoute(tab: TabId, state: FullRouteState): string {
       qs.set("vintage", l.vintageCohort);
     }
 
+    if (l.mapMode === "model") qs.set("mode", "model");
     if (!l.showRivers) qs.set("rivers", "0");
     if (!l.showPlumes) qs.set("plumes", "0");
     if (l.showPuffRings) qs.set("puffs", "1");
@@ -574,6 +592,8 @@ export function serializeRoute(tab: TabId, state: FullRouteState): string {
     if (state.profile?.monitor) qs.set("id", state.profile.monitor);
   } else if (tab === "company") {
     if (state.profile?.company) qs.set("id", state.profile.company);
+  } else if (tab === "compare") {
+    if (state.profile?.compare?.length) qs.set("p", state.profile.compare.join(","));
   }
 
   const str = qs.toString();

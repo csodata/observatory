@@ -1,5 +1,11 @@
 import { renderBarChartSvg, wireChartInteractivity } from "./charts";
-import { copyCitation, downloadEntitySummaryCardPng, downloadSvgChartAsPng } from "./exportUtils";
+import { COMPARE_MAX, compareHash, readCompareList, toggleCompare } from "./compare";
+import {
+  copyCitation,
+  downloadEntitySummaryCardPng,
+  downloadOutfallsCsv,
+  downloadSvgChartAsPng,
+} from "./exportUtils";
 import { COMPANY_LABELS, STATUS_META, escapeHtml, formatRelativeAge, formatUkDateTime } from "./format";
 import { explainBtn } from "./popover";
 import { renderSortableTable } from "./table";
@@ -35,6 +41,14 @@ const KIND_SINGULAR: Record<EntityKind, string> = {
   senedd: "Welsh Senedd constituency",
 };
 
+/** Smallest monitor count for an area to enter the default per-monitor ranking. */
+const RANK_MIN_MONITORS: Partial<Record<EntityKind, number>> = {
+  constituency: 5,
+  senedd: 5,
+  aonb: 5,
+  river: 3,
+};
+
 function matchOutfallsForEntity(
   entity: EntitySummary,
   outfalls: OutfallGeoJSON | null
@@ -45,8 +59,11 @@ function matchOutfallsForEntity(
     const p = f.properties;
     if (entity.kind === "constituency") return (p.co ?? "").trim().toLowerCase() === target;
     if (entity.kind === "senedd") return (p.scn ?? "").trim().toLowerCase() === target;
-    if (entity.kind === "beach") return (p.bw ?? "").trim().toLowerCase() === target;
-    if (entity.kind === "shellfish") return (p.sf ?? "").trim().toLowerCase() === target;
+    // Designated-water fields can list several waters ("A; B").
+    const inList = (v: string | undefined | null) =>
+      (v ?? "").split(";").some((n) => n.trim().toLowerCase() === target);
+    if (entity.kind === "beach") return inList(p.bw);
+    if (entity.kind === "shellfish") return inList(p.sf);
     if (entity.kind === "river") return (p.rn ?? "").trim().toLowerCase() === target;
     if (entity.kind === "aonb") {
       return (p.ao ?? []).some((a) => a.trim().toLowerCase() === target);
@@ -114,6 +131,7 @@ export function renderPlacesView(opts: {
   let state: PlacesViewState = { ...opts.state };
   let searchQuery = "";
   let showSuperseded = false;
+  let showSmall = false;
 
   // Area types with no entries are hidden rather than shown as "(0)".
   const kinds: EntityKind[] = (
@@ -188,6 +206,8 @@ export function renderPlacesView(opts: {
               <button type="button" class="btn-ghost btn-sm" id="entity-copy-link">Copy link</button>
               <button type="button" class="btn-ghost btn-sm" id="entity-download-card">Download card (PNG)</button>
               <button type="button" class="btn-ghost btn-sm" id="entity-copy-cite">Copy citation</button>
+              <button type="button" class="btn-ghost btn-sm" id="entity-compare" aria-pressed="${readCompareList().includes(`${selected.kind}:${selected.slug}`)}">${readCompareList().includes(`${selected.kind}:${selected.slug}`) ? "Remove from compare" : "Add to compare"}</button>
+              ${readCompareList().length ? `<a class="btn-ghost btn-sm" href="${compareHash(readCompareList())}">Compare (${readCompareList().length})</a>` : ""}
               ${externalLinksHtml}
             </div>
           </div>
@@ -271,9 +291,23 @@ export function renderPlacesView(opts: {
 
         <div class="chart-actions" style="border-top:none;padding-top:0">
           <span class="muted-inline">How this was made: <a href="#methods">Methods &amp; data</a></span>
+          ${outfallsStatus === "ready" && entityOutfalls.length ? `<button type="button" class="btn-ghost btn-xs" id="entity-monitors-csv">Download these monitors (CSV)</button>` : ""}
           <a class="btn-ghost btn-xs" href="./data/entity_index.json" download>Download entity_index.json</a>
         </div>
       `;
+
+      document.getElementById("entity-compare")?.addEventListener("click", () => {
+        const res = toggleCompare(`${selected.kind}:${selected.slug}`);
+        if (res.full) {
+          const b = document.getElementById("entity-compare");
+          if (b) b.textContent = `Compare holds ${COMPARE_MAX} places; remove one first`;
+          return;
+        }
+        render();
+      });
+      document.getElementById("entity-monitors-csv")?.addEventListener("click", () => {
+        downloadOutfallsCsv(`${selected.slug}-monitors.csv`, entityOutfalls);
+      });
 
       const chartEl = document.getElementById("entity-yoy-chart");
       if (chartEl) wireChartInteractivity(chartEl);
@@ -414,7 +448,16 @@ export function renderPlacesView(opts: {
     // Index / ranked directory view
     const q = searchQuery.trim().toLowerCase();
     const supersededCount = list.filter((e) => e.boundary === "pre-2024").length;
-    const visible = showSuperseded ? list : list.filter((e) => e.boundary !== "pre-2024");
+    // Per-monitor rankings of areas with one or two monitors are dominated by
+    // single sites. Areas are ranked from a minimum count unless asked.
+    const minMonitors = RANK_MIN_MONITORS[state.kind] ?? 0;
+    const smallCount =
+      minMonitors > 0 ? list.filter((e) => e.assets < minMonitors && (showSuperseded || e.boundary !== "pre-2024")).length : 0;
+    const visible = list.filter(
+      (e) =>
+        (showSuperseded || e.boundary !== "pre-2024") &&
+        (showSmall || q || e.assets >= minMonitors)
+    );
     const filtered = q
       ? visible.filter((e) => e.name.toLowerCase().includes(q) || e.country.toLowerCase().includes(q))
       : visible;
@@ -423,6 +466,14 @@ export function renderPlacesView(opts: {
         ? `<p class="footnote" style="margin:0.5rem 0 0">
             ${supersededCount.toLocaleString()} ${supersededCount === 1 ? "area uses a pre-2024 constituency name" : "areas use pre-2024 constituency names"} from water company records. ${showSuperseded ? "They are shown with a label." : "They are left out of this ranking."}
             <button type="button" class="btn-ghost btn-xs" id="places-toggle-superseded" aria-pressed="${showSuperseded}">${showSuperseded ? "Hide them" : "Show them"}</button>
+          </p>`
+        : "";
+
+    const smallNote =
+      smallCount > 0
+        ? `<p class="footnote" style="margin:0.5rem 0 0">
+            ${smallCount.toLocaleString()} ${smallCount === 1 ? "area has" : "areas have"} fewer than ${minMonitors} monitors. ${showSmall ? "They are included; one monitor can put an area at the top." : "They are left out of this ranking because one monitor would decide the result. A name filter still finds them."}
+            <button type="button" class="btn-ghost btn-xs" id="places-toggle-small" aria-pressed="${showSmall}">${showSmall ? "Leave them out" : "Include them"}</button>
           </p>`
         : "";
 
@@ -448,12 +499,18 @@ export function renderPlacesView(opts: {
           </div>
           <label class="sr-only" for="places-search">Filter areas</label>
           <input id="places-search" type="search" value="${escapeHtml(searchQuery)}" placeholder="Filter ${escapeHtml(KIND_LABELS[state.kind].toLowerCase())}..." />
+          ${readCompareList().length ? `<a class="btn-ghost btn-sm" href="${compareHash(readCompareList())}">Compare (${readCompareList().length})</a>` : ""}
         </div>
         <div id="places-index-table"></div>
+        ${smallNote}
         ${supersededNote}
       </div>
     `;
 
+    document.getElementById("places-toggle-small")?.addEventListener("click", () => {
+      showSmall = !showSmall;
+      render();
+    });
     document.getElementById("places-toggle-superseded")?.addEventListener("click", () => {
       showSuperseded = !showSuperseded;
       render();
@@ -527,7 +584,8 @@ export function renderPlacesView(opts: {
         },
         {
           key: "gaps",
-          label: "<50% / 0% rep.",
+          label: "Monitors working <50% of year",
+          explainKey: "entity_reporting_gaps",
           align: "right",
           sortValue: (e) => e.low_reporting_lt50 + e.zero_reporting,
           render: (e) => `${e.low_reporting_lt50 + e.zero_reporting}`,

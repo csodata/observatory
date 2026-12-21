@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from csodata.analytics.audit import compute_offline_and_potential_pollution
-from csodata.export.constituency_names import ConstituencyResolver, display_constituency_name
+from csodata.export.constituency_names import (
+    ConstituencyResolver,
+    display_constituency_name,
+    senedd_2026_for,
+)
 from csodata.export.entity_index import build_entity_index
 from csodata.export.forensic_bundles import (
     build_duration_ecdf_latest,
@@ -87,6 +93,7 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         """
         SELECT
             unique_id,
+            permit_ref,
             COALESCE(site_name_ea, site_name_wasc, unique_id) AS site_name,
             water_company_name AS company,
             constituency,
@@ -107,6 +114,7 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         WITH ranked AS (
             SELECT
                 unique_id,
+                permit_ref,
                 COALESCE(site_name_ea, site_name_wasc, unique_id) AS site_name,
                 water_company_name AS company,
                 constituency,
@@ -125,6 +133,7 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         )
         SELECT
             unique_id,
+            permit_ref,
             site_name,
             company,
             constituency,
@@ -208,6 +217,24 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         "uk_rainfall_by_year": uk_rainfall_by_year,
         "duration_ecdf_latest": build_duration_ecdf_latest(store),
     }
+
+
+def _dataset_version(now_utc: datetime) -> str:
+    """Build identifier cited with every figure: UTC build time plus code commit if known."""
+    stamp = now_utc.strftime("%Y%m%dT%H%MZ")
+    sha = os.environ.get("GITHUB_SHA", "")[:7]
+    if not sha:
+        try:
+            sha = subprocess.run(
+                ["git", "rev-parse", "--short", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            sha = ""
+    return f"{stamp}-{sha}" if sha else stamp
 
 
 def build_monitor_hardware_summary(store: LakehouseStore) -> dict[str, Any]:
@@ -614,7 +641,12 @@ def export_web_bundles(
             "tnk": bool(row["tanker_receiving_centre"]) if row.get("tanker_receiving_centre") is not None else None,
             "crw": row.get("consent_receiving_water"),
             "cdm": round(float(row["consent_coord_diff_m"]), 0) if row.get("consent_coord_diff_m") is not None else None,
-            "scn": row.get("senedd_constituency"),
+            "scn": row.get("senedd_constituency")
+            or (
+                senedd_2026_for(co_resolver.resolve(row["constituency"])[0])
+                if row.get("constituency")
+                else None
+            ),
             "ao": aonb_list,
         }
         for k, v in optional_map.items():
@@ -638,6 +670,7 @@ def export_web_bundles(
 
     summary = {
         "generated_at_utc": now_utc.isoformat(),
+        "dataset_version": _dataset_version(now_utc),
         # The build time and the latest observation differ whenever an export
         # runs without a fresh poll. The UI labels "Observed" from this field.
         "observed_at_utc": ledger_end.isoformat() if ledger_end else None,

@@ -5,7 +5,7 @@
 // shared with the map popup so the two never say different things.
 
 import { renderBarChartSvg, wireChartInteractivity } from "./charts";
-import { copyCitation } from "./exportUtils";
+import { copyCitation, downloadCsv } from "./exportUtils";
 import {
   COMPANY_LABELS,
   RECEPTOR_LABELS,
@@ -273,6 +273,7 @@ export function renderMonitorProfile(opts: {
       </table>
       <div class="chart-actions">
         <span class="muted-inline">How this was made: <a href="#methods">Methods and data</a></span>
+        ${history?.ev?.length ? `<button type="button" class="btn-ghost btn-xs" id="profile-events-csv">Download events (CSV)</button>` : ""}
         <a class="btn-ghost btn-xs" href="./data/history/${encodeURIComponent(props.c)}.json" download>Download ${escapeHtml(companyLabel)} history (JSON)</a>
       </div>
     </div>
@@ -324,6 +325,13 @@ export function renderMonitorProfile(opts: {
   }
 
   wirePlaceLinks(root, cb);
+  document.getElementById("profile-events-csv")?.addEventListener("click", () => {
+    downloadCsv(
+      `${props.id}-events.csv`,
+      ["started_utc", "stopped_utc", "duration_minutes", "weather_class", "interrupted_by_offline"],
+      (history?.ev ?? []).map((r) => [r[0], r[1], r[2], r[3], r[4]])
+    );
+  });
   document.getElementById("profile-show-map")?.addEventListener("click", () => cb.onShowMonitorOnMap(uid));
   const linkBtn = document.getElementById("profile-copy-link") as HTMLButtonElement | null;
   linkBtn?.addEventListener("click", () => cb.onCopyLink(linkBtn));
@@ -373,12 +381,25 @@ export function renderCompanyProfile(opts: {
 
   const topPlaces = (eaName && trends?.top_constituencies_by_company_2025?.[eaName]) || [];
   const topOutfalls = (eaName && trends?.top_outfalls_by_company_2025?.[eaName]) || [];
-  // Exact ID match only. Welsh Water's annual-return IDs ("DCWW_777") look
-  // like its feed IDs ("DCWW777") but name different monitors.
-  const uidById = new Map<string, string>();
+  // Link annual-return rows to live monitors by exact ID, else by permit when
+  // exactly one live monitor of this company holds it. Never by look-alike IDs:
+  // Welsh Water's "DCWW_777" and "DCWW777" are different monitors.
+  const byId = new Map<string, string>();
+  const byPermit = new Map<string, string[]>();
   for (const f of outfalls?.features ?? []) {
-    if (f.properties.c === company) uidById.set(f.properties.id, f.properties.u);
+    if (f.properties.c !== company) continue;
+    byId.set(f.properties.id, f.properties.u);
+    const permit = f.properties.p?.trim();
+    if (permit) byPermit.set(permit, [...(byPermit.get(permit) ?? []), f.properties.u]);
   }
+  const uidFor = (r: { unique_id: string; permit_ref?: string | null }): string | undefined => {
+    const exact = byId.get(r.unique_id);
+    if (exact) return exact;
+    const permit = r.permit_ref?.trim();
+    if (!permit || permit.toLowerCase().startsWith("unpermitted")) return undefined;
+    const hits = byPermit.get(permit);
+    return hits && hits.length === 1 ? hits[0] : undefined;
+  };
 
   const tone = row.discharging > 0 ? "discharging" : row.recent_48h > 0 ? "recent_48h" : "not_discharging";
   const nowParts = [
@@ -505,12 +526,12 @@ export function renderCompanyProfile(opts: {
       initialSort: { key: "hours", dir: "desc" },
       emptyMessage: "No monitor totals for this company.",
       onRowClick: (r) => {
-        const uid = uidById.get(r.unique_id);
+        const uid = uidFor(r);
         if (uid) cb.onOpenMonitor(uid);
       },
-      rowTitle: (r) => (uidById.has(r.unique_id) ? `Open ${r.site_name}` : `${r.site_name} is not in the live feed`),
+      rowTitle: (r) => (uidFor(r) ? `Open ${r.site_name}` : `${r.site_name} is not matched to a monitor in the live feed`),
       columns: [
-        { key: "name", label: "Monitor", sortValue: (r) => r.site_name, render: (r) => (uidById.has(r.unique_id) ? `<span class="row-link">${escapeHtml(r.site_name)}</span>` : escapeHtml(r.site_name)) },
+        { key: "name", label: "Monitor", sortValue: (r) => r.site_name, render: (r) => (uidFor(r) ? `<span class="row-link">${escapeHtml(r.site_name)}</span>` : `${escapeHtml(r.site_name)} <span class="muted-inline">(not in live feed)</span>`) },
         { key: "place", label: "Constituency", sortValue: (r) => r.constituency ?? "", render: (r) => escapeHtml(r.constituency ?? "—") },
         { key: "spills", label: "Counted spills", align: "right", sortValue: (r) => r.spills ?? -1, render: (r) => (r.spills ?? "&mdash;").toLocaleString() },
         { key: "hours", label: "Hours", align: "right", sortValue: (r) => r.hours, render: (r) => hours(r.hours) },

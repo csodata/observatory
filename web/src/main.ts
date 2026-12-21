@@ -32,6 +32,21 @@ import {
   ledgerCoverage,
 } from "./format";
 import { renderPlacesView } from "./entities";
+import { mountGlobalSearch, type GlobalResult } from "./globalSearch";
+import { renderDataDictionary } from "./dataDictionary";
+import {
+  readCompareList,
+  renderComparePage,
+  writeCompareList,
+  type CompareRef,
+} from "./compare";
+import {
+  coastalFindings,
+  dataQualityFindings,
+  findingsBlockHtml,
+  reauditFindings,
+  trendsFindings,
+} from "./findings";
 import {
   monitorNowHtml,
   renderCompanyProfile,
@@ -40,7 +55,12 @@ import {
   type ProfileCallbacks,
 } from "./profiles";
 import { renderOverview } from "./overview";
-import { copyCitation, downloadSvgChartAsPng } from "./exportUtils";
+import {
+  copyCitation,
+  downloadOutfallsCsv,
+  downloadSvgChartAsPng,
+  setDatasetVersion,
+} from "./exportUtils";
 import { ObservatoryMap, type FilterResult } from "./map";
 import { closePopover, explainBtn, initPopovers, openCustomPopover } from "./popover";
 import {
@@ -101,6 +121,7 @@ import {
   type CoastalMode,
   type CoastalUrlState,
   type LiveUrlState,
+  type MapMode,
   type MethodsUrlState,
   type PlacesUrlState,
   type ProfileUrlState,
@@ -145,7 +166,12 @@ let pendingOpenLiveOpts: {
   receptor?: string;
   query?: string;
   locate?: boolean;
+  nearby?: { lat: number; lon: number; label: string };
 } | null = null;
+let mountSiteSearchFn: ((input: HTMLInputElement, list: HTMLUListElement) => void) | null = null;
+let setMapModeFn: ((mode: MapMode) => void) | null = null;
+let syncMapModeUiFn: (() => void) | null = null;
+let syncTimelineRainFn: (() => void) | null = null;
 let pendingNotableEvent: NotableEvent | null = null;
 let pendingInspectUid: string | null = null;
 let ensureTabDataFn: ((tab: TabId) => void) | null = null;
@@ -268,7 +294,7 @@ function handleCopyLinkClick(btn: HTMLButtonElement, labelEl?: HTMLElement | nul
   });
 }
 
-const RESEARCH_TABS = new Set<TabId>(["trends", "forensics", "coastal", "reaudit", "methods"]);
+const RESEARCH_TABS = new Set<TabId>(["trends", "forensics", "coastal", "reaudit"]);
 
 function closeHeaderMenus(returnFocusTo?: HTMLElement | null): void {
   const researchMenu = document.getElementById("research-menu");
@@ -1150,7 +1176,7 @@ function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null):
   const baseFooter = `
     <div class="legend-row">
       <span class="legend-dot legend-cluster-dot"></span>
-      <span>Clustered Monitors</span>
+      <span>Clustered monitors</span>
       <button
         type="button"
         class="explain-btn"
@@ -1160,13 +1186,29 @@ function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null):
         aria-label="Explain Clustered Monitors"
       >i</button>
     </div>
-    <div class="legend-row">
-      <span class="legend-line legend-line-model"></span>
-      <span>River load</span>
-    </div>
-    <div class="legend-row">
-      <span class="legend-dot legend-plume-swatch"></span>
-      <span>Coastal plume</span>
+    <div class="legend-model-group">
+      <div class="legend-group-head">
+        <span>Model estimates (72 h)</span>
+        <button type="button" class="explain-btn" data-explain-key="coastal_plume_model" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain model estimates">i</button>
+      </div>
+      <div class="legend-row">
+        <span class="legend-line legend-line-model"></span>
+        <span>River load</span>
+      </div>
+      <div class="legend-row">
+        <span class="legend-dot legend-plume-swatch"></span>
+        <span>Coastal plume</span>
+      </div>
+      <div class="legend-ramp-bar" aria-hidden="true"></div>
+      <div class="legend-ramp-labels"><span>Low</span><span>Relative CSO-hour index</span><span>High</span></div>
+      <div class="legend-group-head">
+        <span>Rainfall at the timeline hour (observed)</span>
+        <button type="button" class="explain-btn" data-explain-key="timeline_rainfall" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain timeline rainfall">i</button>
+      </div>
+      <div class="legend-row legend-rain-row">
+        <span class="legend-rain-swatch legend-rain-1"></span><span class="legend-rain-swatch legend-rain-2"></span><span class="legend-rain-swatch legend-rain-3"></span><span class="legend-rain-swatch legend-rain-4"></span>
+        <span>0.1&ndash;0.5, 0.5&ndash;2, 2&ndash;5, &ge;5 mm/h</span>
+      </div>
     </div>
     <div id="legend-protected-group" class="${protectedWatersVisible ? "" : "hidden"}">
       <div class="legend-group-head">
@@ -1187,19 +1229,19 @@ function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null):
     body.innerHTML = `
       <div class="legend-row">
         <span class="legend-dot" style="background:var(--red);border:1.5px solid var(--map-active-stroke)"></span>
-        <span>Active Discharge</span>
+        <span>Active discharge</span>
       </div>
       <div class="legend-row">
         <span class="legend-dot" style="background:var(--amber)"></span>
-        <span>Recent &le;48h</span>
+        <span>Recent &le;48 h</span>
       </div>
       <div class="legend-row">
         <span class="legend-dot" style="background:var(--status-idle)"></span>
-        <span>Not Discharging</span>
+        <span>Not discharging</span>
       </div>
       <div class="legend-row">
         <span class="legend-dot legend-dot-ring" style="border-color:var(--purple)"></span>
-        <span>Offline / No Data</span>
+        <span>Offline / no data</span>
       </div>
       ${baseFooter}
     `;
@@ -1622,7 +1664,14 @@ function renderForensicsTab(
       </div>`
     : "";
 
-  root.innerHTML = faHtml + activityHtml + notableHtml + hwHtml + mlHtml;
+  const findingsHtml = fa
+    ? findingsBlockHtml({
+        scope: `All 11 UK water companies; ${fa.live_events_analyzed.toLocaleString()} discharge events reconstructed from 15-minute polls, matched to annual returns and rainfall.`,
+        partial: "Sensor-health model: Thames Water only",
+        findings: dataQualityFindings(fa, ledgerCoverage(loadedSummaryStats)),
+      })
+    : "";
+  root.innerHTML = findingsHtml + faHtml + activityHtml + notableHtml + hwHtml + mlHtml;
   const actEl = document.getElementById("forensics-activity-chart");
   if (actEl) wireChartInteractivity(actEl);
 
@@ -1810,6 +1859,11 @@ function renderReaudit(
       <h2 style="margin:0">2020&ndash;2023 Southern Water Beachbuoy re-audit</h2>
       <span class="scope-badge">${data.unique_events.toLocaleString()} deduplicated events &middot; ${data.receptor_rows.toLocaleString()} receptor rows</span>
     </div>
+    ${findingsBlockHtml({
+      scope: "Southern Water's Beachbuoy discharge record, 2020 to 2023, as studied in Ford et al. (2025).",
+      partial: "Southern Water only",
+      findings: reauditFindings(data),
+    })}
 
     <div class="kpi-strip">
       <div class="kpi">
@@ -1817,7 +1871,7 @@ function renderReaudit(
         <div class="kpi-value">${data.original_cso_all_meta_minutes.toLocaleString()} min</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">Outfall minutes after de-duplication</div>
+        <div class="kpi-label">After de-duplication, excluding events marked not genuine</div>
         <div class="kpi-value">${Math.round(data.corrected_genuine_outfall_minutes).toLocaleString()} min</div>
       </div>
       <div class="kpi">
@@ -2019,9 +2073,14 @@ function renderCoastalStudy(
 
   root.innerHTML = `
     <div class="card-head" style="margin-bottom:0.75rem">
-      <h2 style="margin:0">Coastal &amp; Solent Deep-Dive (ERA5 Rainfall + M2 Tides)</h2>
+      <h2 style="margin:0">Solent coastal case study: rainfall and tides, 2020&ndash;2023</h2>
       <span class="scope-badge">Southern Water Coastal Sectors &middot; 2020&ndash;2023 &middot; ${data.total_events_analyzed.toLocaleString()} events</span>
     </div>
+    ${findingsBlockHtml({
+      scope: "Southern Water's coastal sectors around the Solent, 2020 to 2023, with ERA5 rainfall and M2 tides. UK-wide coastal tidal persistence is in the data-quality view.",
+      partial: "Solent case study",
+      findings: coastalFindings(data),
+    })}
 
     <div class="kpi-strip">
       <div class="kpi">
@@ -2194,6 +2253,10 @@ function renderEATrends(
   let selectedMetric: TrendsMetric = initial.metric;
 
   root.innerHTML = `
+    ${findingsBlockHtml({
+      scope: "Annual returns from the Environment Agency, Natural Resources Wales and SEPA, 2021 to 2025, for all UK water companies.",
+      findings: trendsFindings(data),
+    })}
     <div class="chart-card">
       <div class="card-head">
         <div>
@@ -2734,7 +2797,7 @@ async function boot(): Promise<void> {
       profileState = nextRoute.profile;
       if (nextRoute.tab !== activeTab) {
         activateTab(nextRoute.tab, false);
-      } else if (nextRoute.tab === "monitor" || nextRoute.tab === "company") {
+      } else if (nextRoute.tab === "monitor" || nextRoute.tab === "company" || nextRoute.tab === "compare") {
         ensureTabDataFn?.(nextRoute.tab);
       }
       if (nextRoute.tab === "live") {
@@ -2850,8 +2913,16 @@ async function boot(): Promise<void> {
   const hasInitialCamera = Boolean(initialRoute.live.camera);
   let pendingTimelineTs: string | undefined = initialRoute.live.timestamp;
   let pendingReachLid: string | null = initialRoute.live.reach ?? null;
+  let mapMode: MapMode = initialRoute.live.mapMode;
+  /** Model layers draw only in model mode; the chips keep their own on/off choice. */
+  const effectiveModelLayers = () => ({
+    showRivers: mapMode === "model" && showRivers,
+    showPlumes: mapMode === "model" && showPlumes,
+    showPuffRings: mapMode === "model" && showPuffRings,
+  });
 
   liveStateGetter = () => ({
+    mapMode,
     camera: currentCamera ?? mapInstance?.getCamera(),
     outfall: selectedOutfallUid ?? undefined,
     reach: selectedReachLid ?? pendingReachLid ?? undefined,
@@ -2982,6 +3053,7 @@ async function boot(): Promise<void> {
     if (!ovRoot) return;
     renderOverview({
       root: ovRoot,
+      mountSearch: (input, list) => mountSiteSearchFn?.(input, list),
       stats: loadedSummaryStats,
       trends: loadedEaTrends,
       hydro: loadedHydroSummary,
@@ -3031,6 +3103,7 @@ async function boot(): Promise<void> {
     ]).then(([stats, trends, hydro, notable, fa]) => {
       if (stats) {
         loadedSummaryStats = stats as SummaryStats;
+        setDatasetVersion(loadedSummaryStats.dataset_version ?? loadedSummaryStats.generated_at_utc);
         latestSnapshotIso = loadedSummaryStats.generated_at_utc;
         renderFreshnessPill(loadedSummaryStats);
       }
@@ -3061,6 +3134,17 @@ async function boot(): Promise<void> {
     }
     if (tab === "monitor") {
       void renderMonitorRoute();
+      return;
+    }
+    if (tab === "compare") {
+      void renderCompareRoute();
+      return;
+    }
+    if (tab === "methods") {
+      void ensureOverviewData().then(() => {
+        const dd = document.getElementById("data-dictionary");
+        if (dd) renderDataDictionary(dd);
+      });
       return;
     }
     if (tab === "company") {
@@ -3173,6 +3257,7 @@ async function boot(): Promise<void> {
     receptor?: string;
     query?: string;
     locate?: boolean;
+    nearby?: { lat: number; lon: number; label: string };
   }) => {
     if (opts) {
       pendingOpenLiveOpts = opts;
@@ -3265,10 +3350,81 @@ async function boot(): Promise<void> {
       window.location.hash = nextHash;
     }
   };
+  const renderCompareRoute = async (): Promise<void> => {
+    const root = document.getElementById("compare-content");
+    if (!root) return;
+    const bundle = await ensureEntityIndex();
+    if (!bundle || activeTab !== "compare") return;
+    // The URL wins; with no places in it, use the list built with "Add to compare".
+    if (!profileState.compare?.length) {
+      const saved = readCompareList();
+      if (saved.length) {
+        profileState = { compare: saved };
+        scheduleUrlSync(true);
+      }
+    }
+    renderComparePage({
+      root,
+      bundle,
+      refs: profileState.compare ?? [],
+      buildIso: loadedSummaryStats?.generated_at_utc ?? null,
+      onOpenPlace: (e) => {
+        const qs = new URLSearchParams();
+        if (e.kind !== "constituency") qs.set("kind", e.kind);
+        qs.set("slug", e.slug);
+        window.location.hash = `#places?${qs.toString()}`;
+      },
+      onChange: (refs) => {
+        writeCompareList(refs as CompareRef[]);
+        profileState = { compare: refs };
+        scheduleUrlSync(true);
+        void renderCompareRoute();
+      },
+    });
+  };
+
   const openMonitorProfile = (uid: string) => openProfile("monitor", uid);
   const openCompanyProfile = (company: string) => openProfile("company", company);
   openMonitorProfileFn = openMonitorProfile;
   openCompanyProfileFn = openCompanyProfile;
+
+  // ── Site-wide search (header and Overview hero) ──
+  const openSearchResult = (r: GlobalResult) => {
+    if (r.type === "entity") {
+      const qs = new URLSearchParams();
+      if (r.kind !== "constituency") qs.set("kind", r.kind);
+      qs.set("slug", r.slug);
+      window.scrollTo({ top: 0 });
+      window.location.hash = `#places?${qs.toString()}`;
+    } else if (r.type === "company") {
+      openCompanyProfile(r.company);
+    } else if (r.type === "monitor") {
+      openMonitorProfile(r.uid);
+    } else {
+      openLiveWithOpts({ nearby: { lat: r.lat, lon: r.lon, label: r.label } });
+    }
+  };
+  const mountSiteSearch = (input: HTMLInputElement, list: HTMLUListElement) => {
+    mountGlobalSearch({
+      input,
+      list,
+      prefetch: () => {
+        void ensureEntityIndex();
+      },
+      ensureSources: async () => {
+        await ensureEntityIndex();
+        await ensureOutfalls();
+      },
+      getEntities: () => loadedEntityIndex,
+      getOutfalls: () => loadedOutfalls,
+      lookupExternal: (q) => placeSearchIndex.lookupExternal(q),
+      onPick: openSearchResult,
+    });
+  };
+  mountSiteSearchFn = mountSiteSearch;
+  const headerSearchInput = document.getElementById("global-search-box") as HTMLInputElement | null;
+  const headerSearchList = document.getElementById("global-search-list") as HTMLUListElement | null;
+  if (headerSearchInput && headerSearchList) mountSiteSearch(headerSearchInput, headerSearchList);
 
   // Outfalls are shared by the live map and place pages. Place pages opened
   // from a shared link must not depend on the live map having loaded first.
@@ -3338,6 +3494,10 @@ async function boot(): Promise<void> {
 
     const filterCountEl = document.getElementById("filter-count")!;
     const resetBtn = document.getElementById("reset-filters")!;
+    document.getElementById("download-view-csv")?.addEventListener("click", () => {
+      const stamp = (latestSnapshotIso ?? new Date().toISOString()).slice(0, 10);
+      downloadOutfallsCsv(`storm-overflow-monitors-${stamp}.csv`, map.getFilteredFeatures());
+    });
     const openFiltersBtn = document.getElementById("open-filters-btn") as HTMLButtonElement | null;
     const closeFiltersBtn = document.getElementById("close-filters-btn") as HTMLButtonElement | null;
     const filterBarEl = document.getElementById("live-filter-bar");
@@ -3372,6 +3532,12 @@ async function boot(): Promise<void> {
       map.resize();
     });
     const searchInput = document.getElementById("search-box") as HTMLInputElement;
+    const nameFilterInput = document.getElementById("name-filter") as HTMLInputElement | null;
+    nameFilterInput?.addEventListener("input", () => {
+      activeQuery = nameFilterInput.value;
+      update();
+      scheduleUrlSync(false);
+    });
     const receptorSelect = document.getElementById("receptor-filter") as HTMLSelectElement;
     const scopePanel = document.getElementById("coastal-scope-panel");
     const scopeModeSel = document.getElementById("coastal-scope-mode") as HTMLSelectElement | null;
@@ -3525,6 +3691,7 @@ async function boot(): Promise<void> {
       select.value = "all";
       receptorSelect.value = "all";
       searchInput.value = "";
+      if (nameFilterInput) nameFilterInput.value = "";
       map.clearSearchPin();
       document.getElementById("nearby-summary-pill")?.classList.add("hidden");
       syncStatusChips();
@@ -3542,7 +3709,7 @@ async function boot(): Promise<void> {
     const syncAllLiveUi = () => {
       select.value = activeCompany;
       receptorSelect.value = activeReceptor;
-      searchInput.value = activeQuery;
+      if (nameFilterInput) nameFilterInput.value = activeQuery;
       syncStatusChips();
       syncScopePanelUi();
       setColorModeUi(activeColorMode);
@@ -3554,6 +3721,7 @@ async function boot(): Promise<void> {
       syncFlagBtn("toggle-dry-day", dryDayOnly);
       syncFlagBtn("toggle-coastal", coastalScope.enabled);
       syncFlagBtn("toggle-high-spiller", highSpillerOnly);
+      syncMapModeUiFn?.();
       syncFlagBtn("toggle-rivers", showRivers);
       syncFlagBtn("toggle-plumes", showPlumes);
       syncFlagBtn("toggle-puff-rings", showPuffRings);
@@ -3710,9 +3878,7 @@ async function boot(): Promise<void> {
 
     const syncTransport = () => {
       map.setTransportState({
-        showRivers,
-        showPlumes,
-        showPuffRings,
+        ...effectiveModelLayers(),
         tracerMode: currentTracerMode,
         cumulative: cumulativeMode,
         frameIdx: currentFrameIdx,
@@ -3725,10 +3891,39 @@ async function boot(): Promise<void> {
         set(next);
         btn.classList.toggle("active", next);
         btn.setAttribute("aria-pressed", String(next));
-        syncTransport();
+        // Turning on a model layer shows the model view it belongs to.
+        if (next && mapMode === "observed") setMapModeFn?.("model");
+        else syncTransport();
         scheduleUrlSync(true);
       });
     };
+    // Map mode: observed monitors, or the model spread estimate with its timeline.
+    const mapDockEl = document.getElementById("map-dock");
+    const mapLegendEl = document.getElementById("map-legend");
+    const syncMapModeUi = () => {
+      document.querySelectorAll<HTMLButtonElement>("#map-mode-switch .seg-btn").forEach((b) => {
+        const on = b.dataset.mapMode === mapMode;
+        b.classList.toggle("active", on);
+        b.setAttribute("aria-checked", String(on));
+      });
+      mapDockEl?.classList.toggle("is-observed-mode", mapMode === "observed");
+      mapLegendEl?.classList.toggle("is-observed-mode", mapMode === "observed");
+      syncTimelineRainFn?.();
+    };
+    const setMapMode = (next: MapMode) => {
+      if (next === mapMode) return;
+      mapMode = next;
+      syncMapModeUi();
+      syncTransport();
+      scheduleUrlSync(true);
+    };
+    setMapModeFn = setMapMode;
+    syncMapModeUiFn = syncMapModeUi;
+    document.querySelectorAll<HTMLButtonElement>("#map-mode-switch .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => setMapMode(b.dataset.mapMode === "model" ? "model" : "observed"));
+    });
+    syncMapModeUi();
+
     wireLayerChip("toggle-rivers", () => showRivers, (v) => (showRivers = v));
     wireLayerChip("toggle-plumes", () => showPlumes, (v) => (showPlumes = v));
     wireLayerChip("toggle-puff-rings", () => showPuffRings, (v) => (showPuffRings = v));
@@ -3790,8 +3985,10 @@ async function boot(): Promise<void> {
       if (showTimelineRain) {
         await ensureRainfallTimelineLoaded();
       }
-      map.setShowTimelineRain(showTimelineRain);
+      // The rain grid is drawn for the timeline hour, so it belongs to model mode.
+      map.setShowTimelineRain(showTimelineRain && mapMode === "model");
     };
+    syncTimelineRainFn = () => void syncTimelineRainLayer();
     document.getElementById("toggle-timeline-rain")?.addEventListener("click", () => {
       showTimelineRain = !showTimelineRain;
       void syncTimelineRainLayer();
@@ -3833,16 +4030,13 @@ async function boot(): Promise<void> {
       closeSuggestions();
       if (item.kind === "outfall" && item.outfallUid) {
         searchInput.value = item.label.split(" (")[0];
-        activeQuery = "";
         update(false);
         map.focusOutfall(item.outfallUid, true);
       } else if (item.kind === "company" && item.companySlug) {
         searchInput.value = "";
-        activeQuery = "";
         setCompany(item.companySlug);
       } else if (item.lat !== undefined && item.lon !== undefined) {
         searchInput.value = item.label;
-        activeQuery = "";
         update(false);
         showNearbyFor(item.lat, item.lon, item.label, item.kind === "constituency" ? 10.5 : 12);
       }
@@ -3878,11 +4072,10 @@ async function boot(): Promise<void> {
       });
     };
 
+    // The map search finds places and monitors to fly to. It no longer filters
+    // monitors by name as you type: that is the "Monitor name or ID" filter.
     searchInput.addEventListener("input", () => {
       const q = searchInput.value;
-      activeQuery = q;
-      update();
-      scheduleUrlSync(false);
       if (q.trim().length < 2) {
         closeSuggestions();
         return;
@@ -4015,6 +4208,7 @@ async function boot(): Promise<void> {
       coastalScope.maxHours = live.coastalScope.maxHours;
       coastalScope.maxKm = live.coastalScope.maxKm;
       coastalScope.mouthMaxKm = live.coastalScope.mouthMaxKm;
+      mapMode = live.mapMode;
       showRivers = live.showRivers;
       showPlumes = live.showPlumes;
       showPuffRings = live.showPuffRings;
@@ -4113,9 +4307,7 @@ async function boot(): Promise<void> {
         currentFrameIdx = resolveTimelineFrameIndex(timeline.timestamps, pendingTimelineTs);
         pendingTimelineTs = undefined;
         map.setTransportData(rivers, timeline, {
-          showRivers,
-          showPlumes,
-          showPuffRings,
+          ...effectiveModelLayers(),
           tracerMode: currentTracerMode,
           cumulative: cumulativeMode,
           frameIdx: currentFrameIdx,
@@ -4264,9 +4456,7 @@ async function boot(): Promise<void> {
             timeEl.textContent = tsText;
             if (timeMiniEl) timeMiniEl.textContent = tsText;
             map.setTransportState({
-              showRivers,
-              showPlumes,
-              showPuffRings,
+              ...effectiveModelLayers(),
               tracerMode: currentTracerMode,
               cumulative: cumulativeMode,
               frameIdx: currentFrameIdx,
@@ -4368,11 +4558,15 @@ async function boot(): Promise<void> {
             update(false);
           } else if (opts.query) {
             activeQuery = opts.query;
-            searchInput.value = opts.query;
+            if (nameFilterInput) nameFilterInput.value = opts.query;
             update(false);
           }
           if (opts.locate) {
             document.getElementById("locate-me-btn")?.click();
+          }
+          if (opts.nearby) {
+            searchInput.value = opts.nearby.label;
+            showNearbyFor(opts.nearby.lat, opts.nearby.lon, opts.nearby.label, 12);
           }
         }
         if (pendingInspectUid) {

@@ -1,0 +1,85 @@
+// Data dictionary for the published files (docs/design/ux-review-2026-12-21.md,
+// finding 8). Field descriptions mirror the comments on OutfallProps in types.ts.
+
+import { buildCitationText, getDatasetVersion } from "./exportUtils";
+import { escapeHtml } from "./format";
+
+interface FileEntry {
+  file: string;
+  what: string;
+  tier: string;
+}
+
+const FILES: FileEntry[] = [
+  { file: "uk_outfalls.geojson", what: "Every monitored storm overflow with its latest status, location, receiving water and latest annual return. Fields below.", tier: "Observed, Reported" },
+  { file: "summary_stats.json", what: "UK and per-company status counts, observation time, polling history span and dataset version.", tier: "Observed" },
+  { file: "history/<company>.json", what: "Per monitor: annual returns (year, spills, hours, % working), reconstructed events, offline periods and daily rain.", tier: "Reported, Derived" },
+  { file: "entity_index.json", what: "Constituencies, bathing and shellfish waters, rivers and landscapes with monitor counts and yearly totals.", tier: "Reported, Observed" },
+  { file: "ea_trends.json", what: "UK and company annual returns 2021 onwards, top constituencies and monitors, UK rainfall context.", tier: "Reported" },
+  { file: "forensic_audit.json", what: "Data-quality audit: annual-return cross-walk, weather attribution, tidal persistence, offline checks.", tier: "Derived" },
+  { file: "anomaly_report.json", what: "Sensor-health model scores (Thames Water only).", tier: "Modelled" },
+  { file: "legacy_reaudit.json", what: "Re-audit of Southern Water's 2020–23 Beachbuoy record.", tier: "Derived" },
+  { file: "coastal_study.json", what: "Solent coastal case study, 2020–23.", tier: "Derived" },
+  { file: "transport_timeline.json, plume_field*.bin", what: "72 h river and coastal spread estimates.", tier: "Modelled" },
+  { file: "protected_waters.geojson", what: "Designated bathing and shellfish waters.", tier: "Reported" },
+];
+
+const OUTFALL_FIELDS: Array<[string, string]> = [
+  ["u", "Monitor ID used by this site (company:feed ID)"],
+  ["c", "Water company"],
+  ["id", "ID in the company feed"],
+  ["n", "Site name"],
+  ["p", "Environmental permit number"],
+  ["w", "Receiving water"],
+  ["s", "Status: discharging, recent_48h, not_discharging, offline"],
+  ["ss", "Time the current status began (UTC)"],
+  ["ls / le", "Latest discharge start / stop (UTC)"],
+  ["co", "Westminster constituency (2024 boundaries unless marked)"],
+  ["bw / sf", "Designated bathing / shellfish water; several are separated by ';'"],
+  ["ey / es / eh / eu", "Latest annual return: year, counted spills (12/24 h rule), hours, % of year the monitor worked"],
+  ["wc / tc", "Latest event: weather class, M2 tidal cycles spanned"],
+  ["rc", "Receiving water type"],
+  ["rn / rk / th", "Routed river, distance to sea (km), travel time to sea (h) (model estimate)"],
+  ["off_h / pp_h", "Hours offline, and hours offline straight after a discharge, in the polling history"],
+  ["cl / st", "Monitor installation period; sensor type where disclosed"],
+  ["dwf / fft / stk", "Permitted dry weather flow (m³/d), flow to full treatment (L/s), storm tank (m³)"],
+  ["cdm", "Distance from the permit's grid reference (m)"],
+];
+
+export function renderDataDictionary(root: HTMLElement): void {
+  const version = getDatasetVersion();
+  const citation = buildCitationText({
+    title: "Storm overflow monitoring data",
+    source: "Water company storm overflow feeds; EA, NRW and SEPA annual returns",
+    tier: "Observed",
+  });
+  root.innerHTML = `
+    <h3 id="cite-dataset">Cite this dataset</h3>
+    <p>Every figure on the site comes from one data build. ${
+      version ? `This build is version <code>${escapeHtml(version)}</code>.` : ""
+    } Citations copied from any page include it. Builds are not archived yet, so a version identifies the data but cannot be downloaded again later; keep a copy of the files you use.</p>
+    <pre class="code-block"><code>${escapeHtml(citation)}</code></pre>
+
+    <h3 id="data-dictionary-files">Data dictionary: files</h3>
+    <div class="table-scroll">
+      <table class="mini-table">
+        <thead><tr><th>File</th><th>What it holds</th><th>Evidence tier</th></tr></thead>
+        <tbody>${FILES.map(
+          (f) =>
+            `<tr><td><code>${escapeHtml(f.file)}</code></td><td>${escapeHtml(f.what)}</td><td>${escapeHtml(f.tier)}</td></tr>`
+        ).join("")}</tbody>
+      </table>
+    </div>
+
+    <h3 id="data-dictionary-outfalls">Data dictionary: monitor fields in uk_outfalls.geojson</h3>
+    <p>CSV downloads on the map, place and monitor pages use plain column names for the same fields.</p>
+    <div class="table-scroll">
+      <table class="mini-table">
+        <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+        <tbody>${OUTFALL_FIELDS.map(
+          ([k, v]) => `<tr><td><code>${escapeHtml(k)}</code></td><td>${escapeHtml(v)}</td></tr>`
+        ).join("")}</tbody>
+      </table>
+    </div>
+  `;
+}

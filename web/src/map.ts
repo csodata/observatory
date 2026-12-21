@@ -683,9 +683,12 @@ export class ObservatoryMap {
       source: TIMELINE_RAIN_SRC,
       layout: { visibility: this.showTimelineRain ? "visible" : "none" },
       paint: {
+        // Dry cells (under 0.1 mm/h) draw nothing; tinting them read as rain.
         "fill-color": [
           "step",
           ["coalesce", ["get", "mm"], 0],
+          "transparent",
+          0.1,
           r1,
           0.5,
           r2,
@@ -1711,6 +1714,11 @@ export class ObservatoryMap {
    * Keep an outfall visible above a bottom overlay such as the mobile sheet.
    * Sets bottom camera padding so later moves respect the sheet; pass 0 to clear.
    */
+  /** Monitors that pass the current filters, for export. */
+  getFilteredFeatures(): OutfallFeature[] {
+    return this.lastFiltered;
+  }
+
   keepPointAboveInset(uid: string | null, insetPx: number): void {
     const bottom = Math.max(0, Math.round(insetPx));
     const padding = { top: 0, right: 0, left: 0, bottom };

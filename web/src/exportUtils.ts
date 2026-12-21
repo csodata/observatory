@@ -1,5 +1,5 @@
 import { formatUkDateTime } from "./format";
-import type { EntitySummary } from "./types";
+import type { EntitySummary, OutfallFeature } from "./types";
 
 export interface CitationContext {
   title: string;
@@ -11,10 +11,67 @@ export interface CitationContext {
 
 const PAPER_DOI = "10.1039/D4EW00693C";
 
+let datasetVersion: string | null = null;
+
+/** Identifier of the data build being viewed; included in every citation. */
+export function setDatasetVersion(v: string | null | undefined): void {
+  datasetVersion = v ?? null;
+}
+
+export function getDatasetVersion(): string | null {
+  return datasetVersion;
+}
+
 export function buildCitationText(ctx: CitationContext): string {
   const dateStr = ctx.buildDateIso ? formatUkDateTime(ctx.buildDateIso) : formatUkDateTime(new Date().toISOString());
   const url = ctx.url ?? (typeof window !== "undefined" ? window.location.href : "");
-  return `UK Storm Overflow Observatory (csodata v2). ${ctx.title}. ${ctx.source} (${ctx.tier}). Built ${dateStr}. ${url}. Method: Ford et al. (2025), DOI: ${PAPER_DOI}`;
+  const version = datasetVersion ? ` Dataset version ${datasetVersion}.` : "";
+  return `UK Storm Overflow Observatory (csodata v2). ${ctx.title}. ${ctx.source} (${ctx.tier}). Built ${dateStr}.${version} ${url}. Method: Ford et al. (2025), DOI: ${PAPER_DOI}`;
+}
+
+type CsvCell = string | number | boolean | null | undefined;
+
+function csvEscape(v: CsvCell): string {
+  if (v === null || v === undefined) return "";
+  const s = String(v);
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** Download rows as CSV. The first line names the dataset version and source. */
+export function downloadCsv(filename: string, header: string[], rows: CsvCell[][]): void {
+  const lines = [
+    `# UK Storm Overflow Observatory${datasetVersion ? `, dataset version ${datasetVersion}` : ""}. ${typeof window !== "undefined" ? window.location.href : ""}`,
+    header.map(csvEscape).join(","),
+    ...rows.map((r) => r.map(csvEscape).join(",")),
+  ];
+  const blob = new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/** One row per monitor, plain column names, for any list of outfall features. */
+export function downloadOutfallsCsv(filename: string, features: OutfallFeature[]): void {
+  downloadCsv(
+    filename,
+    [
+      "monitor_uid", "monitor_name", "company", "feed_id", "status", "status_since_utc",
+      "latest_start_utc", "latest_stop_utc", "receiving_water", "constituency", "bathing_water",
+      "shellfish_water", "latitude", "longitude", "annual_return_year", "annual_counted_spills",
+      "annual_hours", "annual_monitor_working_pct", "permit",
+    ],
+    features.map((f) => {
+      const p = f.properties;
+      return [
+        p.u, p.n, p.c, p.id, p.s, p.ss, p.ls, p.le, p.w, p.co, p.bw, p.sf,
+        f.geometry.coordinates[1], f.geometry.coordinates[0], p.ey, p.es, p.eh, p.eu, p.p,
+      ];
+    })
+  );
 }
 
 export async function copyCitation(ctx: CitationContext, buttonEl?: HTMLButtonElement | null): Promise<boolean> {

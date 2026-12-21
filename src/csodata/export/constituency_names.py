@@ -17,6 +17,7 @@ boundary set.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable
 
 _ENGLAND_SUFFIX_RE = re.compile(r"\s+(?:Co|Boro)\s+Const$", re.IGNORECASE)
@@ -108,3 +109,60 @@ class ConstituencyResolver:
         # A plain name that matches no current boundary. In this dataset these
         # are pre-2024 Welsh constituency names on Welsh Water records.
         return name, "Wales", False
+
+
+# Senedd Cymru constituencies from May 2026. Each joins two 2024 Westminster
+# constituencies. Derived from ONS lookups (National Statistics Postcode Lookup
+# May 2026 for output area to Westminster 2024, and OA21_SENC26_WA_LU for output
+# area to Senedd 2026), fetched 21 Dec 2026. The ONS 2026 boundary layers are
+# published as map tiles only, so the join uses names rather than shapes.
+SENEDD_2026_BY_WESTMINSTER_2024: dict[str, str] = {
+        "Aberafan Maesteg": "Afan Ogwr Rhondda",
+        "Alyn and Deeside": "Fflint Wrecsam",
+        "Bangor Aberconwy": "Bangor Conwy Môn",
+        "Blaenau Gwent and Rhymney": "Blaenau Gwent Caerffili Rhymni",
+        "Brecon, Radnor and Cwm Tawe": "Brycheiniog Tawe Nedd",
+        "Bridgend": "Pen-y-bont Bro Morgannwg",
+        "Caerfyrddin": "Sir Gaerfyrddin",
+        "Caerphilly": "Blaenau Gwent Caerffili Rhymni",
+        "Cardiff East": "Caerdydd Ffynnon Taf",
+        "Cardiff North": "Caerdydd Ffynnon Taf",
+        "Cardiff South and Penarth": "Caerdydd Penarth",
+        "Cardiff West": "Caerdydd Penarth",
+        "Ceredigion Preseli": "Ceredigion Penfro",
+        "Clwyd East": "Clwyd",
+        "Clwyd North": "Clwyd",
+        "Dwyfor Meirionnydd": "Gwynedd Maldwyn",
+        "Gower": "Gŵyr Abertawe",
+        "Llanelli": "Sir Gaerfyrddin",
+        "Merthyr Tydfil and Aberdare": "Pontypridd Cynon Merthyr",
+        "Mid and South Pembrokeshire": "Ceredigion Penfro",
+        "Monmouthshire": "Sir Fynwy Torfaen",
+        "Montgomeryshire and Glyndŵr": "Gwynedd Maldwyn",
+        "Neath and Swansea East": "Brycheiniog Tawe Nedd",
+        "Newport East": "Casnewydd Islwyn",
+        "Newport West and Islwyn": "Casnewydd Islwyn",
+        "Pontypridd": "Pontypridd Cynon Merthyr",
+        "Rhondda and Ogmore": "Afan Ogwr Rhondda",
+        "Swansea West": "Gŵyr Abertawe",
+        "Torfaen": "Sir Fynwy Torfaen",
+        "Vale of Glamorgan": "Pen-y-bont Bro Morgannwg",
+        "Wrexham": "Fflint Wrecsam",
+        "Ynys Môn": "Bangor Conwy Môn",
+}
+
+
+def _fold(name: str) -> str:
+    """Lowercase and strip accents so "Glyndwr" matches "Glyndŵr"."""
+    decomposed = unicodedata.normalize("NFKD", name)
+    return "".join(c for c in decomposed if not unicodedata.combining(c)).lower().strip()
+
+
+_SENEDD_BY_FOLDED = {_fold(k): v for k, v in SENEDD_2026_BY_WESTMINSTER_2024.items()}
+
+
+def senedd_2026_for(westminster_name: str | None) -> str | None:
+    """Senedd 2026 constituency for a current Welsh Westminster constituency name."""
+    if not westminster_name:
+        return None
+    return _SENEDD_BY_FOLDED.get(_fold(display_constituency_name(westminster_name)))

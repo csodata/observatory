@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from csodata.export.constituency_names import ConstituencyResolver
+from csodata.export.constituency_names import ConstituencyResolver, senedd_2026_for
 from csodata.ingest.protected_waters import load_cached_protected_waters
 from csodata.storage import LakehouseStore
 
@@ -21,6 +21,18 @@ def slugify_entity(name: str) -> str:
 
 def _norm_key(name: str) -> str:
     return re.sub(r"\s+", " ", name.strip().lower())
+
+
+def split_water_names(raw: object) -> list[str]:
+    """Split a "A; B; C" designated-water field into distinct names."""
+    if not raw:
+        return []
+    seen: list[str] = []
+    for part in str(raw).split(";"):
+        name = part.strip()
+        if name and name not in seen:
+            seen.append(name)
+    return seen
 
 
 def _infer_country(companies: set[str], avg_lat: float) -> str:
@@ -211,15 +223,22 @@ def build_entity_index(
             elif isinstance(ev_end, datetime) and ev_end.astimezone(UTC) >= cutoff_48h:
                 st_key = "recent_48h"
 
+        senedd: str | None = None
         if row.get("constituency"):
             co_name, co_country, co_current = resolver.resolve(str(row["constituency"]))
             _add_to_bucket("constituency", co_name, row, st_key, co_country, co_current)
-        if row.get("senedd_constituency"):
-            _add_to_bucket("senedd", str(row["senedd_constituency"]), row, st_key)
-        if row.get("bathing_water_name"):
-            _add_to_bucket("beach", str(row["bathing_water_name"]), row, st_key)
-        if row.get("shellfish_water_name"):
-            _add_to_bucket("shellfish", str(row["shellfish_water_name"]), row, st_key)
+            # Senedd constituencies since May 2026 are pairs of Westminster seats.
+            if co_current and co_country == "Wales":
+                senedd = senedd_2026_for(co_name)
+        # A spatial join from supplied Senedd boundaries takes precedence.
+        senedd = str(row["senedd_constituency"]) if row.get("senedd_constituency") else senedd
+        if senedd:
+            _add_to_bucket("senedd", senedd, row, st_key, "Wales", True)
+        # Some records name several waters in one field ("A; B"). Each water is
+        # its own place, so count the monitor towards each of them.
+        for kind, field in (("beach", "bathing_water_name"), ("shellfish", "shellfish_water_name")):
+            for name in split_water_names(row.get(field)):
+                _add_to_bucket(kind, name, row, st_key)
         if row.get("snap_river_name"):
             _add_to_bucket("river", str(row["snap_river_name"]), row, st_key)
         raw_aonb = row.get("aonb_names_json")
