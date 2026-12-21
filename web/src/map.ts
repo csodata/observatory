@@ -1,4 +1,11 @@
-import { loadPlumeField, paintWindow, resolveRamp, type PlumeField } from "./plumeField";
+import {
+  loadPlumeBacteria,
+  loadPlumeField,
+  loadPlumeParticles,
+  paintWindow,
+  resolveRamp,
+  type PlumeField,
+} from "./plumeField";
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
@@ -162,6 +169,9 @@ export class ObservatoryMap {
   private plumePopup: maplibregl.Popup | null = null;
   private plumeField: PlumeField | null = null;
   private plumeFieldRequested = false;
+  private plumeBacteriaRequested = false;
+  private plumeParticles: Array<Array<[number, number, number]>> | null = null;
+  private plumeParticlesRequested = false;
   private plumeFieldLayerCount = 0;
   private plumeCanvas: HTMLCanvasElement | null = null;
   /** Per window: key of what is currently drawn ("" = transparent). */
@@ -1145,6 +1155,21 @@ export class ObservatoryMap {
     const { showPlumes, tracerMode, cumulative, frameIdx } = this.transportState;
     if (!showPlumes || tracerMode === "annual_2025") return;
     const tracer = tracerMode === "bacteria" ? "bacteria" : "persistent";
+    if (tracer === "bacteria" && !field.hasBacteria) {
+      // The E. coli layer is a separate file, fetched the first time it is shown.
+      if (!this.plumeBacteriaRequested) {
+        this.plumeBacteriaRequested = true;
+        void loadPlumeBacteria(field, "./data/").then((ok) => {
+          if (ok) {
+            this.plumeDrawn.fill("");
+            this.renderPlumeField();
+          } else {
+            this.plumeBacteriaRequested = false;
+          }
+        });
+      }
+      return;
+    }
     const vRef = field.referenceMax(cumulative, tracer);
     const dense = field.compute(frameIdx, cumulative, tracer);
     const pal = this.readModelPalette();
@@ -1355,9 +1380,19 @@ export class ObservatoryMap {
     this.renderPlumeField();
     const pSrc = this.map.getSource(PLUME_SRC) as maplibregl.GeoJSONSource | undefined;
     if (pSrc && this.timelineData) {
-      const pFrames = this.timelineData.particle_frames ?? [];
+      const wantParticles = showPlumes && showPuffRings && tracerMode !== "annual_2025";
+      if (wantParticles && !this.plumeParticles && !this.plumeParticlesRequested) {
+        // Particles are a separate file, fetched the first time the layer is switched on.
+        this.plumeParticlesRequested = true;
+        void loadPlumeParticles("./data/plume_particles.bin").then((frames) => {
+          this.plumeParticles = frames;
+          if (!frames) this.plumeParticlesRequested = false;
+          else this.applyTransportToMap();
+        });
+      }
+      const pFrames = this.plumeParticles ?? [];
       const features: GeoJSON.Feature[] = [];
-      if (showPlumes && showPuffRings && tracerMode !== "annual_2025" && pFrames.length) {
+      if (wantParticles && pFrames.length) {
         const idx = Math.max(0, Math.min(pFrames.length - 1, frameIdx));
         for (const [lon, lat, rm] of pFrames[idx] ?? []) {
           features.push({

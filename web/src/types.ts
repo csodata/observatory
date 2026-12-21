@@ -538,7 +538,8 @@ export interface TransportTimeline {
   mask_source?: string;
   land_cells_nonzero?: number;
   reach_frames: ReachFrameTuple[][];
-  particle_frames?: ParticleFrameTuple[][];
+  /** Last frame's sampled particles (hero image); the map loads plume_particles.bin. */
+  particle_snapshot?: ParticleFrameTuple[];
   outfall_uids?: string[];
   outfall_frames?: number[][];
   outfall_recent_frames?: number[][];

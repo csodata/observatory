@@ -49,6 +49,15 @@ jobs:
             data/cache/oprvrs_gb.gpkg
             data/cache/orn_v2_slim.gpkg
           key: gb-rivers-orn-v2-hybrid-v1
+      # Hourly AMM15 surface currents (coastal band, int16). Only hours not in this
+      # cache are downloaded, so a 15-minute rebuild fetches about one new hour.
+      - name: Restore AMM15 current cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data/cache/amm15
+          key: amm15-${{ github.run_id }}
+          restore-keys: |
+            amm15-
       - name: Ensure disk headroom for first-time ORN extraction
         run: |
           if [ ! -f data/cache/orn_v2_slim.gpkg ]; then
@@ -57,8 +66,11 @@ jobs:
       - name: Populate live, archived, EA cross-walk & legacy data
         env:
           GH_TOKEN: ${{ github.token }}
+          # Optional. Without these the plume model uses Open-Meteo currents.
+          COPERNICUSMARINE_SERVICE_USERNAME: ${{ secrets.COPERNICUSMARINE_SERVICE_USERNAME }}
+          COPERNICUSMARINE_SERVICE_PASSWORD: ${{ secrets.COPERNICUSMARINE_SERVICE_PASSWORD }}
         run: |
-          uv sync
+          uv sync --extra marine
           uv run csodata import-legacy
           uv run csodata pull-snapshots --backend gh-release --repo ${{ github.repository }} --days 14 || true
           uv run csodata poll
@@ -67,10 +79,23 @@ jobs:
           uv run csodata backfill-thames --since-days 90
           uv run csodata reconstruct
           uv run csodata analyze --days 7 || true
-          uv run csodata model-transport --hours 72 || true
+          uv run csodata model-transport --hours 72 \
+            || echo "::warning title=Transport model failed::model-transport exited non-zero; the site deploys without updated river and coastal plume layers."
           uv run csodata coastal-study || true
           uv run csodata train-anomaly --company thames_water --days 90 || true
           uv run csodata export-web
+      # At most one cache entry per UTC hour (a save with an existing key is skipped).
+      - name: Name AMM15 cache for this hour
+        id: amm15key
+        if: always()
+        run: echo "key=amm15-$(date -u +%Y%m%d%H)" >> "$GITHUB_OUTPUT"
+      - name: Save AMM15 current cache
+        if: always() && hashFiles('data/cache/amm15/*.npz') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: data/cache/amm15
+          key: ${{ steps.amm15key.outputs.key }}
       - name: Build static web observatory
         working-directory: web
         env:

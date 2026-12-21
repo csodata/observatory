@@ -33,9 +33,22 @@ GB_LON_MIN, GB_LON_MAX = -11.0, 2.5
 GB_LAT_MIN, GB_LAT_MAX = 49.0, 61.5
 
 
+# The mask ships with the package (about 0.7 MB) so scheduled builds need no download.
+# A locally rebuilt mask under <data>/cache/water_mask/ takes precedence.
+PACKAGED_MASK_PATH = Path(__file__).parents[1] / "export" / "assets" / MASK_FILENAME
+
+
 def mask_cache_path(data_dir: Path) -> Path:
-    """Location of the cached mask for a lakehouse data directory."""
+    """Location of the locally rebuilt mask for a lakehouse data directory."""
     return Path(data_dir) / "cache" / "water_mask" / MASK_FILENAME
+
+
+def find_mask_path(data_dir: Path) -> Path | None:
+    """The mask to use: a local rebuild if present, else the packaged copy."""
+    for path in (mask_cache_path(data_dir), PACKAGED_MASK_PATH):
+        if path.exists():
+            return path
+    return None
 
 
 @dataclass

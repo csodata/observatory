@@ -48,8 +48,8 @@ from csodata.analytics.tidal import M2_TIDAL_PERIOD_HOURS
 from csodata.analytics.water_mask import (
     MASK_SOURCE_GENERALISED,
     OSM_ATTRIBUTION,
+    find_mask_path,
     load_mask,
-    mask_cache_path,
 )
 from csodata.geo import UK_EASTING_MAX, UK_NORTHING_MAX, wgs84_to_osgb
 from csodata.ingest.adapters import request_json_with_retry
@@ -317,13 +317,14 @@ def _build_coastline_grid(cell_m: float) -> np.ndarray | None:
 
 
 def build_gb_land_mask(store: LakehouseStore, cell_m: float = 1000.0) -> LandMask:
-    """Load the 100 m OSM mask if cached, else build the generalised 1 km fallback.
+    """Load the 100 m OSM mask (local rebuild or packaged), else the generalised 1 km fallback.
 
     The fallback is reinforced with inland river nodes and carved at sea
     outlets, as before. The OSM mask needs neither: river nodes lie inside
     tidal estuaries that OSM maps as water.
     """
-    cached = load_mask(mask_cache_path(store.root_dir))
+    mask_path = find_mask_path(store.root_dir)
+    cached = load_mask(mask_path) if mask_path is not None else None
     if cached is not None:
         grid, mask_cell, source, coast = cached
         return LandMask(grid=grid, cell_m=mask_cell, source=source, coast=coast)
@@ -529,6 +530,7 @@ def _build_source_forcing(
     t_dts: list[datetime],
     fetch_live: bool,
     data_dir: Path,
+    land_at: Any = None,
 ) -> SourceForcing:
     n_src = len(sources)
     n_steps = len(t_dts)
@@ -546,11 +548,8 @@ def _build_source_forcing(
         gridded, reason = fetch_amm15_currents(
             t_dts[0] - timedelta(hours=1),
             t_dts[-1] + timedelta(hours=1),
-            min(lons) - 0.9,
-            min(lats) - 0.6,
-            max(lons) + 0.9,
-            max(lats) + 0.6,
             cache_dir=data_dir / "cache" / "amm15",
+            land_at=land_at,
         )
         try:
             weather = asyncio.run(
@@ -899,43 +898,104 @@ def _prepare_window_pixels(win: FieldWindow, cell_m: float) -> None:
     win.height = height
 
 
-def encode_plume_field(field_result: dict[str, Any]) -> bytes:
-    """Encode the sparse per-frame field as a deflate-compressed binary bundle.
+PLUME_FIELD_FILE = "plume_field.bin"
+PLUME_BACT_FILE = "plume_field_bact.bin"
+PLUME_PARTICLES_FILE = "plume_particles.bin"
+FIELD_Q_LEVELS = 63  # codes 1..63 (0 = no value): about 10% steps over 2.5 decades
 
-    Layout (before compression): u32 header length, UTF-8 JSON header, then for
-    each frame and window: u32 count, count x u32 pixel-index deltas, count x u8
-    persistent-tracer code, count x u8 bacterial-tracer code. A code q > 0
-    decodes to ``v_max * 10 ** ((q - 1) / 254 * decades - decades)``.
+
+def _varint(values: np.ndarray) -> bytes:
+    """Unsigned LEB128 encoding of non-negative integers."""
+    out = bytearray()
+    for v in np.asarray(values, dtype=np.int64).tolist():
+        while v >= 0x80:
+            out.append((v & 0x7F) | 0x80)
+            v >>= 7
+        out.append(v)
+    return bytes(out)
+
+
+def _quantise(vals: np.ndarray, v_max: float, decades: float) -> np.ndarray:
+    with np.errstate(divide="ignore"):
+        rel = np.log10(np.maximum(vals, 1e-30) / v_max)
+    q = 1 + np.round((rel + decades) / decades * (FIELD_Q_LEVELS - 1))
+    q = np.where(rel < -decades, 0, np.clip(q, 1, FIELD_Q_LEVELS))
+    return q.astype(np.int16)
+
+
+def _delta_bytes(q: np.ndarray) -> bytes:
+    """Neighbour deltas modulo 256: smooth fields compress far better this way."""
+    return (np.diff(q, prepend=0).astype(np.int16) & 0xFF).astype(np.uint8).tobytes()
+
+
+def encode_plume_field(field_result: dict[str, Any]) -> dict[str, bytes]:
+    """Encode the sparse per-frame field as two deflate-compressed files.
+
+    ``plume_field.bin`` holds the header, the cell indices and the persistent
+    tracer; ``plume_field_bact.bin`` holds the E. coli tracer for the same
+    cells and is fetched only when that tracer is shown.
+
+    Main file, before compression: u32 header length, UTF-8 JSON header, the
+    index section, then the persistent section (lengths in the header). For
+    each frame and window, the index section has a LEB128 run count, then
+    (start delta, run length) pairs; the value sections have one byte per cell,
+    the code minus the previous cell's code, modulo 256. A code q > 0 decodes to
+    ``v_max * 10 ** ((q - 1) / (levels - 1) * decades - decades)``.
     """
     header = {k: v for k, v in field_result.items() if k != "frames"}
-    payload = bytearray()
     v_max_p = field_result["v_max_pers"] or 1.0
     v_max_b = field_result["v_max_bact"] or 1.0
     decades = field_result["log_decades"]
-
-    def _code(vals: np.ndarray, v_max: float) -> np.ndarray:
-        with np.errstate(divide="ignore"):
-            rel = np.log10(np.maximum(vals, 1e-30) / v_max)
-        q = 1 + np.round((rel + decades) / decades * 254.0)
-        q = np.where(rel < -decades, 0, np.clip(q, 1, 255))
-        return q.astype(np.uint8)
-
+    index_sec = bytearray()
+    pers_sec = bytearray()
+    bact_sec = bytearray()
     for frame in field_result["frames"]:
         for idx, pers, bact in frame:
             order = np.argsort(idx)
-            idx, pers, bact = idx[order], pers[order], bact[order]
-            qp = _code(pers, v_max_p)
-            qb = _code(bact, v_max_b)
+            idx, pers, bact = np.asarray(idx)[order], pers[order], bact[order]
+            qp = _quantise(pers, v_max_p, decades)
+            qb = _quantise(bact, v_max_b, decades)
             keep = (qp > 0) | (qb > 0)
-            idx, qp, qb = idx[keep], qp[keep], qb[keep]
-            deltas = np.diff(idx, prepend=0).astype("<u4")
-            payload += struct.pack("<I", int(idx.size))
-            payload += deltas.tobytes()
-            payload += qp.tobytes()
-            payload += qb.tobytes()
+            idx, qp, qb = idx[keep].astype(np.int64), qp[keep], qb[keep]
+            if idx.size == 0:
+                index_sec += b"\x00"
+                continue
+            breaks = np.flatnonzero(np.diff(idx) != 1) + 1
+            starts = idx[np.r_[0, breaks]]
+            ends = idx[np.r_[breaks - 1, idx.size - 1]]
+            pairs = np.empty(2 * starts.size, dtype=np.int64)
+            pairs[0::2] = np.diff(starts, prepend=0)
+            pairs[1::2] = ends - starts + 1
+            index_sec += _varint(np.array([starts.size])) + _varint(pairs)
+            pers_sec += _delta_bytes(qp)
+            bact_sec += _delta_bytes(qb)
+    header.update(
+        {
+            "encoding": "runs-leb128+delta-q",
+            "q_levels": FIELD_Q_LEVELS,
+            "index_bytes": len(index_sec),
+            "pers_bytes": len(pers_sec),
+            "bact_file": PLUME_BACT_FILE,
+        }
+    )
     head = json.dumps(header, separators=(",", ":")).encode("utf-8")
-    raw = struct.pack("<I", len(head)) + head + bytes(payload)
-    return zlib.compress(raw, level=9)
+    main = struct.pack("<I", len(head)) + head + bytes(index_sec) + bytes(pers_sec)
+    return {
+        PLUME_FIELD_FILE: zlib.compress(main, level=9),
+        PLUME_BACT_FILE: zlib.compress(bytes(bact_sec), level=9),
+    }
+
+
+def encode_particles(particle_frames: list[list[list[float]]]) -> bytes:
+    """Sampled particles per frame: u32 count, then int32 lon x1e4, int32 lat x1e4, u8 origin."""
+    out = bytearray()
+    for frame in particle_frames:
+        arr = np.asarray(frame, dtype=float).reshape(-1, 3)
+        out += struct.pack("<I", arr.shape[0])
+        out += np.round(arr[:, 0] * 1e4).astype("<i4").tobytes()
+        out += np.round(arr[:, 1] * 1e4).astype("<i4").tobytes()
+        out += arr[:, 2].astype(np.uint8).tobytes()
+    return zlib.compress(bytes(out), level=9)
 
 
 # ---------------------------------------------------------------------------
@@ -1167,7 +1227,9 @@ def simulate_coastal_plumes(
     if not sources:
         return _empty_result(particle_frames=[[] for _ in range(n_steps)], **base_meta)
 
-    forcing = _build_source_forcing(sources, t_dts, fetch_live_marine, store.root_dir)
+    forcing = _build_source_forcing(
+        sources, t_dts, fetch_live_marine, store.root_dir, land_at=mask.land_at
+    )
     receptors = _load_receptors(store)
     rng = np.random.default_rng(RNG_SEED)
     to_wgs = Transformer.from_crs("EPSG:27700", "EPSG:4326", always_xy=True)

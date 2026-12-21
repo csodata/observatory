@@ -1,8 +1,10 @@
 // Water-masked coastal plume field (plume model v2).
 //
 // The export (`plume_field.bin`, written by `csodata model-transport`) is a
-// deflate-compressed bundle: a JSON header, then for each hourly frame and each
-// window a sparse list of WGS84 pixels. Every pixel was computed on water cells
+// deflate-compressed bundle: a JSON header, run-length cell indices for each
+// hourly frame and window, and the persistent tracer. The E. coli tracer
+// (`plume_field_bact.bin`) and sampled particles (`plume_particles.bin`) are
+// separate files fetched only when shown, to keep the default download small. Every pixel was computed on water cells
 // of a 100 m OpenStreetMap-derived land mask, so no pixel here sits on land.
 // Cumulative mode adds frames together in the browser; because each addend is
 // already water-masked, the sum is too.
@@ -29,12 +31,16 @@ export interface PlumeFieldHeader {
   mask_source: string;
   mask_attribution?: string;
   land_cells_nonzero: number;
+  q_levels: number;
+  index_bytes: number;
+  pers_bytes: number;
+  bact_file: string;
 }
 
 interface SparseCells {
   idx: Uint32Array;
   pers: Float32Array;
-  bact: Float32Array;
+  bact: Float32Array | null;
 }
 
 export type PlumeTracer = "persistent" | "bacteria";
@@ -55,6 +61,24 @@ export class PlumeField {
 
   get frameCount(): number {
     return this.frames.length;
+  }
+
+  get hasBacteria(): boolean {
+    return this.frames[0]?.[0]?.bact != null;
+  }
+
+  /** Attach the E. coli tracer (same cells, same order as the main file). */
+  attachBacteria(raw: ArrayBuffer): void {
+    const codes = new Uint8Array(raw);
+    const { v_max_bact, log_decades, q_levels } = this.header;
+    let off = 0;
+    for (const frame of this.frames) {
+      for (const cells of frame) {
+        cells.bact = decodeDeltaCodes(codes, off, cells.idx.length, v_max_bact, log_decades, q_levels);
+        off += cells.idx.length;
+      }
+    }
+    this.cumulativeMax.bacteria = null;
   }
 
   /** Corner coordinates for a window, in MapLibre image-source order (NW, NE, SE, SW). */
@@ -86,6 +110,7 @@ export class PlumeField {
         const cells = frame[wi];
         const out = this.dense[wi];
         const vals = tracer === "bacteria" ? cells.bact : cells.pers;
+        if (!vals) continue;
         for (let k = 0; k < cells.idx.length; k++) out[cells.idx[k]] += vals[k];
       }
     }
@@ -122,8 +147,22 @@ export class PlumeField {
   }
 }
 
-function decodeQ(q: number, vMax: number, decades: number): number {
-  return q === 0 ? 0 : vMax * 10 ** (((q - 1) / 254) * decades - decades);
+function decodeDeltaCodes(
+  codes: Uint8Array,
+  offset: number,
+  count: number,
+  vMax: number,
+  decades: number,
+  levels: number
+): Float32Array {
+  const out = new Float32Array(count);
+  let q = 0;
+  for (let k = 0; k < count; k++) {
+    q = (q + codes[offset + k]) & 0xff;
+    const code = q > 127 ? q - 256 : q;
+    out[k] = code > 0 ? vMax * 10 ** (((code - 1) / (levels - 1)) * decades - decades) : 0;
+  }
+  return out;
 }
 
 async function inflate(buf: ArrayBuffer): Promise<ArrayBuffer> {
@@ -131,43 +170,70 @@ async function inflate(buf: ArrayBuffer): Promise<ArrayBuffer> {
   return new Response(stream).arrayBuffer();
 }
 
-export async function loadPlumeField(url: string): Promise<PlumeField | null> {
+async function fetchInflated(url: string): Promise<ArrayBuffer | null> {
   try {
     const res = await fetch(url);
     if (!res.ok) return null;
-    const raw = await inflate(await res.arrayBuffer());
+    return await inflate(await res.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+export async function loadPlumeField(url: string): Promise<PlumeField | null> {
+  const raw = await fetchInflated(url);
+  if (!raw) return null;
+  try {
     const view = new DataView(raw);
     const headLen = view.getUint32(0, true);
     const header = JSON.parse(
       new TextDecoder().decode(new Uint8Array(raw, 4, headLen))
     ) as PlumeFieldHeader;
-    const nWin = header.windows.length;
+    const bytes = new Uint8Array(raw);
+    let io = 4 + headLen;
+    const idxEnd = io + header.index_bytes;
+    const persStart = idxEnd;
+    let vo = 0;
+    const readLeb = (): number => {
+      let value = 0;
+      let mult = 1;
+      for (;;) {
+        const b = bytes[io++];
+        value += (b & 0x7f) * mult;
+        if (b < 0x80) return value;
+        mult *= 128;
+      }
+    };
     const frames: SparseCells[][] = [];
-    let off = 4 + headLen;
-    const decades = header.log_decades;
-    while (off < raw.byteLength) {
+    const nWin = header.windows.length;
+    while (io < idxEnd) {
       const frame: SparseCells[] = [];
       for (let wi = 0; wi < nWin; wi++) {
-        const count = view.getUint32(off, true);
-        off += 4;
+        const nRuns = readLeb();
+        const starts: number[] = [];
+        const lens: number[] = [];
+        let start = 0;
+        let count = 0;
+        for (let r = 0; r < nRuns; r++) {
+          start += readLeb();
+          const len = readLeb();
+          starts.push(start);
+          lens.push(len);
+          count += len;
+        }
         const idx = new Uint32Array(count);
-        let acc = 0;
-        for (let k = 0; k < count; k++) {
-          acc += view.getUint32(off + 4 * k, true);
-          idx[k] = acc;
-        }
-        off += 4 * count;
-        const qp = new Uint8Array(raw, off, count);
-        off += count;
-        const qb = new Uint8Array(raw, off, count);
-        off += count;
-        const pers = new Float32Array(count);
-        const bact = new Float32Array(count);
-        for (let k = 0; k < count; k++) {
-          pers[k] = decodeQ(qp[k], header.v_max_pers, decades);
-          bact[k] = decodeQ(qb[k], header.v_max_bact, decades);
-        }
-        frame.push({ idx, pers, bact });
+        let k = 0;
+        for (let r = 0; r < nRuns; r++) for (let j = 0; j < lens[r]; j++) idx[k++] = starts[r] + j;
+        const pers = decodeDeltaCodes(
+          bytes,
+          persStart + vo,
+          count,
+          header.v_max_pers,
+          header.log_decades,
+          header.q_levels
+        );
+        vo += count;
+        frame.push({ idx, pers, bact: null });
       }
       frames.push(frame);
     }
@@ -175,6 +241,39 @@ export async function loadPlumeField(url: string): Promise<PlumeField | null> {
   } catch {
     return null;
   }
+}
+
+/** Fetch the E. coli layer for an already-loaded field. */
+export async function loadPlumeBacteria(field: PlumeField, baseUrl: string): Promise<boolean> {
+  if (field.hasBacteria) return true;
+  const raw = await fetchInflated(`${baseUrl}${field.header.bact_file}`);
+  if (!raw) return false;
+  field.attachBacteria(raw);
+  return true;
+}
+
+/** Sampled model particles per frame: [lon, lat, isRiverMouth]. */
+export async function loadPlumeParticles(url: string): Promise<Array<Array<[number, number, number]>> | null> {
+  const raw = await fetchInflated(url);
+  if (!raw) return null;
+  const view = new DataView(raw);
+  const frames: Array<Array<[number, number, number]>> = [];
+  let off = 0;
+  while (off < raw.byteLength) {
+    const n = view.getUint32(off, true);
+    off += 4;
+    const frame: Array<[number, number, number]> = [];
+    for (let k = 0; k < n; k++) {
+      frame.push([
+        view.getInt32(off + 4 * k, true) / 1e4,
+        view.getInt32(off + 4 * n + 4 * k, true) / 1e4,
+        view.getUint8(off + 8 * n + k),
+      ]);
+    }
+    off += 9 * n;
+    frames.push(frame);
+  }
+  return frames;
 }
 
 /** Resolve CSS colours (tokens) to RGBA bytes once per theme. */

@@ -258,10 +258,10 @@ def _render_map_canvas(
 
     # 3. Modelled coastal plumes (latest timeline frame): sampled model particles.
     # Particles are always in water, so nothing is drawn over land.
-    if timeline_data and timeline_data.get("particle_frames"):
+    if timeline_data and timeline_data.get("particle_snapshot"):
         p_overlay = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
         p_draw = ImageDraw.Draw(p_overlay, "RGBA")
-        particles = timeline_data["particle_frames"][-1] or []
+        particles = timeline_data["particle_snapshot"] or []
         rad = 1.4 * supersample
         for particle in particles:
             if len(particle) < 3:

@@ -9,7 +9,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from csodata.analytics.coastal_plume import (
     LandMask,
@@ -26,7 +25,7 @@ from csodata.analytics.coastal_plume import (
 )
 from csodata.analytics.marine_forcing import FORCING_SYNTHETIC, regrid_lonlat_to_osgb
 from csodata.analytics.river_transport import RiverTransportResult
-from csodata.analytics.water_mask import load_mask, mask_cache_path
+from csodata.analytics.water_mask import MASK_SOURCE_OSM, PACKAGED_MASK_PATH, load_mask
 from csodata.geo import wgs84_to_osgb
 from csodata.schema import Asset, SpillEvent
 from csodata.storage import LakehouseStore
@@ -286,12 +285,18 @@ def test_land_mask_keeps_narrow_strait_open_and_advects(tmp_path: Path) -> None:
         assert (p0[0], p0[1]) != (p_end[0], p_end[1])
 
 
-REPO_MASK = mask_cache_path(Path(__file__).parents[1] / "data")
+def test_empty_data_dir_uses_packaged_osm_mask(tmp_path: Path) -> None:
+    """Scheduled builds start from a clean checkout: the mask must come from git."""
+    assert PACKAGED_MASK_PATH.exists()
+    with LakehouseStore(tmp_path) as store:
+        mask = build_gb_land_mask(store)
+    assert mask.source == MASK_SOURCE_OSM
+    assert mask.cell_m == 100.0
+    assert mask.coast is not None and mask.coast.any()
 
 
-@pytest.mark.skipif(not REPO_MASK.exists(), reason="OSM water mask not built (csodata build-water-mask)")
 def test_osm_mask_matches_known_harbours_and_islands() -> None:
-    loaded = load_mask(REPO_MASK)
+    loaded = load_mask(PACKAGED_MASK_PATH)
     assert loaded is not None
     grid, cell_m, _, _ = loaded
     mask = LandMask(grid=grid, cell_m=cell_m)
@@ -394,32 +399,91 @@ def test_amm15_regrid_preserves_uniform_current() -> None:
     assert abs(v[0] + 0.1) < 1e-5
 
 
+def _read_leb128(buf: bytes, off: int) -> tuple[int, int]:
+    value = shift = 0
+    while True:
+        byte = buf[off]
+        off += 1
+        value |= (byte & 0x7F) << shift
+        if byte < 0x80:
+            return value, off
+        shift += 7
+
+
+def _decode_field(files: dict[str, bytes]) -> tuple[dict, list[list[tuple]]]:
+    """Reference decoder mirroring web/src/plumeField.ts."""
+    raw = zlib.decompress(files["plume_field.bin"])
+    head_len = struct.unpack("<I", raw[:4])[0]
+    header = json.loads(raw[4 : 4 + head_len])
+    idx_sec = raw[4 + head_len : 4 + head_len + header["index_bytes"]]
+    pers_sec = raw[4 + head_len + header["index_bytes"] :]
+    bact_sec = zlib.decompress(files["plume_field_bact.bin"])
+    n_win = len(header["windows"])
+    frames, io, vo = [], 0, 0
+    levels, dec = header["q_levels"], header["log_decades"]
+    while io < len(idx_sec):
+        frame = []
+        for _ in range(n_win):
+            n_runs, io = _read_leb128(idx_sec, io)
+            cells, start = [], 0
+            for _ in range(n_runs):
+                d, io = _read_leb128(idx_sec, io)
+                ln, io = _read_leb128(idx_sec, io)
+                start += d
+                cells.extend(range(start, start + ln))
+            qp = np.cumsum(np.frombuffer(pers_sec[vo : vo + len(cells)], np.uint8).astype(np.int8))
+            qb = np.cumsum(np.frombuffer(bact_sec[vo : vo + len(cells)], np.uint8).astype(np.int8))
+            vo += len(cells)
+
+            def dq(q: np.ndarray, vmax: float) -> np.ndarray:
+                return np.where(q > 0, vmax * 10 ** ((q - 1) / (levels - 1) * dec - dec), 0.0)
+
+            frame.append((cells, dq(qp, header["v_max_pers"]), dq(qb, header["v_max_bact"])))
+        frames.append(frame)
+    return header, frames
+
+
 def test_plume_field_encoding_round_trips() -> None:
     field_result = {
-        "version": 2,
+        "version": 3,
         "windows": [{"lon0": -1.0, "lat1": 51.0, "w": 10, "h": 10}],
         "v_max_pers": 2.0,
         "v_max_bact": 1.0,
-        "log_decades": 4.0,  # encoder reads the decades from the header
+        "log_decades": 2.5,
         "frames": [
-            [(np.array([5, 1, 42]), np.array([2.0, 0.02, 1e-9], dtype=np.float32), np.array([1.0, 0.5, 0.0], dtype=np.float32))],
+            [
+                (
+                    np.array([5, 1, 2, 3, 42]),
+                    np.array([2.0, 0.02, 0.5, 0.4, 1e-9], dtype=np.float32),
+                    np.array([1.0, 0.5, 0.0, 0.0, 0.0], dtype=np.float32),
+                )
+            ],
             [(np.zeros(0, dtype=np.int64), np.zeros(0, np.float32), np.zeros(0, np.float32))],
         ],
     }
-    raw = zlib.decompress(encode_plume_field(field_result))
-    head_len = struct.unpack("<I", raw[:4])[0]
-    header = json.loads(raw[4 : 4 + head_len])
+    files = encode_plume_field(field_result)
+    assert set(files) == {"plume_field.bin", "plume_field_bact.bin"}
+    header, frames = _decode_field(files)
     assert "frames" not in header and header["windows"][0]["w"] == 10
-    off = 4 + head_len
-    count = struct.unpack("<I", raw[off : off + 4])[0]
-    assert count == 2  # the 1e-9 value is below four decades and is dropped
-    off += 4
-    idx = np.cumsum(np.frombuffer(raw[off : off + 4 * count], dtype="<u4"))
-    assert idx.tolist() == [1, 5]
-    qp = np.frombuffer(raw[off + 4 * count : off + 5 * count], dtype=np.uint8)
-    decoded = 2.0 * 10 ** ((qp.astype(float) - 1) / 254 * 4.0 - 4.0)
-    assert abs(decoded[1] - 2.0) < 1e-9
-    assert abs(decoded[0] - 0.02) / 0.02 < 0.05
+    cells, pers, bact = frames[0][0]
+    assert cells == [1, 2, 3, 5]  # sorted runs; the 1e-9 value is below 2.5 decades and dropped
+    assert abs(pers[3] - 2.0) < 1e-9
+    for got, want in zip(pers[:3], [0.02, 0.5, 0.4], strict=True):
+        assert abs(got - want) / want < 0.06  # ~10% quantisation steps
+    assert abs(bact[0] - 0.5) / 0.5 < 0.06 and bact[1] == 0.0
+    assert frames[1][0][0] == []
+
+
+def test_particle_encoding_round_trips() -> None:
+    from csodata.analytics.coastal_plume import encode_particles
+
+    raw = zlib.decompress(encode_particles([[[-1.2345, 50.5, 1], [-1.0, 50.25, 0]], []]))
+    n = struct.unpack("<I", raw[:4])[0]
+    assert n == 2
+    lon = np.frombuffer(raw[4 : 4 + 4 * n], "<i4") / 1e4
+    rm = np.frombuffer(raw[4 + 8 * n : 4 + 9 * n], np.uint8)
+    assert lon.tolist() == [-1.2345, -1.0] and rm.tolist() == [1, 0]
+    assert struct.unpack("<I", raw[4 + 9 * n : 8 + 9 * n])[0] == 0
 
 
 def test_cropped_diffusion_matches_full_window() -> None:
@@ -440,3 +504,41 @@ def test_cropped_diffusion_matches_full_window() -> None:
     got = np.zeros_like(expected)
     got[:, sy, sx] = part
     assert np.allclose(got, expected)
+
+
+def test_amm15_hourly_cache_downloads_only_missing_hours(tmp_path: Path) -> None:
+    from csodata.analytics.marine_forcing import fetch_amm15_currents
+
+    lons = np.linspace(-2.0, -0.5, 30)
+    lats = np.linspace(50.3, 51.0, 30)
+    requested: list[tuple[datetime, datetime]] = []
+
+    def fake_opener(start: datetime, end: datetime):
+        requested.append((start, end))
+        n = int((end - start).total_seconds() // 3600) + 1
+        times = np.array([start.timestamp() + 3600.0 * k for k in range(n)])
+        uo = np.full((n, lats.size, lons.size), 0.25, dtype=np.float32)
+        vo = np.full((n, lats.size, lons.size), -0.05, dtype=np.float32)
+        return lons, lats, times, uo, vo
+
+    t0 = datetime(2026, 12, 18, 0, tzinfo=UTC)
+    now = t0 + timedelta(hours=80)
+    cache = tmp_path / "amm15"
+    grid, reason = fetch_amm15_currents(t0, t0 + timedelta(hours=5), cache, now=now, opener=fake_opener)
+    assert grid is not None and grid.u.shape[0] == 6
+    assert len(requested) == 1 and "6 hours downloaded" in reason
+
+    # Same window again: everything comes from the cache.
+    requested.clear()
+    _, reason = fetch_amm15_currents(t0, t0 + timedelta(hours=5), cache, now=now, opener=fake_opener)
+    assert requested == [] and "0 hours downloaded" in reason
+
+    # Window moves on two hours: only the two new hours are fetched.
+    _, reason = fetch_amm15_currents(
+        t0 + timedelta(hours=2), t0 + timedelta(hours=7), cache, now=now, opener=fake_opener
+    )
+    assert requested == [(t0 + timedelta(hours=6), t0 + timedelta(hours=7))]
+
+    e, n = wgs84_to_osgb(50.65, -1.2)
+    u, v = grid.sample(np.array([e]), np.array([n]), t0.timestamp() + 1800.0)
+    assert abs(u[0] - 0.25) < 1e-3 and abs(v[0] + 0.05) < 1e-3  # stored as int16 mm/s

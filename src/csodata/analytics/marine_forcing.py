@@ -15,12 +15,14 @@ and to a synthetic M2+S2 tide only for hours with no current value.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
 from pyproj import Transformer
+from scipy import ndimage
 
 FORCING_AMM15 = "amm15"
 FORCING_OPEN_METEO = "open_meteo"
@@ -166,76 +168,168 @@ def regrid_lonlat_to_osgb(
     )
 
 
+# Fixed box covering the OSGB grid: cached hours stay reusable whatever the sources.
+AMM15_BOX = (-11.0, 49.0, 2.5, 61.5)
+# AMM15 "anfc" forecast hours are replaced by analysis daily: refetch an hour
+# once when its cached copy is a day old and the hour is within the last two days.
+AMM15_REFRESH_WITHIN_H = 48
+AMM15_REFRESH_AFTER_H = 24
+# Currents are kept only within this distance of land (particles live near the coast).
+AMM15_COASTAL_BAND_M = 40_000.0
+
+
+def _hour_path(cache_dir: Path, hour: datetime) -> Path:
+    return cache_dir / f"amm15_{hour:%Y%m%dT%H}.npz"
+
+
+def _needs_fetch(path: Path, hour: datetime, now: datetime) -> bool:
+    if not path.exists():
+        return True
+    try:
+        with np.load(path) as d:
+            fetched_at = float(d["fetched_at"])
+    except Exception:  # noqa: BLE001
+        return True
+    hour_age_h = (now.timestamp() - hour.timestamp()) / 3600.0
+    copy_age_h = (now.timestamp() - fetched_at) / 3600.0
+    return hour_age_h < AMM15_REFRESH_WITHIN_H and copy_age_h > AMM15_REFRESH_AFTER_H
+
+
+def _open_amm15(start: datetime, end: datetime) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Download AMM15 surface currents for the fixed box: (lons, lats, times_s, uo, vo)."""
+    import copernicusmarine  # type: ignore[import-not-found]
+
+    lon_min, lat_min, lon_max, lat_max = AMM15_BOX
+    ds = copernicusmarine.open_dataset(
+        dataset_id=AMM15_DATASET_ID,
+        variables=["uo", "vo"],
+        minimum_longitude=lon_min,
+        maximum_longitude=lon_max,
+        minimum_latitude=lat_min,
+        maximum_latitude=lat_max,
+        start_datetime=start.strftime("%Y-%m-%dT%H:%M:%S"),
+        end_datetime=end.strftime("%Y-%m-%dT%H:%M:%S"),
+    )
+    uo = np.asarray(ds["uo"].values, dtype=np.float32)
+    vo = np.asarray(ds["vo"].values, dtype=np.float32)
+    while uo.ndim > 3:  # drop a singleton depth axis if present
+        uo = uo[:, 0]
+        vo = vo[:, 0]
+    times = ds["time"].values.astype("datetime64[s]").astype(np.int64).astype(float)
+    return ds["longitude"].values, ds["latitude"].values, times, uo, vo
+
+
+def _coastal_band(grid: GriddedCurrents, land_at: Callable[[np.ndarray, np.ndarray], np.ndarray] | None) -> np.ndarray:
+    _, ny, nx = grid.u.shape
+    if land_at is None:
+        return np.ones((ny, nx), dtype=bool)
+    ge, gn = np.meshgrid(grid.e0 + np.arange(nx) * grid.cell_m, grid.n0 + np.arange(ny) * grid.cell_m)
+    land = np.asarray(land_at(ge.ravel(), gn.ravel())).reshape(ny, nx)
+    reach = int(np.ceil(AMM15_COASTAL_BAND_M / grid.cell_m))
+    yy, xx = np.mgrid[-reach : reach + 1, -reach : reach + 1]
+    disk = (xx * xx + yy * yy) <= reach * reach
+    return ndimage.binary_dilation(land, structure=disk)
+
+
 def fetch_amm15_currents(
     start: datetime,
     end: datetime,
-    lon_min: float,
-    lat_min: float,
-    lon_max: float,
-    lat_max: float,
-    cache_dir: Path | None = None,
+    cache_dir: Path,
+    land_at: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None,
+    now: datetime | None = None,
+    opener: Callable[..., tuple[np.ndarray, ...]] | None = None,
 ) -> tuple[GriddedCurrents | None, str]:
-    """Fetch AMM15 surface currents for a box and window.
+    """AMM15 surface currents for [start, end], downloading only hours not already cached.
 
-    Returns ``(currents, reason)``; ``currents`` is ``None`` when the optional
-    client or credentials are missing or the request fails, and ``reason`` says why.
+    Each hour is cached as ``amm15_YYYYMMDDTHH.npz``: int16 mm/s on the 1.5 km OSGB
+    grid, zero beyond ``AMM15_COASTAL_BAND_M`` from land. Returns ``(currents, reason)``;
+    ``currents`` is ``None`` (and the caller falls back) when an hour is missing and
+    cannot be fetched.
     """
-    if not copernicus_credentials_available():
-        return None, "no Copernicus Marine credentials"
-    try:
-        import copernicusmarine  # type: ignore[import-not-found]
-    except ImportError:
-        return None, "copernicusmarine package not installed (uv sync --extra marine)"
+    now = now or datetime.now(UTC)
+    first = start.replace(minute=0, second=0, microsecond=0)
+    hours: list[datetime] = []
+    h = first
+    while h <= end:
+        hours.append(h)
+        h += timedelta(hours=1)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    need = [hr for hr in hours if _needs_fetch(_hour_path(cache_dir, hr), hr, now)]
+    downloaded = 0
 
-    key = (
-        f"{start:%Y%m%dT%H}_{end:%Y%m%dT%H}_"
-        f"{lon_min:.2f}_{lat_min:.2f}_{lon_max:.2f}_{lat_max:.2f}"
+    if need:
+        if opener is None:
+            if not copernicus_credentials_available():
+                missing = [hr for hr in need if not _hour_path(cache_dir, hr).exists()]
+                if missing:
+                    return None, "no Copernicus Marine credentials"
+                need = []  # stale but usable copies; nothing new can be fetched
+            else:
+                try:
+                    import copernicusmarine  # type: ignore[import-not-found]  # noqa: F401
+                except ImportError:
+                    return None, "copernicusmarine package not installed (uv sync --extra marine)"
+                opener = _open_amm15
+        # Contiguous runs of hours, one request each.
+        runs: list[list[datetime]] = []
+        for hr in need:
+            if runs and hr - runs[-1][-1] == timedelta(hours=1):
+                runs[-1].append(hr)
+            else:
+                runs.append([hr])
+        band: np.ndarray | None = None
+        for run in runs:
+            try:
+                lons, lats, times, uo, vo = opener(run[0], run[-1])  # type: ignore[misc]
+            except Exception as exc:  # noqa: BLE001
+                return None, f"AMM15 request failed: {type(exc).__name__}"
+            for k, t_s in enumerate(np.asarray(times, dtype=float)):
+                one = regrid_lonlat_to_osgb(lons, lats, np.array([t_s]), uo[k : k + 1], vo[k : k + 1])
+                if band is None:
+                    band = _coastal_band(one, land_at)
+                hour = datetime.fromtimestamp(t_s, UTC)
+                np.savez_compressed(
+                    _hour_path(cache_dir, hour),
+                    e0=one.e0,
+                    n0=one.n0,
+                    cell_m=one.cell_m,
+                    time_s=t_s,
+                    fetched_at=now.timestamp(),
+                    u_mm=np.where(band, np.round(one.u[0] * 1000.0), 0).astype(np.int16),
+                    v_mm=np.where(band, np.round(one.v[0] * 1000.0), 0).astype(np.int16),
+                )
+                downloaded += 1
+
+    # Prune hours older than a day before this window.
+    cutoff = first - timedelta(hours=24)
+    for old in cache_dir.glob("amm15_*.npz"):
+        try:
+            stamp = datetime.strptime(old.stem[6:], "%Y%m%dT%H").replace(tzinfo=UTC)
+        except ValueError:
+            old.unlink(missing_ok=True)  # pre-hourly cache format
+            continue
+        if stamp < cutoff:
+            old.unlink(missing_ok=True)
+
+    us, vs, ts = [], [], []
+    meta: tuple[float, float, float] | None = None
+    for hr in hours:
+        path = _hour_path(cache_dir, hr)
+        if not path.exists():
+            continue  # hour outside the product's range; neighbours are interpolated
+        with np.load(path) as d:
+            meta = (float(d["e0"]), float(d["n0"]), float(d["cell_m"]))
+            us.append(d["u_mm"].astype(np.float32) / 1000.0)
+            vs.append(d["v_mm"].astype(np.float32) / 1000.0)
+            ts.append(float(d["time_s"]))
+    if meta is None:
+        return None, "AMM15 returned no hours for this window"
+    grid = GriddedCurrents(
+        e0=meta[0],
+        n0=meta[1],
+        cell_m=meta[2],
+        times_s=np.array(ts),
+        u=np.stack(us),
+        v=np.stack(vs),
     )
-    cache_path = (cache_dir / f"amm15_{key}.npz") if cache_dir else None
-    if cache_path is not None and cache_path.exists():
-        with np.load(cache_path) as d:
-            return (
-                GriddedCurrents(
-                    e0=float(d["e0"]),
-                    n0=float(d["n0"]),
-                    cell_m=float(d["cell_m"]),
-                    times_s=d["times_s"],
-                    u=d["u"],
-                    v=d["v"],
-                ),
-                "cache",
-            )
-    try:
-        ds = copernicusmarine.open_dataset(
-            dataset_id=AMM15_DATASET_ID,
-            variables=["uo", "vo"],
-            minimum_longitude=lon_min,
-            maximum_longitude=lon_max,
-            minimum_latitude=lat_min,
-            maximum_latitude=lat_max,
-            start_datetime=start.strftime("%Y-%m-%dT%H:%M:%S"),
-            end_datetime=end.strftime("%Y-%m-%dT%H:%M:%S"),
-        )
-        uo = np.asarray(ds["uo"].values, dtype=np.float32)
-        vo = np.asarray(ds["vo"].values, dtype=np.float32)
-        while uo.ndim > 3:  # drop a singleton depth axis if present
-            uo = uo[:, 0]
-            vo = vo[:, 0]
-        times = ds["time"].values.astype("datetime64[s]").astype(np.int64).astype(float)
-        grid = regrid_lonlat_to_osgb(
-            ds["longitude"].values, ds["latitude"].values, times, uo, vo
-        )
-    except Exception as exc:  # noqa: BLE001
-        return None, f"AMM15 request failed: {type(exc).__name__}"
-    if cache_path is not None:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(
-            cache_path,
-            e0=grid.e0,
-            n0=grid.n0,
-            cell_m=grid.cell_m,
-            times_s=grid.times_s,
-            u=grid.u,
-            v=grid.v,
-        )
-    return grid, "amm15"
+    return grid, f"amm15 ({downloaded} hours downloaded, {len(ts) - downloaded} from cache)"

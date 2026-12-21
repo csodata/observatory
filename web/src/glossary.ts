@@ -283,7 +283,7 @@ export const GLOSSARY = {
     summary:
       "Shows a sample of the individual particles behind the coastal plume field, coloured by origin, so you can see how the model moves them. Particles never sit on land.",
     formula:
-      "Up to 1,500 particles per hour, sampled at random from `particle_frames`. Sky blue = from an inland river mouth; indigo = from a direct coastal or estuarine outfall.",
+      "Up to 1,500 particles per hour, sampled at random (`plume_particles.bin`, loaded when the layer is switched on). Sky blue = from an inland river mouth; indigo = from a direct coastal or estuarine outfall.",
     caveat: "A sample, not every particle; dot density is not concentration.",
     methodAnchor: "method-transport",
   },
