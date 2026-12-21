@@ -16,6 +16,7 @@ from csodata.export.constituency_names import (
     display_constituency_name,
     senedd_2026_for,
 )
+from csodata.export.data_checks import build_data_checks
 from csodata.export.entity_index import build_entity_index
 from csodata.export.forensic_bundles import (
     build_duration_ecdf_latest,
@@ -766,6 +767,11 @@ def export_web_bundles(
     ent_path = out / "entity_index.json"
     ent_path.write_text(json.dumps(ent_index, separators=(",", ":")), encoding="utf-8")
     outputs["entity_index_json"] = str(ent_path)
+
+    # Counts for the "How the data is checked" panel (after transport bundles are copied)
+    checks_path = out / "data_checks.json"
+    checks_path.write_text(json.dumps(build_data_checks(store, out, now_utc), indent=2), encoding="utf-8")
+    outputs["data_checks_json"] = str(checks_path)
 
     aonb_cache = store.root_dir / "cache" / "aonb_boundaries.geojson"
     if aonb_cache.exists() and aonb_cache.stat().st_size <= 2_500_000:

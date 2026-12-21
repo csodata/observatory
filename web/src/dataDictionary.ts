@@ -16,6 +16,7 @@ const FILES: FileEntry[] = [
   { file: "history/<company>.json", what: "Per monitor: annual returns (year, spills, hours, % working), reconstructed events, offline periods and daily rain.", tier: "Reported, Derived" },
   { file: "entity_index.json", what: "Constituencies, bathing and shellfish waters, rivers and landscapes with monitor counts and yearly totals.", tier: "Reported, Observed" },
   { file: "ea_trends.json", what: "UK and company annual returns 2021 onwards, top constituencies and monitors, UK rainfall context.", tier: "Reported" },
+  { file: "data_checks.json", what: "What each data check found in this build: annual-return matching, constituency corrections, polling history, plume land check.", tier: "Derived" },
   { file: "forensic_audit.json", what: "Data-quality audit: annual-return cross-walk, weather attribution, tidal persistence, offline checks.", tier: "Derived" },
   { file: "anomaly_report.json", what: "Sensor-health model scores (Thames Water only).", tier: "Modelled" },
   { file: "legacy_reaudit.json", what: "Re-audit of Southern Water's 2020–23 Beachbuoy record.", tier: "Derived" },
@@ -57,7 +58,8 @@ export function renderDataDictionary(root: HTMLElement): void {
     <h3 id="cite-dataset">Cite this dataset</h3>
     <p>Every figure on the site comes from one data build. ${
       version ? `This build is version <code>${escapeHtml(version)}</code>.` : ""
-    } Citations copied from any page include it. Builds are not archived yet, so a version identifies the data but cannot be downloaded again later; keep a copy of the files you use.</p>
+    } Citations copied from any page include it.</p>
+    <p>A copy of the data is archived on the 2nd of each month as a release named <code>data-YYYY-MM</code> on the project's GitHub page, with a DOI on Zenodo once that is set up. Builds between archives are identified by version but not kept, so keep a copy of files you rely on, or cite the monthly archive.</p>
     <pre class="code-block"><code>${escapeHtml(citation)}</code></pre>
 
     <h3 id="data-dictionary-files">Data dictionary: files</h3>

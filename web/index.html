@@ -113,6 +113,16 @@
                 type="button"
                 class="nav-menu-item"
                 role="menuitem"
+                id="tabbtn-coast"
+                data-tab="coast"
+              >
+                <span class="nav-menu-title">UK coastal and bathing waters</span>
+                <span class="nav-menu-desc">Monitors discharging to the sea and estuaries; designated waters affected now</span>
+              </button>
+              <button
+                type="button"
+                class="nav-menu-item"
+                role="menuitem"
                 id="tabbtn-coastal"
                 data-tab="coastal"
               >
@@ -210,6 +220,9 @@
                 </button>
                 <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="forensics">
                   <span class="nav-menu-title">Can the data be trusted?</span>
+                </button>
+                <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="coast">
+                  <span class="nav-menu-title">UK coastal and bathing waters</span>
                 </button>
                 <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="coastal">
                   <span class="nav-menu-title">Solent coastal case study</span>
@@ -877,6 +890,12 @@
       <section id="tab-monitor" class="panel" role="region" aria-label="Monitor profile" hidden>
         <div id="monitor-content" class="reaudit-content">
           <div class="info-card">Loading monitor&hellip;</div>
+        </div>
+      </section>
+
+      <section id="tab-coast" class="panel" role="region" aria-label="UK coastal and bathing waters" hidden>
+        <div id="coast-content" class="reaudit-content">
+          <div class="info-card">Loading coastal monitors&hellip;</div>
         </div>
       </section>
 

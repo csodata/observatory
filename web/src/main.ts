@@ -34,6 +34,8 @@ import {
 import { renderPlacesView } from "./entities";
 import { mountGlobalSearch, type GlobalResult } from "./globalSearch";
 import { renderDataDictionary } from "./dataDictionary";
+import { renderDataChecksPanel, type DataChecks } from "./dataChecks";
+import { renderUkCoastView } from "./coastUk";
 import {
   readCompareList,
   renderComparePage,
@@ -294,7 +296,7 @@ function handleCopyLinkClick(btn: HTMLButtonElement, labelEl?: HTMLElement | nul
   });
 }
 
-const RESEARCH_TABS = new Set<TabId>(["trends", "forensics", "coastal", "reaudit"]);
+const RESEARCH_TABS = new Set<TabId>(["trends", "forensics", "coast", "coastal", "reaudit"]);
 
 function closeHeaderMenus(returnFocusTo?: HTMLElement | null): void {
   const researchMenu = document.getElementById("research-menu");
@@ -1647,7 +1649,8 @@ function renderForensicsTab(
         findings: dataQualityFindings(fa, ledgerCoverage(loadedSummaryStats)),
       })
     : "";
-  root.innerHTML = findingsHtml + faHtml + activityHtml + notableHtml + hwHtml + mlHtml;
+  root.innerHTML =
+    findingsHtml + `<div id="data-checks-slot"></div>` + faHtml + activityHtml + notableHtml + hwHtml + mlHtml;
   const actEl = document.getElementById("forensics-activity-chart");
   if (actEl) wireChartInteractivity(actEl);
 
@@ -3116,6 +3119,10 @@ async function boot(): Promise<void> {
       void renderCompareRoute();
       return;
     }
+    if (tab === "coast") {
+      void renderCoastRoute();
+      return;
+    }
     if (tab === "methods") {
       void ensureOverviewData().then(() => {
         const dd = document.getElementById("data-dictionary");
@@ -3158,7 +3165,11 @@ async function boot(): Promise<void> {
         fetch("./data/monitor_activity.json")
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
-      ]).then(([fa, anomaly, hw, activity]) => {
+        fetch("./data/data_checks.json")
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        ensureOverviewData(),
+      ]).then(([fa, anomaly, hw, activity, checks]) => {
         if (fa) loadedForensicAudit = fa as ForensicAuditSummary;
         if (hw) hwSummaryData = hw as MonitorHardwareSummary;
         if (activity) loadedMonitorActivity = activity as MonitorActivityBundle;
@@ -3174,6 +3185,8 @@ async function boot(): Promise<void> {
             });
           }
         );
+        const slot = document.getElementById("data-checks-slot");
+        if (slot && checks) renderDataChecksPanel(slot, checks as DataChecks, loadedSummaryStats);
       });
       return;
     }
@@ -3357,6 +3370,42 @@ async function boot(): Promise<void> {
         void renderCompareRoute();
       },
     });
+  };
+
+  const renderCoastRoute = async (): Promise<void> => {
+    const root = document.getElementById("coast-content");
+    if (!root) return;
+    try {
+      await ensureOverviewData();
+      const [geo, audit] = await Promise.all([
+        ensureOutfalls(),
+        loadedForensicAudit
+          ? Promise.resolve(loadedForensicAudit)
+          : fetch("./data/forensic_audit.json")
+              .then((r) => (r.ok ? (r.json() as Promise<ForensicAuditSummary>) : null))
+              .catch(() => null),
+      ]);
+      if (audit) loadedForensicAudit = audit;
+      if (activeTab !== "coast") return;
+      renderUkCoastView({
+        root,
+        outfalls: geo,
+        audit: loadedForensicAudit,
+        observedIso: loadedSummaryStats?.observed_at_utc ?? null,
+        onOpenMonitor: (uid) => openMonitorProfile(uid),
+        onOpenCompany: (c) => openCompanyProfile(c),
+        onOpenPlace: (kind, name) => {
+          void ensureEntityIndex().then(() => openEntityViewFn?.(kind, name));
+        },
+        onOpenModelMap: () => {
+          openLiveWithOpts();
+          void ensureLiveMapLoaded().then(() => setMapModeFn?.("model"));
+        },
+      });
+    } catch (err) {
+      console.error("Failed to load UK coastal view:", err);
+      root.innerHTML = `<div class="info-card">The coastal data could not be loaded. Refresh to try again.</div>`;
+    }
   };
 
   const openMonitorProfile = (uid: string) => openProfile("monitor", uid);

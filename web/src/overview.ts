@@ -352,6 +352,10 @@ export function renderOverview(opts: OverviewRenderOptions): void {
             <h3>Can the data be trusted?</h3>
             <p>${escapeHtml(dataQualityCopy)}</p>
           </button>
+          <button type="button" class="overview-nav-card" data-ov-tab="coast">
+            <h3>UK coastal and bathing waters</h3>
+            <p>Monitors discharging to the sea, estuaries and tidal harbours across the UK, and the designated waters they reach.</p>
+          </button>
           <button type="button" class="overview-nav-card" data-ov-tab="coastal">
             <h3>Solent coastal case study</h3>
             <p>Tidal persistence, bathing water comparisons, and wastewater permit screening around coastal harbours.</p>

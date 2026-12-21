@@ -18,7 +18,8 @@ export type TabId =
   | "methods"
   | "monitor"
   | "company"
-  | "compare";
+  | "compare"
+  | "coast";
 export type TrendsNorm = "totals" | "per_monitor";
 export type TrendsMetric = "hours" | "spills";
 export type ReauditMode = "onset" | "active_under24" | "not_genuine";
@@ -126,6 +127,7 @@ export const VALID_TABS = new Set<TabId>([
   "monitor",
   "company",
   "compare",
+  "coast",
 ]);
 
 export const VALID_ENTITY_KINDS = new Set<EntityKind>([

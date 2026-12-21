@@ -3253,3 +3253,25 @@ input[type="search"] {
 .legend-rain-2 { background: var(--rain-2); }
 .legend-rain-3 { background: var(--rain-3); }
 .legend-rain-4 { background: var(--rain-4); }
+
+/* "How the data is checked" panel */
+.data-checks-table th[scope="row"] {
+  text-align: left;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.data-checks-table td {
+  vertical-align: top;
+}
+.corrections-log {
+  margin: 0;
+  padding-left: 1.1rem;
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.88rem;
+}
+@media (max-width: 768px) {
+  .data-checks-table th[scope="row"] {
+    white-space: normal;
+  }
+}
