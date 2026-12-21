@@ -223,3 +223,74 @@ def test_protected_waters_geojson_dedup_shellfish_and_export(tmp_path: Path) -> 
         outputs = export_web_bundles(store, out_dir=out_dir)
         assert "protected_waters_geojson" in outputs
         assert (out_dir / "protected_waters.geojson").exists()
+
+
+def test_recent_48h_anchored_to_observed_at_not_wall_clock(tmp_path: Path) -> None:
+    """Historical snapshots must classify recent_48h relative to observed_at_utc, not now()."""
+    from csodata.export.entity_index import build_entity_index
+
+    obs_time = datetime(2025, 1, 10, 12, 0, tzinfo=UTC)
+    ended_32h_prior = datetime(2025, 1, 9, 4, 0, tzinfo=UTC)
+    ended_60h_prior = datetime(2025, 1, 8, 0, 0, tzinfo=UTC)
+
+    with LakehouseStore(tmp_path) as store:
+        store.upsert_assets(
+            [
+                Asset(
+                    asset_uid="sev:RECENT",
+                    company="severn_trent",
+                    source_asset_id="RECENT",
+                    site_name="Recent CSO",
+                    lat=52.6,
+                    lon=-1.8,
+                    bathing_water_name="Test Beach",
+                    constituency="Test Const",
+                ),
+                Asset(
+                    asset_uid="sev:OLD",
+                    company="severn_trent",
+                    source_asset_id="OLD",
+                    site_name="Old CSO",
+                    lat=52.61,
+                    lon=-1.81,
+                    bathing_water_name="Test Beach",
+                    constituency="Test Const",
+                ),
+            ]
+        )
+        store.insert_observations(
+            [
+                MonitorObservation(
+                    asset_uid="sev:RECENT",
+                    observed_at_utc=obs_time,
+                    status_code=StatusCode.NOT_DISCHARGING,
+                    latest_event_end_utc=ended_32h_prior,
+                    snapshot_id="snap_hist",
+                ),
+                MonitorObservation(
+                    asset_uid="sev:OLD",
+                    observed_at_utc=obs_time,
+                    status_code=StatusCode.NOT_DISCHARGING,
+                    latest_event_end_utc=ended_60h_prior,
+                    snapshot_id="snap_hist",
+                ),
+            ]
+        )
+
+        out_dir = tmp_path / "web_out"
+        export_web_bundles(store, out_dir=out_dir)
+        gj = json.loads((out_dir / "uk_outfalls.geojson").read_text(encoding="utf-8"))
+        by_id = {f["properties"]["id"]: f["properties"]["s"] for f in gj["features"]}
+        assert by_id["RECENT"] == "recent_48h"
+        assert by_id["OLD"] == "not_discharging"
+
+        summary = json.loads((out_dir / "summary_stats.json").read_text(encoding="utf-8"))
+        assert summary["total_recent_48h"] == 1
+
+        eidx = build_entity_index(store)
+        const = [e for e in eidx["entities"]["constituency"] if e["name"] == "Test Const"][0]
+        assert const["recent_48h"] == 1
+
+        pw = build_protected_waters_geojson(store, cache_path=tmp_path / "missing_pw.json")
+        bw = [f for f in pw["features"] if f["properties"]["name"] == "Test Beach"][0]
+        assert bw["properties"]["recent_48h"] == 1

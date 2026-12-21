@@ -154,6 +154,7 @@ export class ObservatoryMap {
   private rainfallTimelineData: RainfallTimeline | null = null;
   private showTimelineRain = true;
   private lastOutfallFrameKey = "";
+  private isTimelineHistorical = false;
   private rainStationLinkFC: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 
   constructor(
@@ -365,13 +366,19 @@ export class ObservatoryMap {
     }
     if (layer === "active") {
       return [
-        "case",
-        ["==", ["coalesce", ["get", "_tl_off"], 0], 1],
+        "match",
+        ["coalesce", ["get", "_tl_state"], "discharging"],
+        "off",
         readCssToken("--map-status-idle"),
+        "recent_48h",
+        readCssToken("--amber"),
         readCssToken("--red"),
       ] as maplibregl.ExpressionSpecification;
     }
     if (layer === "offline") return this.readMapPalette().offlineFill;
+    if (this.isTimelineHistorical) {
+      return readCssToken("--map-status-idle");
+    }
     return [
       "match",
       ["get", "s"],
@@ -384,6 +391,8 @@ export class ObservatoryMap {
   setColorMode(mode: MapColorMode): void {
     if (this.colorMode === mode) return;
     this.colorMode = mode;
+    this.isTimelineHistorical = false;
+    this.lastOutfallFrameKey = "";
     if (!this.map.isStyleLoaded()) return;
 
     if (this.map.getSource(CLUSTER_SRC)) {
@@ -419,9 +428,18 @@ export class ObservatoryMap {
       this.map.setPaintProperty(
         ACTIVE_POINTS,
         "circle-stroke-color",
-        mode === "status" ? pal.activeStroke : pal.pointStroke
+        [
+          "match",
+          ["coalesce", ["get", "_tl_state"], "discharging"],
+          "off",
+          pal.pointStroke,
+          "recent_48h",
+          pal.pointStroke,
+          mode === "status" ? pal.activeStroke : pal.pointStroke,
+        ]
       );
     }
+    this.syncTimelineOutfalls();
   }
 
   private readModelPalette() {
@@ -1041,16 +1059,51 @@ export class ObservatoryMap {
           ["linear"],
           ["zoom"],
           5,
-          ["case", ["==", ["coalesce", ["get", "_tl_off"], 0], 1], 2.6, 4.6],
+          [
+            "match",
+            ["coalesce", ["get", "_tl_state"], "discharging"],
+            "off",
+            2.6,
+            "recent_48h",
+            3.2,
+            4.6,
+          ],
           11,
-          ["case", ["==", ["coalesce", ["get", "_tl_off"], 0], 1], 5.2, 8.6],
+          [
+            "match",
+            ["coalesce", ["get", "_tl_state"], "discharging"],
+            "off",
+            5.2,
+            "recent_48h",
+            6.2,
+            8.6,
+          ],
         ],
         "circle-color": this.getPointColorExpr("active"),
-        "circle-opacity": ["case", ["==", ["coalesce", ["get", "_tl_off"], 0], 1], 0.55, 0.94],
-        "circle-stroke-width": ["case", ["==", ["coalesce", ["get", "_tl_off"], 0], 1], 0.8, 1.5],
+        "circle-opacity": [
+          "match",
+          ["coalesce", ["get", "_tl_state"], "discharging"],
+          "off",
+          0.55,
+          "recent_48h",
+          0.9,
+          0.94,
+        ],
+        "circle-stroke-width": [
+          "match",
+          ["coalesce", ["get", "_tl_state"], "discharging"],
+          "off",
+          0.8,
+          "recent_48h",
+          1.0,
+          1.5,
+        ],
         "circle-stroke-color": [
-          "case",
-          ["==", ["coalesce", ["get", "_tl_off"], 0], 1],
+          "match",
+          ["coalesce", ["get", "_tl_state"], "discharging"],
+          "off",
+          pal.pointStroke,
+          "recent_48h",
           pal.pointStroke,
           this.colorMode === "status" ? pal.activeStroke : pal.pointStroke,
         ],
@@ -1508,17 +1561,30 @@ export class ObservatoryMap {
     const { tracerMode, frameIdx } = this.transportState;
     const uids = this.timelineData?.outfall_uids;
     const frames = this.timelineData?.outfall_frames;
+    const recentFrames = this.timelineData?.outfall_recent_frames;
     const canAnimate =
       this.colorMode === "status" &&
       tracerMode !== "annual_2025" &&
       Boolean(uids && frames && frames.length > 0);
     const idx = canAnimate && frames ? Math.max(0, Math.min(frames.length - 1, frameIdx)) : -1;
     const useLiveSnapshot = !canAnimate || !frames || idx === frames.length - 1;
+    const nextHistorical = !useLiveSnapshot;
     const nextKey = useLiveSnapshot
       ? `live:${this.colorMode}:${this.lastFiltered.length}`
       : `tl:${idx}:${this.lastFiltered.length}`;
-    if (nextKey === this.lastOutfallFrameKey) return;
+    if (nextKey === this.lastOutfallFrameKey && nextHistorical === this.isTimelineHistorical) return;
     this.lastOutfallFrameKey = nextKey;
+
+    if (nextHistorical !== this.isTimelineHistorical) {
+      this.isTimelineHistorical = nextHistorical;
+      if (this.map.getLayer(UNCLUSTERED_POINTS)) {
+        this.map.setPaintProperty(
+          UNCLUSTERED_POINTS,
+          "circle-color",
+          this.getPointColorExpr("unclustered")
+        );
+      }
+    }
 
     if (useLiveSnapshot || !uids || !frames) {
       const { active } = this.splitFeatures(this.lastFiltered);
@@ -1531,25 +1597,41 @@ export class ObservatoryMap {
       const uid = uids[uIdx];
       if (uid) activeSet.add(uid);
     }
-    const out: GeoJSON.Feature[] = [];
+    const recentSet = new Set<string>();
+    for (const uIdx of recentFrames?.[idx] ?? []) {
+      const uid = uids[uIdx];
+      if (uid && !activeSet.has(uid)) recentSet.add(uid);
+    }
+    const offOut: GeoJSON.Feature[] = [];
+    const recentOut: GeoJSON.Feature[] = [];
+    const activeOut: GeoJSON.Feature[] = [];
     for (const f of this.lastFiltered) {
-      const isTlActive = activeSet.has(f.properties.u);
-      if (isTlActive) {
-        out.push({
+      const uid = f.properties.u;
+      if (activeSet.has(uid)) {
+        activeOut.push({
           type: "Feature",
           geometry: f.geometry,
-          properties: { ...f.properties, _tl_off: 0 },
+          properties: { ...f.properties, _tl_state: "discharging" },
+        });
+      } else if (recentSet.has(uid)) {
+        recentOut.push({
+          type: "Feature",
+          geometry: f.geometry,
+          properties: { ...f.properties, _tl_state: "recent_48h" },
         });
       } else if (f.properties.s === "discharging") {
-        // Live-snapshot red dot that was NOT discharging at this historical hour
-        out.push({
+        // Live-snapshot red dot that was neither discharging nor recent at this historical hour
+        offOut.push({
           type: "Feature",
           geometry: f.geometry,
-          properties: { ...f.properties, _tl_off: 1 },
+          properties: { ...f.properties, _tl_state: "off" },
         });
       }
     }
-    src.setData({ type: "FeatureCollection", features: out } as unknown as GeoJSON.GeoJSON);
+    src.setData({
+      type: "FeatureCollection",
+      features: [...offOut, ...recentOut, ...activeOut],
+    } as unknown as GeoJSON.GeoJSON);
   }
 
   private syncTimelineRainFrame(): void {

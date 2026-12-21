@@ -459,7 +459,6 @@ def export_web_bundles(
     )
 
     now_utc = datetime.now(UTC)
-    cutoff_48h = now_utc - timedelta(hours=48)
 
     # Compute per-asset offline & potential-pollution hours from monitor_observations
     all_obs_df = store.query_df(
@@ -490,9 +489,15 @@ def export_web_bundles(
         comp = row["company"]
         st = int(row["status_code"])
         ev_end = row.get("latest_event_end_utc")
+        obs_dt = (
+            ensure_utc(row["observed_at_utc"])
+            if row.get("observed_at_utc") is not None
+            else now_utc
+        )
+        cutoff_48h = obs_dt - timedelta(hours=48)
         recent_48h = False
         if st == 0 and isinstance(ev_end, datetime):
-            recent_48h = ev_end.astimezone(UTC) >= cutoff_48h
+            recent_48h = ensure_utc(ev_end) >= cutoff_48h
 
         display_state = (
             "discharging"

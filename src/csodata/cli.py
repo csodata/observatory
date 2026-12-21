@@ -467,7 +467,9 @@ def model_transport(
             fetch_live_marine=not offline_env,
         )
         impacted_geo = export_impacted_river_geojson(store, riv_res)
-        outfall_uids, outfall_frames = build_outfall_frames(store, riv_res.timestamps)
+        outfall_uids, outfall_frames, outfall_recent_frames = build_outfall_frames(
+            store, riv_res.timestamps
+        )
 
     exports_dir = data_dir / "exports"
     exports_dir.mkdir(parents=True, exist_ok=True)
@@ -509,6 +511,7 @@ def model_transport(
         "puff_frames": plume_res["puff_frames"],
         "outfall_uids": outfall_uids,
         "outfall_frames": outfall_frames,
+        "outfall_recent_frames": outfall_recent_frames,
         "reach_contributors": riv_res.reach_contributors,
         "river_mouths": [
             {

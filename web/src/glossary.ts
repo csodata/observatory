@@ -25,14 +25,14 @@ export const GLOSSARY = {
   },
   status_recent_48h: {
     title: "Recent Discharge (≤48h)",
-    summary: "Monitor is not currently discharging, but ended a spill within the past 48 hours.",
-    formula: "status_code = 0 AND latest_event_end_utc ≥ (export_time − 48 hours).",
+    summary: "Monitor is not currently discharging, but ended a spill within the past 48 hours of observation.",
+    formula: "status_code = 0 AND latest_event_end_utc ≥ (observed_at_utc − 48 hours).",
     methodAnchor: "method-bitemporal",
   },
   status_not_discharging: {
     title: "Not Discharging",
-    summary: "Monitor is online and has not reported a discharge in the last 48 hours.",
-    formula: "status_code = 0 AND (no recent event or ended >48 hours before export).",
+    summary: "Monitor is online and had not reported a discharge in the 48 hours prior to observation.",
+    formula: "status_code = 0 AND (no recent event or ended >48 hours before observed_at_utc).",
   },
   status_offline: {
     title: "Offline / No Data",

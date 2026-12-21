@@ -166,6 +166,7 @@ def build_protected_waters_geojson(
         WITH latest_obs AS (
             SELECT
                 asset_uid,
+                observed_at_utc,
                 status_code,
                 latest_event_end_utc,
                 ROW_NUMBER() OVER (PARTITION BY asset_uid ORDER BY observed_at_utc DESC) AS rn
@@ -181,6 +182,7 @@ def build_protected_waters_geojson(
             a.ea_latest_year,
             a.ea_latest_spills,
             a.ea_latest_hours,
+            o.observed_at_utc,
             o.status_code,
             o.latest_event_end_utc
         FROM assets a
@@ -191,13 +193,19 @@ def build_protected_waters_geojson(
         """
     )
 
-    cutoff_48h = datetime.now(UTC) - timedelta(hours=48)
+    now_utc = datetime.now(UTC)
 
     # Aggregate outfall statistics keyed by (kind, normalized_name)
     agg: dict[tuple[str, str], dict[str, Any]] = {}
     for row in assets_df.to_dicts():
         st = row.get("status_code")
         ev_end = row.get("latest_event_end_utc")
+        obs_dt = (
+            row["observed_at_utc"].astimezone(UTC)
+            if isinstance(row.get("observed_at_utc"), datetime)
+            else now_utc
+        )
+        cutoff_48h = obs_dt - timedelta(hours=48)
         state_key: str | None = None
         if st is not None:
             st_i = int(st)

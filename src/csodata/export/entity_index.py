@@ -38,7 +38,6 @@ def build_entity_index(
 ) -> dict[str, Any]:
     """Build aggregated, rankable summaries across 6 entity types for entity_index.json."""
     now_utc = datetime.now(UTC)
-    cutoff_48h = now_utc - timedelta(hours=48)
 
     bw_class_by_key: dict[str, str] = {}
     if protected_cache_path and protected_cache_path.exists():
@@ -53,6 +52,7 @@ def build_entity_index(
         WITH latest_obs AS (
             SELECT
                 asset_uid,
+                observed_at_utc,
                 status_code,
                 latest_event_end_utc,
                 ROW_NUMBER() OVER (PARTITION BY asset_uid ORDER BY observed_at_utc DESC) AS rn
@@ -75,6 +75,7 @@ def build_entity_index(
             a.ea_latest_hours,
             a.ea_latest_edm_pct,
             s.river_name AS snap_river_name,
+            o.observed_at_utc,
             o.status_code,
             o.latest_event_end_utc
         FROM assets a
@@ -179,6 +180,12 @@ def build_entity_index(
     for row in assets_df.to_dicts():
         st = row.get("status_code")
         ev_end = row.get("latest_event_end_utc")
+        obs_dt = (
+            row["observed_at_utc"].astimezone(UTC)
+            if isinstance(row.get("observed_at_utc"), datetime)
+            else now_utc
+        )
+        cutoff_48h = obs_dt - timedelta(hours=48)
         st_key: str | None = None
         if st is not None:
             sti = int(st)

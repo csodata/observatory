@@ -8,10 +8,11 @@ from pathlib import Path
 
 from csodata.analytics.river_transport import (
     BACTERIA_T90_HOURS,
+    build_outfall_frames,
     export_impacted_river_geojson,
     run_river_transport,
 )
-from csodata.schema import Asset, SpillEvent
+from csodata.schema import Asset, MonitorObservation, SpillEvent, StatusCode
 from csodata.storage import LakehouseStore
 
 
@@ -169,3 +170,91 @@ def test_tidal_hydraulics_and_geojson_downstream_closure(tmp_path: Path) -> None
         lids = {f["properties"]["lid"] for f in gj["features"]}
         assert "l1" in lids
         assert "l_dn" in lids  # retained via downstream path closure!
+
+
+def test_build_outfall_frames_tracks_recent_48h_and_interframe_spills(tmp_path: Path) -> None:
+    timestamps = [
+        "2026-12-18T04:00:00+00:00",  # 0
+        "2026-12-18T05:00:00+00:00",  # 1
+        "2026-12-18T06:00:00+00:00",  # 2
+        "2026-12-19T06:00:00+00:00",  # 3 (+24h)
+        "2026-12-20T05:01:00+00:00",  # 4 (47h 59m 25s after 05:01:35)
+        "2026-12-20T06:00:00+00:00",  # 5 (>48h after 05:01:35)
+    ]
+    with LakehouseStore(tmp_path) as store:
+        store.upsert_assets(
+            [
+                Asset(asset_uid="sev:SVT00832", company="severn_trent", source_asset_id="SVT00832"),
+                Asset(asset_uid="sev:SHORT", company="severn_trent", source_asset_id="SHORT"),
+                Asset(asset_uid="sev:OBS_ONLY", company="severn_trent", source_asset_id="OBS_ONLY"),
+            ]
+        )
+        store.upsert_spill_events(
+            [
+                # Overlaps 05:00 tick (like SVT00832)
+                SpillEvent(
+                    event_uid="ev_svt",
+                    asset_uid="sev:SVT00832",
+                    start_utc=datetime(2026, 12, 18, 4, 59, 20, tzinfo=UTC),
+                    end_utc=datetime(2026, 12, 18, 5, 1, 35, tzinfo=UTC),
+                    duration_mins=2.25,
+                ),
+                # Starts and ends strictly between 05:00 and 06:00 ticks
+                SpillEvent(
+                    event_uid="ev_short",
+                    asset_uid="sev:SHORT",
+                    start_utc=datetime(2026, 12, 18, 5, 10, 0, tzinfo=UTC),
+                    end_utc=datetime(2026, 12, 18, 5, 25, 0, tzinfo=UTC),
+                    duration_mins=15.0,
+                ),
+            ]
+        )
+        # Re-spills at 2026-12-19T06:00Z: must be active (not recent) on frame 3
+        store.upsert_spill_events(
+            [
+                SpillEvent(
+                    event_uid="ev_svt_2",
+                    asset_uid="sev:SVT00832",
+                    start_utc=datetime(2026, 12, 19, 5, 50, 0, tzinfo=UTC),
+                    end_utc=datetime(2026, 12, 19, 6, 10, 0, tzinfo=UTC),
+                    duration_mins=20.0,
+                )
+            ]
+        )
+        # Asset with latest_event_end_utc in monitor_observations but no spill_events row
+        store.insert_observations(
+            [
+                MonitorObservation(
+                    asset_uid="sev:OBS_ONLY",
+                    observed_at_utc=datetime(2026, 12, 19, 13, 0, 0, tzinfo=UTC),
+                    status_code=StatusCode.NOT_DISCHARGING,
+                    latest_event_end_utc=datetime(2026, 12, 18, 5, 1, 0, tzinfo=UTC),
+                    snapshot_id="snap_obs",
+                )
+            ]
+        )
+
+        uids, active_frames, recent_frames = build_outfall_frames(store, timestamps)
+        uid_set = {u: i for i, u in enumerate(uids)}
+
+        svt = uid_set["sev:SVT00832"]
+        short = uid_set["sev:SHORT"]
+        obs_only = uid_set["sev:OBS_ONLY"]
+
+        # 04:00: nothing active or recent
+        assert svt not in active_frames[0] and svt not in recent_frames[0]
+        # 05:00: SVT00832 is active, not recent
+        assert svt in active_frames[1] and svt not in recent_frames[1]
+        # 06:00: SVT00832, SHORT (inter-frame), and OBS_ONLY are all recent_48h, none active
+        assert svt not in active_frames[2] and svt in recent_frames[2]
+        assert short not in active_frames[1] and short not in active_frames[2]
+        assert short in recent_frames[2]
+        assert obs_only in recent_frames[2]
+        # 2026-12-19 06:00: SVT00832 re-spilling -> active, excluded from recent
+        assert svt in active_frames[3] and svt not in recent_frames[3]
+        # 2026-12-20 05:01: still within 48h of ev_svt (and ev_svt_2), SHORT still within 48h
+        assert svt in recent_frames[4] and short in recent_frames[4]
+        # 2026-12-20 06:00: SHORT (>48h) and OBS_ONLY (>48h) aged out; SVT00832 kept by ev_svt_2
+        assert short not in recent_frames[5]
+        assert obs_only not in recent_frames[5]
+        assert svt in recent_frames[5]

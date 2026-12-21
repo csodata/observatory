@@ -535,6 +535,7 @@ export interface TransportTimeline {
   puff_frames: PuffFrameTuple[][];
   outfall_uids?: string[];
   outfall_frames?: number[][];
+  outfall_recent_frames?: number[][];
   reach_contributors: Record<string, ReachContributor[]>;
   river_mouths: Array<{
     outlet_node_id: string;

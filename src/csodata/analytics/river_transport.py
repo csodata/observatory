@@ -715,24 +715,29 @@ def export_impacted_river_geojson(
 def build_outfall_frames(
     store: LakehouseStore,
     timestamps: list[str],
-) -> tuple[list[str], list[list[int]]]:
-    """Build dictionary-encoded active discharging outfall frames matching `timestamps`.
+) -> tuple[list[str], list[list[int]], list[list[int]]]:
+    """Build dictionary-encoded active and recent-48h outfall frames matching `timestamps`.
 
-    Combines reconstructed `spill_events` overlapping `[t_start, t_end]` with live
-    `latest_obs` (`status_code = 1`) ongoing discharges across *all* outfalls (river,
-    estuarine, and coastal), returning `(outfall_uids, outfall_frames)` where each entry
-    in `outfall_frames[i]` is an index into `outfall_uids`.
+    Combines reconstructed `spill_events` overlapping `[t_start - 48h, t_end]` with live
+    `latest_obs` across *all* outfalls (river, estuarine, and coastal), returning
+    `(outfall_uids, outfall_frames, outfall_recent_frames)` where each entry in
+    `outfall_frames[i]` is an active discharging index into `outfall_uids` and each entry
+    in `outfall_recent_frames[i]` is a non-active index that ended a discharge within the
+    preceding 48 hours (`end_utc < t_i <= end_utc + 48h`).
     """
     if not timestamps:
-        return [], []
+        return [], [], []
 
     frame_dts = [ensure_utc(datetime.fromisoformat(ts)) for ts in timestamps]
     t_start = frame_dts[0]
     t_end = frame_dts[-1]
+    recent_lookback = t_start - timedelta(hours=48)
     n_frames = len(frame_dts)
 
     intervals: list[tuple[str, datetime, datetime]] = []
+    ended_events: list[tuple[str, datetime]] = []
     seen_ongoing: set[str] = set()
+    seen_ended: set[tuple[str, datetime]] = set()
 
     ev_df = store.query_df(
         """
@@ -742,15 +747,23 @@ def build_outfall_frames(
           AND start_utc <= ?
           AND COALESCE(end_utc, ?) >= ?
         """,
-        [t_end, t_end, t_start],
+        [t_end, t_end, recent_lookback],
     )
     for row in ev_df.to_dicts():
+        uid = row["asset_uid"]
         s_dt = ensure_utc(row["start_utc"])
         e_dt = ensure_utc(row["end_utc"]) if row["end_utc"] is not None else t_end
         if row["is_ongoing"]:
-            seen_ongoing.add(row["asset_uid"])
+            seen_ongoing.add(uid)
             e_dt = max(e_dt, t_end)
-        intervals.append((row["asset_uid"], s_dt, e_dt))
+            intervals.append((uid, s_dt, e_dt))
+        else:
+            intervals.append((uid, s_dt, e_dt))
+            if row["end_utc"] is not None:
+                key = (uid, e_dt)
+                if key not in seen_ended:
+                    seen_ended.add(key)
+                    ended_events.append(key)
 
     live_df = store.query_df(
         """
@@ -760,38 +773,69 @@ def build_outfall_frames(
                 status_code,
                 status_start_utc,
                 observed_at_utc,
+                latest_event_end_utc,
                 ROW_NUMBER() OVER (PARTITION BY asset_uid ORDER BY observed_at_utc DESC) AS rn
             FROM monitor_observations
             WHERE asset_uid NOT LIKE 'southern_water_legacy:%'
         )
-        SELECT asset_uid, COALESCE(status_start_utc, observed_at_utc) AS start_utc
+        SELECT
+            asset_uid,
+            status_code,
+            COALESCE(status_start_utc, observed_at_utc) AS start_utc,
+            latest_event_end_utc
         FROM latest_obs
-        WHERE rn = 1 AND status_code = 1
+        WHERE rn = 1 AND status_code IN (0, 1)
         """
     )
     for row in live_df.to_dicts():
         uid = row["asset_uid"]
-        if uid in seen_ongoing or row["start_utc"] is None:
-            continue
-        intervals.append((uid, ensure_utc(row["start_utc"]), t_end))
+        st = int(row["status_code"])
+        if st == 1 and uid not in seen_ongoing and row["start_utc"] is not None:
+            intervals.append((uid, ensure_utc(row["start_utc"]), t_end))
+        ev_end_raw = row.get("latest_event_end_utc")
+        if ev_end_raw is not None:
+            ev_end = ensure_utc(ev_end_raw)
+            if recent_lookback <= ev_end <= t_end:
+                key = (uid, ev_end)
+                if key not in seen_ended:
+                    seen_ended.add(key)
+                    ended_events.append(key)
 
-    if not intervals:
-        return [], [[] for _ in range(n_frames)]
+    if not intervals and not ended_events:
+        return [], [[] for _ in range(n_frames)], [[] for _ in range(n_frames)]
 
-    frame_sets: list[set[int]] = [set() for _ in range(n_frames)]
+    active_sets: list[set[int]] = [set() for _ in range(n_frames)]
+    recent_sets: list[set[int]] = [set() for _ in range(n_frames)]
     uid_to_idx: dict[str, int] = {}
     outfall_uids: list[str] = []
 
+    def _get_idx(uid: str) -> int:
+        idx = uid_to_idx.get(uid)
+        if idx is None:
+            idx = len(outfall_uids)
+            uid_to_idx[uid] = idx
+            outfall_uids.append(uid)
+        return idx
+
     for uid, s_dt, e_dt in intervals:
-        active_any = False
+        if e_dt < t_start or s_dt > t_end:
+            continue
         for i, fdt in enumerate(frame_dts):
             if s_dt <= fdt <= e_dt:
-                if uid not in uid_to_idx:
-                    uid_to_idx[uid] = len(outfall_uids)
-                    outfall_uids.append(uid)
-                frame_sets[i].add(uid_to_idx[uid])
-                active_any = True
-        if not active_any:
-            continue
+                active_sets[i].add(_get_idx(uid))
 
-    return outfall_uids, [sorted(s) for s in frame_sets]
+    for uid, e_dt in ended_events:
+        cutoff_end = e_dt + timedelta(hours=48)
+        for i, fdt in enumerate(frame_dts):
+            if e_dt < fdt <= cutoff_end:
+                recent_sets[i].add(_get_idx(uid))
+
+    for i in range(n_frames):
+        if active_sets[i] and recent_sets[i]:
+            recent_sets[i].difference_update(active_sets[i])
+
+    return (
+        outfall_uids,
+        [sorted(s) for s in active_sets],
+        [sorted(s) for s in recent_sets],
+    )
