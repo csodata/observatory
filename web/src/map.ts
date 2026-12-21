@@ -3,6 +3,7 @@ import {
   loadPlumeField,
   loadPlumeParticles,
   paintWindow,
+  PLUME_SUPERSAMPLE,
   resolveRamp,
   type PlumeField,
 } from "./plumeField";
@@ -1220,10 +1221,20 @@ export class ObservatoryMap {
       }
       if (this.plumeDrawn[i] === frameKey) return;
       this.plumeDrawn[i] = frameKey;
-      canvas.width = win.w;
-      canvas.height = win.h;
-      const image = ctx.createImageData(win.w, win.h);
-      paintWindow(dense[i], win.w, win.h, vRef, ramp, image);
+      const ss = PLUME_SUPERSAMPLE;
+      canvas.width = win.w * ss;
+      canvas.height = win.h * ss;
+      const image = ctx.createImageData(win.w * ss, win.h * ss);
+      paintWindow(
+        dense[i],
+        win.w,
+        win.h,
+        vRef,
+        ramp,
+        image,
+        Math.round(win.lon0 / field.header.dlon),
+        Math.round(-win.lat1 / field.header.dlat)
+      );
       ctx.putImageData(image, 0, 0);
       src.updateImage({ url: canvas.toDataURL("image/png"), coordinates: field.windowCoordinates(i) });
     });
