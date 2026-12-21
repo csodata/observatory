@@ -232,39 +232,71 @@ export function renderOverview(opts: OverviewRenderOptions): void {
   root.innerHTML = `
     <div class="overview-shell">
       <section class="overview-hero" aria-labelledby="ov-title">
-        <div class="overview-hero-copy">
-          <h2 id="ov-title" class="overview-hero-title">Track storm overflows across the UK, check the record, and inspect the evidence.</h2>
-          <p class="overview-hero-desc">
-            Live discharges, 72-hour transport model estimates, and multi-year regulatory audits covering all 11 UK water companies. Every figure links to its rule and raw export.
-          </p>
-        </div>
-        <div class="overview-hero-actions">
-          <div class="place-search-wrap overview-search-wrap">
-            <label class="sr-only" for="overview-search-box">Search beach, river, constituency or outfall</label>
-            <div class="place-search-box">
-              <input
-                id="overview-search-box"
-                type="search"
-                role="combobox"
-                aria-autocomplete="list"
-                aria-expanded="false"
-                aria-controls="overview-search-list"
-                placeholder="Beach, river, constituency or town..."
-              />
-              <ul id="overview-search-list" class="place-search-list hidden" role="listbox" aria-label="Matching places and areas"></ul>
+        <div class="overview-hero-main">
+          <div class="overview-hero-copy">
+            <h2 id="ov-title" class="overview-hero-title">Track storm overflows across the UK, check the record, and inspect the evidence.</h2>
+            <p class="overview-hero-desc">
+              Live discharges, 72-hour transport model estimates, and multi-year regulatory audits covering all 11 UK water companies. Every figure links to its rule and raw export.
+            </p>
+          </div>
+          <div class="overview-hero-actions">
+            <div class="place-search-wrap overview-search-wrap">
+              <label class="sr-only" for="overview-search-box">Search beach, river, constituency or outfall</label>
+              <div class="place-search-box">
+                <input
+                  id="overview-search-box"
+                  type="search"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded="false"
+                  aria-controls="overview-search-list"
+                  placeholder="Beach, river, constituency or town..."
+                />
+                <ul id="overview-search-list" class="place-search-list hidden" role="listbox" aria-label="Matching places and areas"></ul>
+              </div>
+              <button type="button" id="overview-search-go" class="btn-ghost locate-btn">Find on map</button>
+              <button type="button" id="overview-locate-btn" class="btn-ghost locate-btn" title="Open the live map near your current location">Locate me</button>
             </div>
-            <button type="button" id="overview-search-go" class="btn-ghost locate-btn">Find on map</button>
-            <button type="button" id="overview-locate-btn" class="btn-ghost locate-btn" title="Open the live map near your current location">Locate me</button>
+            <div class="overview-cta-row">
+              <button type="button" id="overview-open-map" class="btn-primary overview-cta-btn">
+                <span>Open live map</span>
+                <span class="overview-cta-meta">${escapeHtml(ctaMeta)}</span>
+              </button>
+              <button type="button" id="overview-open-places" class="btn-ghost overview-secondary-btn">Browse places &amp; areas</button>
+            </div>
+            <p class="overview-scope-line" aria-live="polite">${escapeHtml(snapshotLine)}</p>
           </div>
-          <div class="overview-cta-row">
-            <button type="button" id="overview-open-map" class="btn-primary overview-cta-btn">
-              <span>Open live map</span>
-              <span class="overview-cta-meta">${escapeHtml(ctaMeta)}</span>
-            </button>
-            <button type="button" id="overview-open-places" class="btn-ghost overview-secondary-btn">Browse places &amp; areas</button>
-          </div>
-          <p class="overview-scope-line" aria-live="polite">${escapeHtml(snapshotLine)}</p>
         </div>
+        <figure class="overview-hero-map-card">
+          <button
+            type="button"
+            id="overview-map-preview-btn"
+            class="overview-map-preview-btn"
+            aria-label="Open interactive live UK storm overflow map"
+            title="Click to open interactive live map"
+          >
+            <img
+              class="overview-map-img overview-map-img-dark"
+              src="./data/live_map_dark.png"
+              width="900"
+              height="1020"
+              alt="Unclustered snapshot of UK storm overflow monitors with modelled rivers and coastal plumes drawn underneath."
+              decoding="async"
+            />
+            <img
+              class="overview-map-img overview-map-img-light"
+              src="./data/live_map_light.png"
+              width="900"
+              height="1020"
+              alt="Unclustered snapshot of UK storm overflow monitors with modelled rivers and coastal plumes drawn underneath."
+              decoding="async"
+            />
+            <span class="overview-map-preview-badge">Open live map &rarr;</span>
+          </button>
+          <figcaption class="overview-map-caption">
+            Unclustered snapshot (observed monitors + 72 h model estimates beneath). Select to explore the live map.
+          </figcaption>
+        </figure>
       </section>
 
       <section class="overview-kpi-row" aria-label="Current UK monitor status counts">
@@ -459,6 +491,11 @@ export function renderOverview(opts: OverviewRenderOptions): void {
   openMapBtn?.addEventListener("pointerenter", onPrefetchLive, { once: true });
   openMapBtn?.addEventListener("focus", onPrefetchLive, { once: true });
   openMapBtn?.addEventListener("click", () => onOpenLive());
+
+  const previewMapBtn = root.querySelector<HTMLButtonElement>("#overview-map-preview-btn");
+  previewMapBtn?.addEventListener("pointerenter", onPrefetchLive, { once: true });
+  previewMapBtn?.addEventListener("focus", onPrefetchLive, { once: true });
+  previewMapBtn?.addEventListener("click", () => onOpenLive());
 
   root.querySelector<HTMLButtonElement>("#ov-company-open-map")?.addEventListener("click", () => {
     onOpenLive();

@@ -17,6 +17,7 @@ from csodata.export.forensic_bundles import (
     build_rainfall_timeline,
     export_outfall_history_shards,
 )
+from csodata.export.static_map import render_static_live_maps
 from csodata.ingest.ea_registry import HARDWARE_FAULT_CODES
 from csodata.ingest.legacy_beachbuoy import generate_legacy_reaudit_report
 from csodata.ingest.protected_waters import build_protected_waters_geojson
@@ -724,5 +725,9 @@ def export_web_bundles(
             out_json=reaudit_path,
         )
         outputs["legacy_reaudit_json"] = str(reaudit_path)
+
+    # Generate unclustered static live map PNGs (light/dark hero) and OG social share card
+    static_map_outputs = render_static_live_maps(out)
+    outputs.update(static_map_outputs)
 
     return outputs

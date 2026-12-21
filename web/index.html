@@ -4,6 +4,33 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>UK Storm Overflow Observatory</title>
+    <meta
+      name="description"
+      content="Live storm overflow discharges, 72-hour transport model estimates, multi-year trends and data-quality audits across all 11 UK water companies."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="UK Storm Overflow Observatory" />
+    <meta property="og:title" content="UK Storm Overflow Observatory" />
+    <meta
+      property="og:description"
+      content="Live storm overflow discharges, 72-hour transport model estimates, multi-year trends and data-quality audits across all 11 UK water companies."
+    />
+    <meta property="og:url" content="https://csodata.github.io/observatory/" />
+    <meta property="og:image" content="https://csodata.github.io/observatory/data/og_share.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="UK Storm Overflow Observatory live snapshot map showing observed monitor status and modelled river and coastal plumes across the UK."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="UK Storm Overflow Observatory" />
+    <meta
+      name="twitter:description"
+      content="Live storm overflow discharges, 72-hour transport model estimates and data-quality audits across all 11 UK water companies."
+    />
+    <meta name="twitter:image" content="https://csodata.github.io/observatory/data/og_share.png" />
     <script>
       (function () {
         try {
@@ -770,9 +797,7 @@
               <div id="scrubber-body" class="scrubber-body">
                 <div class="scrubber-top">
                   <div class="scrubber-transport">
-                    <button type="button" class="btn-ghost btn-xs" id="scrub-prev" title="Step back 1 hour">&minus;1h</button>
                     <button type="button" class="btn-primary btn-xs" id="scrub-play" aria-pressed="false">Play</button>
-                    <button type="button" class="btn-ghost btn-xs" id="scrub-next" title="Step forward 1 hour">+1h</button>
                     <select id="scrub-speed" aria-label="Playback speed" class="scrubber-select">
                       <option value="500">1&times;</option>
                       <option value="180" selected>4&times;</option>
@@ -781,20 +806,28 @@
                     <span id="scrub-time" class="scrubber-time">&mdash;</span>
                   </div>
                   <div class="scrubber-modes">
-                    <div class="segmented" id="tracer-mode-pills" role="radiogroup" aria-label="Tracer mode">
-                      <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tracer="bacteria">E. coli (24h)</button>
-                      <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-tracer="persistent">Persistent</button>
-                      <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tracer="spill_count">Spill Count</button>
-                      <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tracer="annual_2025">2025 Annual</button>
-                    </div>
-                    <button type="button" class="chip" id="toggle-cumulative" aria-pressed="false" title="Accumulate dose over window">Cumulative</button>
-                    <button type="button" class="explain-btn" data-explain-key="cumulative_dose" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain Cumulative Dose">i</button>
-                    <button type="button" class="explain-btn" data-explain-key="tracer_modes" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain Tracer Modes">i</button>
+                    <span class="scrubber-control-group">
+                      <div class="segmented" id="tracer-mode-pills" role="radiogroup" aria-label="Tracer mode">
+                        <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tracer="bacteria">E. coli (24 h)</button>
+                        <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-tracer="persistent">Persistent</button>
+                        <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tracer="spill_count">Spill count</button>
+                        <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tracer="annual_2025">2025 annual</button>
+                      </div>
+                      <button type="button" class="explain-btn" data-explain-key="tracer_modes" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain tracer modes">i</button>
+                    </span>
+                    <span class="scrubber-control-group">
+                      <button type="button" class="chip" id="toggle-cumulative" aria-pressed="false" title="Accumulate dose over window">Cumulative</button>
+                      <button type="button" class="explain-btn" data-explain-key="cumulative_dose" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain cumulative dose">i</button>
+                    </span>
                   </div>
                 </div>
-                <div class="timeline-ruler-wrap" id="timeline-ruler-wrap">
-                  <div class="timeline-ruler-ticks" id="timeline-ruler-ticks" aria-hidden="true"></div>
-                  <input id="scrub-slider" class="timeline-ruler-input" type="range" min="0" max="72" value="72" step="1" aria-label="Timeline hour" />
+                <div class="timeline-track-row">
+                  <button type="button" class="btn-ghost timeline-step-btn" id="scrub-prev" aria-label="Step back 1 hour" title="Step back 1 hour">&lsaquo;</button>
+                  <div class="timeline-ruler-wrap" id="timeline-ruler-wrap">
+                    <div class="timeline-ruler-ticks" id="timeline-ruler-ticks" aria-hidden="true"></div>
+                    <input id="scrub-slider" class="timeline-ruler-input" type="range" min="0" max="72" value="72" step="1" aria-label="Timeline hour" />
+                  </div>
+                  <button type="button" class="btn-ghost timeline-step-btn" id="scrub-next" aria-label="Step forward 1 hour" title="Step forward 1 hour">&rsaquo;</button>
                 </div>
               </div>
             </section>
