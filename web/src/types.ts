@@ -95,6 +95,10 @@ export interface CompanySummary {
 
 export interface SummaryStats {
   generated_at_utc: string;
+  /** Latest poll in the ledger. Older builds omit it; fall back to generated_at_utc. */
+  observed_at_utc?: string | null;
+  ledger_start_utc?: string | null;
+  ledger_poll_count?: number;
   total_monitors: number;
   total_discharging: number;
   total_recent_48h: number;
@@ -366,6 +370,8 @@ export interface EntitySummary {
   bbox: [number, number, number, number];
   companies: string[];
   linked_rivers?: string[];
+  /** Set when the name is a pre-2024 Westminster boundary (Welsh Water records). */
+  boundary?: "pre-2024";
 }
 
 export interface EntityIndexBundle {

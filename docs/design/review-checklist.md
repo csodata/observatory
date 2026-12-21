@@ -5,6 +5,7 @@ Run this before merging any change to `web/`. Each item points at the rule it ch
 ## Purpose
 
 - [ ] The change serves one of the questions in [purpose-and-audiences.md](purpose-and-audiences.md#the-questions-the-site-must-answer), named in the PR description.
+- [ ] The PR names the persona and task IDs it serves from [personas-and-tasks.md](personas-and-tasks.md), and says if any task gains a step.
 - [ ] Nothing new implies that water is safe or clean.
 
 ## Evidence and disclosure

@@ -7,6 +7,7 @@ import {
   formatHoursReadable,
   formatRelativeAge,
   formatUkDateTime,
+  ledgerCoverage,
 } from "./format";
 import { explainBtn } from "./popover";
 import { renderSortableTable } from "./table";
@@ -102,11 +103,11 @@ export function renderOverview(opts: OverviewRenderOptions): void {
   const pct = (n: number) =>
     totalMonitors > 0 ? `${((n / totalMonitors) * 100).toFixed(1)}%` : "—";
 
+  const observedIso = stats?.observed_at_utc ?? stats?.generated_at_utc;
+  const ledger = ledgerCoverage(stats);
   const snapshotLine = stats
-    ? `Observed ${formatUkDateTime(stats.generated_at_utc)}${
-        formatRelativeAge(stats.generated_at_utc)
-          ? ` (${formatRelativeAge(stats.generated_at_utc)})`
-          : ""
+    ? `Observed ${formatUkDateTime(observedIso)}${
+        formatRelativeAge(observedIso) ? ` (${formatRelativeAge(observedIso)})` : ""
       } · ${totalMonitors.toLocaleString()} monitors across all ${stats.companies.length} UK water companies`
     : "Loading latest UK monitor snapshot…";
 
@@ -463,11 +464,14 @@ export function renderOverview(opts: OverviewRenderOptions): void {
         },
         {
           key: "potential_pollution_hours",
-          label: "Pot. poll. (h)",
+          label: "Offline after spill (h)",
           align: "right",
           explainKey: "potential_pollution_hours",
           sortValue: (c) => c.potential_pollution_hours ?? 0,
-          render: (c) => (c.potential_pollution_hours ?? 0).toFixed(1),
+          render: (c) =>
+            ledger.sufficient
+              ? (c.potential_pollution_hours ?? 0).toFixed(1)
+              : `<span class="muted-inline" title="${escapeHtml(ledger.reason)}">Not enough data</span>`,
         },
         {
           key: "focus",

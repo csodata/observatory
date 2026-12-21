@@ -141,6 +141,7 @@ screening estimate until then.
 
 ### Progress
 
+- 21 Dec 2026: strategic usability review in [ux-review-2026-12-21.md](ux-review-2026-12-21.md), judged against new personas and tasks in [personas-and-tasks.md](personas-and-tasks.md). Its roadmap (Phase 0 trust bugs first) is the next UX priority list.
 - 21 Dec 2026: coastal plume model v2 ([plume-model.md](plume-model.md)). Plumes drew over land for three reasons: blurred circles of radius σ around water centres, a browser-side centroid average in cumulative mode, and a 1 km generalised coastline that classed Hayling Island as sea and Langstone Harbour and Southampton Water as land. Puffs are replaced by particles with reflecting boundaries on a 100 m OpenStreetMap shoreline mask, and the map draws a water-masked field. Exports report `land_cells_nonzero` (must be 0), `forcing_tier` and `shoreline_contacts`. Next: validation against EA bathing-water samples (phase 2 in plume-model.md).
 
 - 20 Dec 2026: duplicate River Linkage panel removed. Trends opens on per monitor. "Not discharging" uses the neutral `--status-idle` token on the map, chips, keys and company table. The map key groups model layers under "Model estimates" with a relative-index ramp. The basins column reads "72 h model load" with an explanation. Model layers stay on at first load by decision; [data-visualisation.md](data-visualisation.md#defaults) now says so and sets the conditions that go with it. Step 1 is complete.

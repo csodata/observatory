@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from csodata.analytics.audit import compute_offline_and_potential_pollution
+from csodata.export.constituency_names import ConstituencyResolver, display_constituency_name
 from csodata.export.entity_index import build_entity_index
 from csodata.export.forensic_bundles import (
     build_duration_ecdf_latest,
@@ -79,6 +80,8 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         LIMIT 20
         """
     ).to_dicts()
+    for row in top_constituencies_2025:
+        row["constituency"] = display_constituency_name(row.get("constituency"))
 
     top_outfalls_2025 = store.query_df(
         """
@@ -174,6 +177,8 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         """
     ).to_dicts()
 
+    for row in constituencies_by_co_rows:
+        row["constituency"] = display_constituency_name(row.get("constituency"))
     top_constituencies_by_company_2025: dict[str, list[dict[str, Any]]] = {}
     for row in constituencies_by_co_rows:
         comp = row.pop("company")
@@ -471,6 +476,14 @@ def export_web_bundles(
         ORDER BY o.asset_uid, o.observed_at_utc
         """
     )
+    obs_times = [
+        ensure_utc(r["observed_at_utc"])
+        for r in all_obs_df.select("observed_at_utc").unique().to_dicts()
+        if r.get("observed_at_utc") is not None
+    ]
+    ledger_start = min(obs_times) if obs_times else None
+    ledger_end = max(obs_times) if obs_times else None
+
     offline_stats = compute_offline_and_potential_pollution(
         [
             {
@@ -486,7 +499,11 @@ def export_web_bundles(
     features: list[dict[str, Any]] = []
     company_stats: dict[str, dict[str, Any]] = {}
 
-    for row in latest_df.to_dicts():
+    latest_rows = latest_df.to_dicts()
+    co_resolver = ConstituencyResolver(
+        (r.get("constituency"), r.get("company")) for r in latest_rows
+    )
+    for row in latest_rows:
         comp = row["company"]
         st = int(row["status_code"])
         ev_end = row.get("latest_event_end_utc")
@@ -557,7 +574,7 @@ def export_web_bundles(
             "le": _iso_or_none(row.get("latest_event_end_utc")),
             "ss": _iso_or_none(row.get("status_start_utc")),
             "at": row.get("asset_type"),
-            "co": row.get("constituency"),
+            "co": co_resolver.resolve(row["constituency"])[0] if row.get("constituency") else None,
             "bw": row.get("bathing_water_name"),
             "sf": row.get("shellfish_water_name"),
             "ey": row.get("ea_latest_year"),
@@ -617,6 +634,11 @@ def export_web_bundles(
 
     summary = {
         "generated_at_utc": now_utc.isoformat(),
+        # The build time and the latest observation differ whenever an export
+        # runs without a fresh poll. The UI labels "Observed" from this field.
+        "observed_at_utc": ledger_end.isoformat() if ledger_end else None,
+        "ledger_start_utc": ledger_start.isoformat() if ledger_start else None,
+        "ledger_poll_count": len(obs_times),
         "total_monitors": len(features),
         "total_discharging": sum(c["discharging"] for c in company_stats.values()),
         "total_recent_48h": sum(c["recent_48h"] for c in company_stats.values()),

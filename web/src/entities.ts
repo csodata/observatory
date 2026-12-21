@@ -59,20 +59,38 @@ export function renderPlacesView(opts: {
   root: HTMLElement;
   bundle: EntityIndexBundle;
   outfalls: OutfallGeoJSON | null;
+  outfallsStatus?: "ready" | "loading" | "failed";
   state: PlacesViewState;
   onChange: (next: PlacesViewState) => void;
   onShowOnMap: (entity: EntitySummary) => void;
   onInspectOutfall: (uid: string) => void;
 }): void {
   const { root, bundle, outfalls, onChange, onShowOnMap, onInspectOutfall } = opts;
+  const outfallsStatus = opts.outfallsStatus ?? (outfalls ? "ready" : "loading");
   let state: PlacesViewState = { ...opts.state };
   let searchQuery = "";
+  let showSuperseded = false;
 
-  const kinds: EntityKind[] = ["constituency", "beach", "shellfish", "river", "aonb", "senedd"];
+  // Area types with no entries are hidden rather than shown as "(0)".
+  const kinds: EntityKind[] = (
+    ["constituency", "beach", "shellfish", "river", "aonb", "senedd"] as EntityKind[]
+  ).filter((k) => (bundle.counts[k] ?? 0) > 0 || k === state.kind);
+
+  // Older links used ONS slugs such as "forest-of-dean-co-const"; names are now
+  // published without that suffix.
+  const findBySlug = (list: EntitySummary[], slug: string): EntitySummary | null =>
+    list.find((e) => e.slug === slug) ??
+    list.find((e) => e.slug === slug.replace(/-(co|boro)-const$/, "")) ??
+    null;
+
+  const latestYearOverall = Math.max(
+    0,
+    ...Object.values(bundle.entities).flatMap((l) => l.map((e) => e.latest_year ?? 0))
+  );
 
   const render = () => {
     const list = bundle.entities[state.kind] ?? [];
-    const selected = state.slug ? list.find((e) => e.slug === state.slug) ?? null : null;
+    const selected = state.slug ? findBySlug(list, state.slug) : null;
 
     const kindPillsHtml = kinds
       .map((k) => {
@@ -116,6 +134,7 @@ export function renderPlacesView(opts: {
               <h2 style="margin:0.4rem 0 0">${escapeHtml(selected.name)}</h2>
               <p class="footnote" style="margin:0.2rem 0 0">
                 ${escapeHtml(KIND_SINGULAR[selected.kind])} &middot; ${escapeHtml(selected.country)}
+                ${selected.boundary === "pre-2024" ? ` &middot; Pre-2024 boundary name, as recorded by the water company. Not comparable with current constituencies.` : ""}
                 ${selected.classification ? ` &middot; Annual classification: ${escapeHtml(selected.classification)} (regulatory grade, not live water safety)` : ""}
                 &middot; ${selected.assets.toLocaleString()} monitored storm overflows
               </p>
@@ -208,7 +227,7 @@ export function renderPlacesView(opts: {
 
         <div class="table-card">
           <div class="card-head">
-            <h2>Monitors in ${escapeHtml(selected.name)} (${entityOutfalls.length.toLocaleString()})</h2>
+            <h2>Monitors in ${escapeHtml(selected.name)}${outfallsStatus === "ready" ? ` (${entityOutfalls.length.toLocaleString()})` : ""}</h2>
             <span class="card-hint">Select a row to inspect on the live map</span>
           </div>
           <div id="entity-outfalls-table"></div>
@@ -292,7 +311,12 @@ export function renderPlacesView(opts: {
         renderSortableTable(outTbl, {
           rows: entityOutfalls,
           initialSort: { key: "hours", dir: "desc" },
-          emptyMessage: "No live monitors matched for this area.",
+          emptyMessage:
+            outfallsStatus === "loading"
+              ? "Loading monitors…"
+              : outfallsStatus === "failed"
+                ? "Monitor list could not be loaded. Refresh to try again."
+                : "No live monitors matched for this area.",
           onRowClick: (f) => onInspectOutfall(f.properties.u),
           rowTitle: (f) => `Inspect ${f.properties.n} on the live map`,
           columns: [
@@ -353,9 +377,18 @@ export function renderPlacesView(opts: {
 
     // Index / ranked directory view
     const q = searchQuery.trim().toLowerCase();
+    const supersededCount = list.filter((e) => e.boundary === "pre-2024").length;
+    const visible = showSuperseded ? list : list.filter((e) => e.boundary !== "pre-2024");
     const filtered = q
-      ? list.filter((e) => e.name.toLowerCase().includes(q) || e.country.toLowerCase().includes(q))
-      : list;
+      ? visible.filter((e) => e.name.toLowerCase().includes(q) || e.country.toLowerCase().includes(q))
+      : visible;
+    const supersededNote =
+      supersededCount > 0
+        ? `<p class="footnote" style="margin:0.5rem 0 0">
+            ${supersededCount.toLocaleString()} ${supersededCount === 1 ? "area uses a pre-2024 constituency name" : "areas use pre-2024 constituency names"} from water company records. ${showSuperseded ? "They are shown with a label." : "They are left out of this ranking."}
+            <button type="button" class="btn-ghost btn-xs" id="places-toggle-superseded" aria-pressed="${showSuperseded}">${showSuperseded ? "Hide them" : "Show them"}</button>
+          </p>`
+        : "";
 
     const emptyHint =
       state.kind === "aonb" || state.kind === "senedd"
@@ -381,8 +414,14 @@ export function renderPlacesView(opts: {
           <input id="places-search" type="search" value="${escapeHtml(searchQuery)}" placeholder="Filter ${escapeHtml(KIND_LABELS[state.kind].toLowerCase())}..." />
         </div>
         <div id="places-index-table"></div>
+        ${supersededNote}
       </div>
     `;
+
+    document.getElementById("places-toggle-superseded")?.addEventListener("click", () => {
+      showSuperseded = !showSuperseded;
+      render();
+    });
 
     document.querySelectorAll<HTMLButtonElement>("#places-kind-pills .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -417,7 +456,7 @@ export function renderPlacesView(opts: {
           label: KIND_SINGULAR[state.kind],
           sortValue: (e) => e.name,
           render: (e) =>
-            `<span class="row-link">${escapeHtml(e.name)}</span> <span class="muted-inline">(${escapeHtml(e.country)})</span>`,
+            `<span class="row-link">${escapeHtml(e.name)}</span> <span class="muted-inline">(${escapeHtml(e.country)}${e.boundary === "pre-2024" ? ", pre-2024 boundary" : ""})</span>`,
         },
         {
           key: "assets",
@@ -431,7 +470,10 @@ export function renderPlacesView(opts: {
           label: "Hours / monitor",
           align: "right",
           sortValue: (e) => e.latest_hours_per_monitor,
-          render: (e) => e.latest_hours_per_monitor.toLocaleString(),
+          render: (e) =>
+            e.latest_year && e.latest_year !== latestYearOverall
+              ? `${e.latest_hours_per_monitor.toLocaleString()} <span class="muted-inline">(${e.latest_year})</span>`
+              : e.latest_hours_per_monitor.toLocaleString(),
         },
         {
           key: "latest_hours",

@@ -3001,9 +3001,18 @@ input[type="search"] {
   font-variant-numeric: tabular-nums;
 }
 
+/* Timeline trails the latest observation: never hide this, and give it weight. */
+.scrubber-freshness.is-lagging {
+  color: var(--text);
+  font-weight: 600;
+}
+
 @media (max-width: 640px) {
   .scrubber-freshness {
     display: none;
+  }
+  .scrubber-freshness.is-lagging {
+    display: inline;
   }
 }
 

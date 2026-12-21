@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from csodata.export.constituency_names import ConstituencyResolver
 from csodata.ingest.protected_waters import load_cached_protected_waters
 from csodata.storage import LakehouseStore
 
@@ -107,7 +108,14 @@ def build_entity_index(
     # Buckets keyed by (kind, norm_name)
     buckets: dict[tuple[str, str], dict[str, Any]] = {}
 
-    def _add_to_bucket(kind: str, raw_name: str, row: dict[str, Any], st_key: str | None) -> None:
+    def _add_to_bucket(
+        kind: str,
+        raw_name: str,
+        row: dict[str, Any],
+        st_key: str | None,
+        country: str | None = None,
+        current_boundary: bool | None = None,
+    ) -> None:
         disp = raw_name.strip()
         if not disp or disp.lower() in ("unknown", "unnamed watercourse", "n/a", "none"):
             return
@@ -133,6 +141,8 @@ def build_entity_index(
                 "sum_lat": 0.0,
                 "years": defaultdict(lambda: {"assets": 0, "spills": 0, "hours": 0.0}),
                 "sample_uids": [],
+                "country": country,
+                "current_boundary": current_boundary,
             }
             buckets[key] = b
         elif b["name"].isupper() and not disp.isupper():
@@ -177,7 +187,12 @@ def build_entity_index(
             yobj["spills"] += int(row["ea_latest_spills"] or 0)
             yobj["hours"] += float(row["ea_latest_hours"] or 0.0)
 
-    for row in assets_df.to_dicts():
+    asset_rows = assets_df.to_dicts()
+    resolver = ConstituencyResolver(
+        (r.get("constituency"), r.get("company")) for r in asset_rows
+    )
+
+    for row in asset_rows:
         st = row.get("status_code")
         ev_end = row.get("latest_event_end_utc")
         obs_dt = (
@@ -197,7 +212,8 @@ def build_entity_index(
                 st_key = "recent_48h"
 
         if row.get("constituency"):
-            _add_to_bucket("constituency", str(row["constituency"]), row, st_key)
+            co_name, co_country, co_current = resolver.resolve(str(row["constituency"]))
+            _add_to_bucket("constituency", co_name, row, st_key, co_country, co_current)
         if row.get("senedd_constituency"):
             _add_to_bucket("senedd", str(row["senedd_constituency"]), row, st_key)
         if row.get("bathing_water_name"):
@@ -244,7 +260,7 @@ def build_entity_index(
             "slug": slugify_entity(b["name"]),
             "kind": kind,
             "name": b["name"],
-            "country": _infer_country(b["companies"], avg_lat),
+            "country": b["country"] or _infer_country(b["companies"], avg_lat),
             "assets": b["assets"],
             "discharging": b["discharging"],
             "recent_48h": b["recent_48h"],
@@ -264,6 +280,8 @@ def build_entity_index(
             ],
             "companies": sorted(b["companies"]),
         }
+        if b["current_boundary"] is False:
+            entry["boundary"] = "pre-2024"
         if kind == "beach" and nk in bw_class_by_key:
             entry["classification"] = bw_class_by_key[nk]
         if b["rivers"] and kind != "river":

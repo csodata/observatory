@@ -29,6 +29,7 @@ import {
   formatHoursReadable,
   formatRelativeAge,
   formatUkDateTime,
+  ledgerCoverage,
 } from "./format";
 import { renderPlacesView } from "./entities";
 import { renderOverview } from "./overview";
@@ -109,6 +110,9 @@ let mapInstance: ObservatoryMap | null = null;
 let loadedRivers: RiverNetworkGeoJSON | null = null;
 let loadedTimeline: TransportTimeline | null = null;
 let loadedOutfalls: OutfallGeoJSON | null = null;
+let outfallsPromise: Promise<OutfallGeoJSON> | null = null;
+let ensureOutfallsFn: (() => Promise<OutfallGeoJSON>) | null = null;
+let outfallsLoadFailed = false;
 let loadedProtectedWaters: ProtectedWatersGeoJSON | null = null;
 let loadedRainfallTimeline: RainfallTimeline | null = null;
 let loadedNotableEvents: NotableEventsBundle | null = null;
@@ -119,6 +123,8 @@ let loadedEaTrends: EATrends | null = null;
 let loadedHydroSummary: HydroReceptorsSummary | null = null;
 let loadedForensicAudit: ForensicAuditSummary | null = null;
 let latestSnapshotIso: string | null = null;
+/** Hourly rounding plus one poll interval; beyond this the timeline is reported as lagging. */
+const TIMELINE_LAG_TOLERANCE_H = 2;
 let liveMapLoadPromise: Promise<void> | null = null;
 let entityIndexPromise: Promise<EntityIndexBundle | null> | null = null;
 let overviewDataPromise: Promise<void> | null = null;
@@ -922,9 +928,10 @@ function renderBasinsCard(
 function renderFreshnessPill(stats: SummaryStats): void {
   const btn = document.getElementById("freshness-btn");
   if (!btn) return;
-  const age = formatRelativeAge(stats.generated_at_utc);
-  btn.textContent = age ? `Updated ${age}` : `Updated ${formatUkDateTime(stats.generated_at_utc)}`;
-  btn.title = `Snapshot built ${formatUkDateTime(stats.generated_at_utc)} — click for per-company timestamps`;
+  const observedIso = stats.observed_at_utc ?? stats.generated_at_utc;
+  const age = formatRelativeAge(observedIso);
+  btn.textContent = age ? `Observed ${age}` : `Observed ${formatUkDateTime(observedIso)}`;
+  btn.title = `Latest observation ${formatUkDateTime(observedIso)}; site built ${formatUkDateTime(stats.generated_at_utc)}. Click for per-company timestamps.`;
 
   btn.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -939,7 +946,9 @@ function renderFreshnessPill(stats: SummaryStats): void {
     openCustomPopover(
       btn,
       "Snapshot & Poll Freshness",
-      `<p class="popover-summary">Static build generated <strong>${escapeHtml(
+      `<p class="popover-summary">Latest observation <strong>${escapeHtml(
+        formatUkDateTime(observedIso)
+      )}</strong>. Site built <strong>${escapeHtml(
         formatUkDateTime(stats.generated_at_utc)
       )}</strong>. Scheduled rebuilds run every 6 hours from 15-minute poll archives.</p>
       <div class="table-scroll" style="max-height:220px;overflow-y:auto">
@@ -1263,6 +1272,14 @@ function renderForensicsTab(
                 (acc, c) => acc + (c.offline_interrupts ?? 0),
                 0
               );
+            const ledger = ledgerCoverage(loadedSummaryStats);
+            if (!ledger.sufficient) {
+              return `<div class="kpi">
+              <div class="kpi-label">Potential pollution ${explainBtn("potential_pollution_hours")}</div>
+              <div class="kpi-value">Not enough data yet</div>
+              <div class="kpi-sub"><span class="tier-tag">Derived</span> ${ppInts.toLocaleString()} monitors went offline straight after a spill. ${escapeHtml(ledger.reason)}</div>
+            </div>`;
+            }
             return `<div class="kpi">
               <div class="kpi-label">Potential pollution ${explainBtn("potential_pollution_hours")}</div>
               <div class="kpi-value">${ppHrs.toLocaleString()} h</div>
@@ -2808,10 +2825,22 @@ async function boot(): Promise<void> {
 
           const mountPlaces = (nextState: PlacesUrlState) => {
             placesState = nextState;
+            if (nextState.slug && !loadedOutfalls && !outfallsLoadFailed) {
+              void ensureOutfallsFn?.()
+                .then(() => {
+                  if (activeTab === "places" && placesState.slug) mountPlaces(placesState);
+                })
+                .catch((err) => {
+                  console.error("Failed to load outfalls for place page:", err);
+                  outfallsLoadFailed = true;
+                  if (activeTab === "places" && placesState.slug) mountPlaces(placesState);
+                });
+            }
             renderPlacesView({
               root: placesRoot,
               bundle,
               outfalls: loadedOutfalls,
+              outfallsStatus: loadedOutfalls ? "ready" : outfallsLoadFailed ? "failed" : "loading",
               state: placesState,
               onChange: (next) => {
                 placesState = next;
@@ -3044,6 +3073,25 @@ async function boot(): Promise<void> {
     void ensureLiveMapLoaded();
   };
 
+  // Outfalls are shared by the live map and place pages. Place pages opened
+  // from a shared link must not depend on the live map having loaded first.
+  const ensureOutfalls = (): Promise<OutfallGeoJSON> => {
+    if (loadedOutfalls) return Promise.resolve(loadedOutfalls);
+    if (outfallsPromise) return outfallsPromise;
+    outfallsPromise = fetch("./data/uk_outfalls.geojson")
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((geo: OutfallGeoJSON) => {
+        loadedOutfalls = geo;
+        return geo;
+      })
+      .catch((err) => {
+        outfallsPromise = null;
+        throw err;
+      });
+    return outfallsPromise;
+  };
+  ensureOutfallsFn = ensureOutfalls;
+
   const ensureLiveMapLoaded = (): Promise<void> => {
     if (liveMapLoadPromise) return liveMapLoadPromise;
     liveMapLoadPromise = (async () => {
@@ -3068,13 +3116,11 @@ async function boot(): Promise<void> {
       try {
         await ensureOverviewData();
         const stats: SummaryStats | null = loadedSummaryStats;
-        const geoRes = await fetch("./data/uk_outfalls.geojson");
-        if (!geoRes.ok || !stats) {
-          throw new Error(`HTTP ${geoRes.status}`);
+        const geo = await ensureOutfalls();
+        if (!stats) {
+          throw new Error("Summary stats unavailable");
         }
-        const geo: OutfallGeoJSON = await geoRes.json();
         latestSnapshotIso = stats.generated_at_utc;
-        loadedOutfalls = geo;
 
         map.setData(geo);
         placeSearchIndex.build(geo, loadedProtectedWaters, loadedRivers, null);
@@ -3905,7 +3951,22 @@ async function boot(): Promise<void> {
         const freshnessEl = document.getElementById("scrub-freshness");
         if (freshnessEl && timeline.timestamps.length > 0) {
           const endIso = timeline.timestamps[timeline.timestamps.length - 1];
-          freshnessEl.textContent = `Model window to ${formatUkDateTime(endIso)} (${timeline.timestamps.length - 1} h)`;
+          let label = `Model window to ${formatUkDateTime(endIso)} (${timeline.timestamps.length - 1} h)`;
+          // The timeline is built hourly from the polling ledger. Say so when it
+          // trails the latest observation by more than its hourly rounding.
+          const observedIso = loadedSummaryStats?.observed_at_utc;
+          const lagH = observedIso
+            ? (new Date(observedIso).getTime() - new Date(endIso).getTime()) / 3_600_000
+            : 0;
+          const lagging = lagH > TIMELINE_LAG_TOLERANCE_H;
+          if (lagging) {
+            label += ` · ${Math.round(lagH)} h behind latest observation`;
+          }
+          freshnessEl.textContent = label;
+          freshnessEl.classList.toggle("is-lagging", lagging);
+          freshnessEl.title = lagging
+            ? `The model timeline ends at ${formatUkDateTime(endIso)}, but the latest monitor observation is ${formatUkDateTime(observedIso)}. Model estimates do not yet include discharges after the timeline end.`
+            : "";
         }
         const playBtn = document.getElementById("scrub-play");
         const speedSel = document.getElementById("scrub-speed") as HTMLSelectElement | null;
