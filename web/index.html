@@ -1024,6 +1024,14 @@
                 expanded 124 &rarr; 2,177 assets in 2023), and Scotland (SEPA / Scottish Water,
                 expanded 273 &rarr; 1,287 assets in 2025). Always use Per-Monitor normalization for multi-year comparisons.
               </p>
+              <p>
+                Each live monitor is matched to its annual returns by feed ID, or else by permit
+                number, but only when that permit names exactly one annual-return record. Look-alike
+                IDs are never matched: Welsh Water&rsquo;s <code>DCWW_777</code> and
+                <code>DCWW777</code> are different monitors. Monitors whose permit is shared by several
+                records are left unmatched rather than risk counting one record twice. This
+                build&rsquo;s counts are in <a href="#forensics">How the data is checked</a>.
+              </p>
             </article>
             <article class="info-card" id="method-transport">
               <h3>7. Source-to-Sea River Routing &amp; Coastal Dispersion</h3>
@@ -1079,8 +1087,9 @@
                 Quality API, with unlabelled coastal and Welsh assets matched within 2.0 km when
                 annual returns omit bathing-water fields. Shellfish waters are case-insensitively
                 deduplicated across annual returns (preventing splits such as &ldquo;Solway&rdquo; vs
-                &ldquo;SOLWAY&rdquo;). Annual bathing classifications never reflect current water
-                safety.
+                &ldquo;SOLWAY&rdquo;). Where a record names several waters in one field
+                (&ldquo;Langstone Harbour; Portsmouth Harbour&rdquo;), the monitor counts towards each
+                water. Annual bathing classifications never reflect current water safety.
               </p>
             </article>
             <article class="info-card" id="method-potential-pollution">
@@ -1091,6 +1100,9 @@
                 stop signal, the subsequent offline hours (capped at 24 h per poll gap) are counted
                 separately as <strong>potential pollution hours</strong> (Derived). This distinguishes
                 routine dry-weather telemetry outages from blackouts that interrupt an active spill.
+                Hours accrue only between polls, so the figure is shown only once the polling history
+                covers at least 24 h; before that the site says there is not enough data instead of
+                showing 0.
               </p>
             </article>
             <article class="info-card" id="method-consents">
@@ -1104,12 +1116,25 @@
               </p>
             </article>
             <article class="info-card" id="method-boundaries">
-              <h3>13. Protected Landscapes (AONBs) &amp; Welsh Senedd Constituencies</h3>
+              <h3>13. Constituencies, Senedd Constituencies &amp; Protected Landscapes</h3>
+              <p>
+                Westminster constituencies use the 2024 boundaries. A constituency&rsquo;s nation comes
+                from the constituency itself, not the water company, since Welsh Water also serves
+                parts of England. ONS suffixes such as &ldquo;Co Const&rdquo; are removed. Names from
+                before 2024 that still appear on some company records are labelled and left out of
+                rankings.
+              </p>
+              <p>
+                Senedd constituencies use the boundaries in force since May 2026. Each joins two 2024
+                Westminster seats, so a monitor&rsquo;s Senedd constituency follows from its Westminster
+                seat. The pairs come from ONS lookups (postcode to output area to constituency),
+                because ONS publishes the 2026 boundaries as map tiles only.
+              </p>
               <p>
                 Running <code>uv run csodata sync-boundaries</code> joins Natural England / NRW
-                AONB (National Landscape) polygons with a 200 m boundary buffer and ONS Welsh Senedd
-                constituencies onto every geocoded outfall. Outfalls within 200 m of two adjacent
-                AONBs are counted in both, matching public-interest reporting conventions.
+                AONB (National Landscape) polygons with a 200 m boundary buffer onto every geocoded
+                outfall. Outfalls within 200 m of two adjacent AONBs are counted in both, matching
+                public-interest reporting conventions.
               </p>
             </article>
             <article class="info-card" id="method-wwtw-forensics">
