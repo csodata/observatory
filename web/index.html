@@ -250,6 +250,10 @@
                 <span class="nav-menu-title">Downloads &amp; DuckDB</span>
                 <span class="nav-menu-desc">Static GeoJSON / JSON exports</span>
               </button>
+              <button type="button" class="nav-menu-item" role="menuitem" data-menu-tab="credits">
+                <span class="nav-menu-title">Credits and sources</span>
+                <span class="nav-menu-desc">Data, map and research behind the site</span>
+              </button>
             </div>
           </div>
         </div>
@@ -278,596 +282,309 @@
         hidden
       >
         <div class="live-shell is-panel-collapsed" id="live-shell">
+          <!-- Which monitors? -->
           <div class="live-top-controls">
-            <div class="live-controls-bar">
-              <button
-                type="button"
-                id="toggle-live-panel"
-                class="btn-ghost btn-sm live-panel-toggle"
-                aria-expanded="false"
-                aria-controls="live-sidebar-panel"
-                title="Show or hide map filters, companies and basins"
-              >
-                <span id="toggle-live-panel-label">Show panel</span>
-              </button>
-              <div id="live-compact-bar" class="live-compact-bar" aria-label="Live monitor summary and filters">
-                <div id="live-compact-summary" class="live-compact-summary" aria-live="polite">
-                  Loading monitors&hellip;
-                </div>
-                <button
-                  type="button"
-                  id="open-filters-btn"
-                  class="btn-ghost live-filters-btn"
-                  aria-haspopup="dialog"
-                  aria-expanded="false"
-                  aria-controls="live-filter-bar"
-                >
-                  Filters
-                </button>
-              </div>
-              <div class="map-mode-switch">
-                <div class="segmented" id="map-mode-switch" role="radiogroup" aria-label="Map shows">
-                  <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-map-mode="observed">Monitors (observed)</button>
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-map-mode="model">Spread estimate (model)</button>
-                </div>
-                <button type="button" class="explain-btn" data-explain-key="map_mode" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain map modes">i</button>
-              </div>
-              <label class="sr-only" for="search-box">Search postcode, beach, river, constituency, or outfall</label>
-              <div class="place-search-wrap" id="place-search-wrap">
-                <div class="place-search-box">
-                  <input
-                    id="search-box"
-                    type="search"
-                    role="combobox"
-                    aria-autocomplete="list"
-                    aria-expanded="false"
-                    aria-controls="place-search-list"
-                    placeholder="Postcode, beach, river or town..."
-                  />
-                  <ul id="place-search-list" class="place-search-list hidden" role="listbox" aria-label="Matching places and outfalls"></ul>
-                </div>
-                <button
-                  type="button"
-                  id="locate-me-btn"
-                  class="btn-ghost btn-sm locate-btn"
-                  title="Centre map on your current location and count monitors within 3 km"
-                >
-                  Locate me
-                </button>
-              </div>
-            </div>
-            <div id="nearby-summary-pill" class="nearby-summary-pill hidden" aria-live="polite"></div>
-          </div>
-
-          <div class="live-sidebar" id="live-sidebar-panel">
-            <div class="live-drawer-head">
-              <div class="segmented live-subtabs" role="tablist" aria-label="Map panel sections">
-                <button type="button" class="seg-btn active" role="tab" aria-selected="true" aria-controls="live-subpanel-filters" data-live-subtab="filters">Filters</button>
-                <button type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="live-subpanel-companies" data-live-subtab="companies">Companies</button>
-                <button type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="live-subpanel-basins" data-live-subtab="basins">Basins</button>
-              </div>
-              <button
-                type="button"
-                id="collapse-live-panel-btn"
-                class="btn-ghost btn-xs live-drawer-close"
-                aria-label="Hide map panel"
-                title="Hide map panel"
-              >
-                Hide
-              </button>
-            </div>
-
-
-            <div id="live-subpanel-filters" class="live-subpanel active" role="tabpanel">
-              <div id="filter-sheet-backdrop" class="filter-sheet-backdrop hidden" aria-hidden="true"></div>
-              <div id="live-filter-bar" class="filter-bar" aria-label="Map filters">
-                <div class="filter-sheet-head">
-                  <h2>Filters</h2>
-                  <button
-                    type="button"
-                    id="close-filters-btn"
-                    class="btn-ghost btn-sm"
-                    aria-label="Close filters"
-                  >
-                    Done
-                  </button>
-                </div>
-          <div class="filter-tier">
-            <div class="filter-tier-label">Where</div>
-            <div class="filter-scope">
-              <label class="sr-only" for="company-filter">Water company</label>
-              <select id="company-filter">
-                <option value="all">All 11 UK Water Companies</option>
-              </select>
-              <label class="sr-only" for="receptor-filter">Receiving receptor</label>
-              <select id="receptor-filter">
-                <option value="all">All Receptors</option>
-                <option value="river">Rivers &amp; Streams</option>
-                <option value="drainage_channel">Drainage Channels / SWS</option>
-                <option value="estuary_tidal">Estuaries &amp; Harbours</option>
-                <option value="coastal_sea">Coastal / Open Sea</option>
-                <option value="canal">Canals (Impounded)</option>
-                <option value="lake_reservoir">Lakes &amp; Reservoirs</option>
-                <option value="groundwater_land">Groundwater / Soakaways</option>
-              </select>
-              <button
-                type="button"
-                class="explain-btn"
-                data-explain-key="hydro_receptors"
-                aria-haspopup="dialog"
-                aria-expanded="false"
-                aria-label="Explain Receiving Receptors"
-                title="Explain Receiving Receptors"
-              >i</button>
-            </div>
-            <div class="filter-name-row">
-              <label class="filter-label" for="name-filter">Monitor name or ID contains</label>
-              <input id="name-filter" type="search" autocomplete="off" placeholder="For example Budds Farm or SWS00121" />
-            </div>
-          </div>
-
-          <div class="filter-tier">
-            <div class="filter-tier-label">What</div>
-            <div class="filter-group">
-              <span class="filter-label">Status</span>
-              <div
-                class="chip-group"
-                id="status-pills"
-                role="group"
-                aria-label="Filter by monitor status"
-              >
-                <button type="button" class="chip active" id="status-all" aria-pressed="true" data-status="all">
-                  <span>All</span>
-                </button>
-                <button type="button" class="chip active" aria-pressed="true" data-status="discharging">
-                  <span class="status-dot" style="background:var(--red)"></span>
+            <div class="status-strip">
+              <div class="status-chips" id="status-pills" role="group" aria-label="Show monitors by status">
+                <button type="button" class="chip status-chip" aria-pressed="false" data-status="discharging">
+                  <span class="status-dot status-dot-discharging" aria-hidden="true"></span>
                   <span>Discharging</span>
+                  <strong data-status-count="discharging">&mdash;</strong>
                 </button>
-                <button type="button" class="chip active" aria-pressed="true" data-status="recent_48h">
-                  <span class="status-dot" style="background:var(--amber)"></span>
+                <button type="button" class="chip status-chip" aria-pressed="false" data-status="recent_48h">
+                  <span class="status-dot status-dot-recent" aria-hidden="true"></span>
                   <span>Recent &le;48 h</span>
+                  <strong data-status-count="recent_48h">&mdash;</strong>
                 </button>
-                <button type="button" class="chip active" aria-pressed="true" data-status="not_discharging">
-                  <span class="status-dot" style="background:var(--status-idle)"></span>
+                <button type="button" class="chip status-chip" aria-pressed="false" data-status="not_discharging">
+                  <span class="status-dot status-dot-idle" aria-hidden="true"></span>
                   <span>Not discharging</span>
+                  <strong data-status-count="not_discharging">&mdash;</strong>
                 </button>
-                <button type="button" class="chip active" aria-pressed="true" data-status="offline">
-                  <span class="status-dot status-dot-ring" style="border-color:var(--purple)"></span>
+                <button type="button" class="chip status-chip" aria-pressed="false" data-status="offline">
+                  <span class="status-dot status-dot-ring status-dot-offline" aria-hidden="true"></span>
                   <span>Offline</span>
+                  <strong data-status-count="offline">&mdash;</strong>
                 </button>
               </div>
+              <button type="button" class="explain-btn" data-explain-key="monitor_status" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain monitor status">i</button>
             </div>
 
-            <div class="filter-group">
-              <span class="filter-label">Flags</span>
-              <div class="chip-group" id="forensic-pills">
-                <span class="chip-wrap">
-                  <button type="button" class="chip" id="toggle-dry-day" aria-pressed="false">
-                    <span>Dry-day</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="explain-btn"
-                    data-explain-key="flag_dry_day"
-                    aria-haspopup="dialog"
-                    aria-expanded="false"
-                    aria-label="Explain Dry-Day Spill Flag"
-                    title="Explain Dry-Day Spill Flag"
-                  >i</button>
-                </span>
-                <span class="chip-wrap">
-                  <button type="button" class="chip" id="toggle-coastal" aria-pressed="false">
-                    <span>Bathing / shellfish</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="explain-btn"
-                    data-explain-key="flag_coastal"
-                    aria-haspopup="dialog"
-                    aria-expanded="false"
-                    aria-label="Explain Bathing / Shellfish Receptor"
-                    title="Explain Bathing / Shellfish Receptor"
-                  >i</button>
-                </span>
-                <span class="chip-wrap">
-                  <button type="button" class="chip" id="toggle-high-spiller" aria-pressed="false">
-                    <span>&ge;40 spills/yr</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="explain-btn"
-                    data-explain-key="flag_high_spiller"
-                    aria-haspopup="dialog"
-                    aria-expanded="false"
-                    aria-label="Explain High-Spilling Outfall"
-                    title="Explain High-Spilling Outfall"
-                  >i</button>
-                </span>
+            <div id="live-filter-bar" class="filter-bar live-sheet" role="group" aria-label="Filter monitors" tabindex="-1">
+              <div class="sheet-head">
+                <h2>Filter</h2>
+                <button type="button" class="btn-ghost btn-sm" data-close-sheet aria-label="Close filter">Done</button>
               </div>
-            </div>
-
-            <div id="coastal-scope-panel" class="coastal-scope-panel hidden" aria-label="Bathing and shellfish river linkage scope">
-              <div class="scope-row">
-                <span class="scope-label">
-                  River linkage
-                  <button
-                    type="button"
-                    class="explain-btn"
-                    data-explain-key="coastal_upstream_range"
-                    aria-haspopup="dialog"
-                    aria-expanded="false"
-                    aria-label="Explain Upstream River Scope"
-                  >i</button>
-                </span>
-                <select id="coastal-scope-mode" aria-label="Bathing and shellfish upstream river scope">
-                  <option value="direct">Direct outfalls only (9%)</option>
-                  <option value="upstream_hours">+ Upstream by travel time (h)</option>
-                  <option value="upstream_km">+ Upstream by distance (km)</option>
-                  <option value="full_basin">+ Full feeding basins (~43%)</option>
+              <div class="filter-field">
+                <label class="filter-label" for="company-filter">Water company</label>
+                <select id="company-filter">
+                  <option value="all">All 11 water companies</option>
                 </select>
               </div>
-              <div class="scope-row hidden" id="coastal-upstream-slider-row">
-                <label class="range-label" for="coastal-upstream-range">
-                  <span id="coastal-upstream-lbl">Travel &le;</span>
-                  <output id="coastal-upstream-val">12 h</output>
-                </label>
-                <input id="coastal-upstream-range" type="range" min="1" max="72" step="1" value="12" aria-label="Upstream travel time or distance limit" />
-              </div>
-              <div class="scope-row hidden" id="coastal-mouth-slider-row">
-                <label class="range-label" for="coastal-mouth-range">
-                  Mouth &le; <output id="coastal-mouth-val">5.0 km</output>
-                  <button
-                    type="button"
-                    class="explain-btn"
-                    data-explain-key="coastal_mouth_range"
-                    aria-haspopup="dialog"
-                    aria-expanded="false"
-                    aria-label="Explain Mouth Proximity Range"
-                  >i</button>
-                </label>
-                <input id="coastal-mouth-range" type="range" min="0" max="10" step="0.5" value="5" aria-label="Maximum distance from river mouth to bathing or shellfish water" />
-              </div>
-              <div id="coastal-scope-hint" class="scope-hint">Direct Bathing / Shellfish outfalls only.</div>
-            </div>
-          </div>
-
-          <details class="map-settings-details" id="map-settings-disclosure">
-            <summary class="map-settings-summary">
-              <span>Map settings</span>
-              <span class="map-settings-hint">Colour mode, grouping, layers</span>
-            </summary>
-            <div class="map-settings-body">
-              <div class="filter-group">
-                <span class="filter-label">
-                  Colour by
-                  <button
-                    type="button"
-                    class="explain-btn"
-                    data-explain-key="map_color_mode"
-                    aria-haspopup="dialog"
-                    aria-expanded="false"
-                    aria-label="Explain Map Colour Mode"
-                    title="Explain Map Colour Mode"
-                  >i</button>
+              <div class="filter-field">
+                <label class="filter-label" for="receptor-filter">Water type</label>
+                <span class="filter-with-explain">
+                  <select id="receptor-filter">
+                    <option value="all">All water types</option>
+                    <option value="river">Rivers and streams</option>
+                    <option value="drainage_channel">Drainage channels</option>
+                    <option value="estuary_tidal">Estuaries and harbours</option>
+                    <option value="coastal_sea">Coast and open sea</option>
+                    <option value="canal">Canals</option>
+                    <option value="lake_reservoir">Lakes and reservoirs</option>
+                    <option value="groundwater_land">Groundwater and soakaways</option>
+                  </select>
+                  <button type="button" class="explain-btn" data-explain-key="hydro_receptors" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain water type">i</button>
                 </span>
-                <div class="segmented" id="map-color-mode" role="radiogroup" aria-label="Color outfalls by">
-                  <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-color-mode="status">Live status</button>
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-color-mode="fault_reason">Faults &lt;90%</button>
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-color-mode="vintage">EDM vintage</button>
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-color-mode="sensor_type">Sensor (EIR)</button>
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-color-mode="revised">Revised times</button>
+              </div>
+              <div class="filter-field filter-field-name">
+                <label class="filter-label" for="name-filter">Monitor name or ID contains</label>
+                <input id="name-filter" type="search" autocomplete="off" placeholder="Budds Farm or SWS00121" />
+              </div>
+              <div class="filter-field">
+                <span class="filter-label" id="flag-filter-label">Only monitors with</span>
+                <div class="chip-group" id="forensic-pills" role="group" aria-labelledby="flag-filter-label">
+                  <span class="chip-wrap">
+                    <button type="button" class="chip" id="toggle-dry-day" aria-pressed="false">Dry-day discharge</button>
+                    <button type="button" class="explain-btn" data-explain-key="flag_dry_day" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain dry-day discharge">i</button>
+                  </span>
+                  <span class="chip-wrap">
+                    <button type="button" class="chip" id="toggle-coastal" aria-pressed="false" aria-controls="coastal-scope-panel">Bathing or shellfish link</button>
+                    <button type="button" class="explain-btn" data-explain-key="flag_coastal" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain bathing or shellfish link">i</button>
+                  </span>
+                  <span class="chip-wrap">
+                    <button type="button" class="chip" id="toggle-high-spiller" aria-pressed="false">&ge;40 spills/yr</button>
+                    <button type="button" class="explain-btn" data-explain-key="flag_high_spiller" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain 40 or more spills a year">i</button>
+                  </span>
+                  <button type="button" class="chip active hidden" id="clear-key-filter"></button>
                 </div>
-                <div id="revision-period-row" class="hidden">
-                  <span class="filter-label" id="revision-period-label">Changes seen (period)</span>
-                  <div class="segmented" id="revision-period" role="radiogroup" aria-labelledby="revision-period-label">
-                    <button type="button" class="seg-btn" role="radio" aria-checked="false" data-period="7d">Last 7 days</button>
-                    <button type="button" class="seg-btn" role="radio" aria-checked="false" data-period="30d">Last 30 days</button>
-                    <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-period="all">All</button>
+              </div>
+              <div class="filter-meta">
+                <span id="filter-count" class="filter-count" aria-live="polite">Loading monitors&hellip;</span>
+                <button type="button" id="reset-filters" class="btn-ghost btn-sm hidden">Reset filters</button>
+                <button type="button" id="download-view-csv" class="btn-ghost btn-sm" title="Download the monitors shown as CSV">Download CSV</button>
+              </div>
+              <div id="coastal-scope-panel" class="coastal-scope-panel hidden" role="group" aria-label="Bathing and shellfish river linkage scope">
+                <div class="scope-row">
+                  <span class="scope-label">
+                    <label for="coastal-scope-mode">River linkage</label>
+                    <button type="button" class="explain-btn" data-explain-key="coastal_upstream_range" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain river linkage">i</button>
+                  </span>
+                  <select id="coastal-scope-mode">
+                    <option value="direct">Direct outfalls only (9%)</option>
+                    <option value="upstream_hours">+ Upstream by travel time (h)</option>
+                    <option value="upstream_km">+ Upstream by distance (km)</option>
+                    <option value="full_basin">+ Full feeding basins (~43%)</option>
+                  </select>
+                </div>
+                <div class="scope-row hidden" id="coastal-upstream-slider-row">
+                  <label class="range-label" for="coastal-upstream-range">
+                    <span id="coastal-upstream-lbl">Travel &le;</span>
+                    <output id="coastal-upstream-val">12 h</output>
+                  </label>
+                  <input id="coastal-upstream-range" type="range" min="1" max="72" step="1" value="12" aria-label="Upstream travel time or distance limit" />
+                </div>
+                <div class="scope-row hidden" id="coastal-mouth-slider-row">
+                  <span class="scope-label">
+                    <label class="range-label" for="coastal-mouth-range">Mouth &le; <output id="coastal-mouth-val">5.0 km</output></label>
+                    <button type="button" class="explain-btn" data-explain-key="coastal_mouth_range" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain distance from river mouth">i</button>
+                  </span>
+                  <input id="coastal-mouth-range" type="range" min="0" max="10" step="0.5" value="5" aria-label="Maximum distance from river mouth to bathing or shellfish water" />
+                </div>
+                <div id="coastal-scope-hint" class="scope-hint">Direct bathing and shellfish outfalls only.</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Lists: the table equivalent of the map -->
+          <div class="live-sidebar live-sheet" id="live-sidebar-panel" role="region" aria-label="Companies and river basins" tabindex="-1">
+            <div class="live-drawer-head">
+              <div class="segmented live-subtabs" role="tablist" aria-label="Lists">
+                <button type="button" class="seg-btn active" role="tab" aria-selected="true" aria-controls="live-subpanel-companies" data-live-subtab="companies">Companies</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="live-subpanel-basins" data-live-subtab="basins">River basins</button>
+              </div>
+              <button type="button" id="collapse-live-panel-btn" class="btn-ghost btn-sm" data-close-sheet aria-label="Close lists">Done</button>
+            </div>
+            <div id="live-subpanel-companies" class="live-subpanel active" role="tabpanel" aria-label="Companies">
+              <p class="card-hint">Select a row to filter the map and zoom to that company.</p>
+              <div id="company-table"></div>
+              <p class="footnote"><a href="#overview">Full 10-column comparison on Overview</a></p>
+            </div>
+            <div id="live-subpanel-basins" class="live-subpanel" role="tabpanel" aria-label="River basins">
+              <p class="card-hint">
+                Select a row to zoom to the river mouth.
+                <button type="button" class="explain-btn" data-explain-key="top_basins" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain top river basins">i</button>
+              </p>
+              <div id="basins-card" hidden><div id="basins-table"></div></div>
+            </div>
+          </div>
+
+          <div class="map-layout" id="map-layout">
+            <div id="map" class="map-container"></div>
+
+            <div id="map-loading" class="map-overlay">
+              <div class="map-overlay-card">Loading UK monitor telemetry&hellip;</div>
+            </div>
+
+            <div id="map-empty" class="map-overlay hidden">
+              <div class="map-overlay-card">
+                <p class="map-empty-text">No monitors match the current filters.</p>
+                <button type="button" id="map-empty-reset" class="btn-primary">Reset filters</button>
+              </div>
+            </div>
+
+            <div class="map-top">
+              <div class="map-top-row">
+                <button type="button" id="toggle-live-panel" class="btn-ghost map-float-btn" aria-expanded="false" aria-controls="live-sidebar-panel" title="Show or hide the company and river basin lists">Lists</button>
+                <div class="map-mode-switch">
+                  <div class="segmented" id="map-mode-switch" role="radiogroup" aria-label="Map shows">
+                    <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-map-mode="observed">Monitors (observed)</button>
+                    <button type="button" class="seg-btn" role="radio" aria-checked="false" data-map-mode="model">Spread estimate (model)</button>
                   </div>
+                  <button type="button" class="explain-btn" data-explain-key="map_mode" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain map modes">i</button>
                 </div>
               </div>
-
-              <div class="filter-group">
-                <span class="filter-label">Group nearby monitors</span>
-                <div class="cluster-row">
-                  <span class="chip-wrap">
-                    <button type="button" class="chip active" id="toggle-cluster" aria-pressed="true">
-                      <span id="toggle-cluster-label">On</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="explain-btn"
-                      data-explain-key="map_clusters"
-                      aria-haspopup="dialog"
-                      aria-expanded="false"
-                      aria-label="Explain Clustered Monitors"
-                      title="Explain Clustered Monitors"
-                    >i</button>
-                  </span>
-                  <div class="cluster-sliders" id="cluster-controls">
-                    <label class="range-label" for="cluster-radius">
-                      Radius <output id="cluster-radius-val">42 px</output>
-                    </label>
-                    <input
-                      id="cluster-radius"
-                      type="range"
-                      min="16"
-                      max="80"
-                      step="2"
-                      value="42"
-                      aria-label="Cluster screen radius in pixels"
-                    />
-                    <label class="sr-only" for="cluster-max-zoom">Max cluster zoom</label>
-                    <select id="cluster-max-zoom" title="Zoom level above which clusters expand">
-                      <option value="7">&le;z7</option>
-                      <option value="9" selected>&le;z9</option>
-                      <option value="11">&le;z11</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              <div class="filter-group">
-                <span class="filter-label">Map layers</span>
-                <p class="scope-hint">Rivers, coastal plumes and particles are model estimates. Turning one on switches the map to Spread estimate.</p>
-                <div class="chip-group" id="transport-layer-pills">
-                  <span class="chip-wrap">
-                    <button type="button" class="chip active" id="toggle-rivers" aria-pressed="true">
-                      <span>Rivers</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="explain-btn"
-                      data-explain-key="river_transport_model"
-                      aria-haspopup="dialog"
-                      aria-expanded="false"
-                      aria-label="Explain River Transport Model"
-                    >i</button>
-                  </span>
-                  <span class="chip-wrap">
-                    <button type="button" class="chip active" id="toggle-plumes" aria-pressed="true">
-                      <span>Coastal plumes</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="explain-btn"
-                      data-explain-key="coastal_plume_model"
-                      aria-haspopup="dialog"
-                      aria-expanded="false"
-                      aria-label="Explain Coastal Plume Model"
-                    >i</button>
-                  </span>
-                  <span class="chip-wrap">
-                    <button type="button" class="chip" id="toggle-puff-rings" aria-pressed="false">
-                      <span>Model particles</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="explain-btn"
-                      data-explain-key="puff_contours"
-                      aria-haspopup="dialog"
-                      aria-expanded="false"
-                      aria-label="Explain model particles"
-                    >i</button>
-                  </span>
-                  <span class="chip-wrap">
-                    <button type="button" class="chip" id="toggle-protected-waters" aria-pressed="false">
-                      <span>Bathing &amp; shellfish</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="explain-btn"
-                      data-explain-key="protected_waters_layer"
-                      aria-haspopup="dialog"
-                      aria-expanded="false"
-                      aria-label="Explain Designated bathing and shellfish waters"
-                    >i</button>
-                  </span>
-                  <span class="chip-wrap">
-                    <button type="button" class="chip active" id="toggle-timeline-rain" aria-pressed="true">
-                      <span>Timeline rain</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="explain-btn"
-                      data-explain-key="timeline_rainfall"
-                      aria-haspopup="dialog"
-                      aria-expanded="false"
-                      aria-label="Explain Synchronised timeline rainfall"
-                    >i</button>
-                  </span>
-                </div>
-              </div>
+              <div id="nearby-summary-pill" class="nearby-summary-pill hidden" aria-live="polite"></div>
             </div>
-          </details>
 
-          <div class="filter-meta">
-            <span id="filter-count" class="filter-count">Loading monitors&hellip;</span>
-            <button type="button" id="reset-filters" class="btn-ghost hidden">Reset filters</button>
-            <button type="button" id="download-view-csv" class="btn-ghost btn-xs">Download these monitors (CSV)</button>
-          </div>
-        </div>
-        </div>
+            <button type="button" id="locate-me-btn" aria-label="Locate me" title="Centre the map on your location and count monitors within 3 km">
+              <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <circle cx="10" cy="10" r="4.5" />
+                <path d="M10 1.5v3M10 15.5v3M1.5 10h3M15.5 10h3" />
+              </svg>
+            </button>
 
-        <div id="live-subpanel-companies" class="live-subpanel" role="tabpanel">
-          <div class="table-card">
-            <div class="card-head">
-              <h2>Water companies</h2>
-              <span class="card-hint">Select a row to filter and zoom</span>
-            </div>
-            <div id="company-table"></div>
-            <p class="footnote"><a href="#overview">Full 10-column comparison on Overview</a></p>
-          </div>
-        </div>
+            <aside id="drawer" class="drawer hidden" role="region" aria-label="Outfall details"></aside>
 
-        <div id="live-subpanel-basins" class="live-subpanel" role="tabpanel">
-          <div class="table-card" id="basins-card" hidden>
-            <div class="card-head">
-              <h2>Top river basins <button type="button" class="explain-btn" data-explain-key="top_basins" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain top river basins">i</button></h2>
-              <span class="card-hint">Hover to highlight &middot; click to zoom to mouth</span>
-            </div>
-            <div id="basins-table"></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="map-layout">
-          <div id="map" class="map-container"></div>
-
-          <div id="map-loading" class="map-overlay">
-            <div class="map-overlay-card">Loading UK monitor telemetry&hellip;</div>
-          </div>
-
-          <div id="map-empty" class="map-overlay hidden">
-            <div class="map-overlay-card">
-              <p style="margin:0 0 0.6rem">No monitors match the current filters.</p>
-              <button type="button" id="map-empty-reset" class="btn-primary">Reset filters</button>
-            </div>
-          </div>
-
-          <aside id="drawer" class="drawer hidden" role="region" aria-label="Outfall details"></aside>
-
-          <section id="map-legend" class="map-legend is-minimized" aria-label="Map key">
-            <div class="dock-head">
-              <button
-                type="button"
-                id="toggle-legend"
-                class="dock-toggle"
-                aria-expanded="false"
-                aria-controls="legend-body"
-                title="Minimize or expand map key"
-              >
-                <span class="dock-title">Key</span>
-                <span class="dock-caret" aria-hidden="true">+</span>
-              </button>
-              <button
-                type="button"
-                class="explain-btn dock-info"
-                data-explain-key="map_dock_controls"
-                aria-haspopup="dialog"
-                aria-expanded="false"
-                aria-label="Explain Key and Timeline"
-              >i</button>
-            </div>
-            <div id="legend-body" class="legend-body">
-              <div class="legend-group-head">
-                <span>Monitors (observed)</span>
-              </div>
-              <div class="legend-row">
-                <span class="legend-dot" style="background:var(--red);border:1.5px solid var(--map-active-stroke)"></span>
-                <span>Active discharge</span>
-              </div>
-              <div class="legend-row">
-                <span class="legend-dot" style="background:var(--amber)"></span>
-                <span>Recent &le;48 h</span>
-              </div>
-              <div class="legend-row">
-                <span class="legend-dot" style="background:var(--status-idle)"></span>
-                <span>Not discharging</span>
-              </div>
-              <div class="legend-row">
-                <span class="legend-dot legend-dot-ring" style="border-color:var(--purple)"></span>
-                <span>Offline / no data</span>
-              </div>
-              <div class="legend-row">
-                <span class="legend-dot legend-cluster-dot"></span>
-                <span>Clustered monitors</span>
-                <button
-                  type="button"
-                  class="explain-btn"
-                  data-explain-key="map_clusters"
-                  aria-haspopup="dialog"
-                  aria-expanded="false"
-                  aria-label="Explain Clustered Monitors"
-                >i</button>
-              </div>
-              <div class="legend-model-group">
-              <div class="legend-group-head">
-                <span>Model estimates (72 h)</span>
-                <button
-                  type="button"
-                  class="explain-btn"
-                  data-explain-key="coastal_plume_model"
-                  aria-haspopup="dialog"
-                  aria-expanded="false"
-                  aria-label="Explain Model estimates"
-                >i</button>
-              </div>
-              <div class="legend-row">
-                <span class="legend-line legend-line-model"></span>
-                <span>River load</span>
-              </div>
-              <div class="legend-row">
-                <span class="legend-dot legend-plume-swatch"></span>
-                <span>Coastal plume</span>
-              </div>
-              <div class="legend-ramp-bar" aria-hidden="true"></div>
-              <div class="legend-ramp-labels">
-                <span>Low</span>
-                <span>Relative CSO-hour index</span>
-                <span>High</span>
-              </div>
-              </div>
-              <div id="legend-protected-group" class="hidden">
-                <div class="legend-group-head">
-                  <span>Protected waters (reported)</span>
-                </div>
-                <div class="legend-row">
-                  <span class="legend-dot legend-dot-bathing"></span>
-                  <span>Bathing water</span>
-                </div>
-                <div class="legend-row">
-                  <span class="legend-dot legend-dot-shellfish"></span>
-                  <span>Shellfish water</span>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <div id="map-dock" class="map-dock" aria-label="Map timeline controls">
-
-            <section id="time-scrubber" class="time-scrubber hidden" role="region" aria-label="Pollution transport timeline">
-              <div class="scrubber-head">
-                <button
-                  type="button"
-                  id="toggle-scrubber"
-                  class="dock-toggle"
-                  aria-expanded="true"
-                  aria-controls="scrubber-body"
-                  title="Minimize or expand timeline to key"
-                >
-                  <span class="dock-title">Timeline</span>
-                  <span id="scrub-freshness" class="scrubber-freshness"></span>
-                  <span id="scrub-time-mini" class="scrubber-time-mini">&mdash;</span>
+            <!-- What am I looking at? The key is also where layers are switched. -->
+            <section id="map-legend" class="map-legend live-sheet is-observed-mode" aria-label="Key and layers" tabindex="-1">
+              <div class="dock-head">
+                <button type="button" id="toggle-legend" class="dock-toggle" aria-expanded="true" aria-controls="legend-body">
+                  <span class="dock-title">Key and layers</span>
                   <span class="dock-caret" aria-hidden="true">&minus;</span>
                 </button>
+                <button type="button" class="explain-btn dock-info" data-explain-key="map_dock_controls" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain key and layers">i</button>
+                <button type="button" class="btn-ghost btn-sm sheet-done" data-close-sheet aria-label="Close key and layers">Done</button>
               </div>
-              <div id="scrubber-body" class="scrubber-body">
-                <div class="scrubber-top">
-                  <div class="scrubber-transport">
-                    <button type="button" class="btn-primary btn-xs" id="scrub-play" aria-pressed="false">Play</button>
-                    <select id="scrub-speed" aria-label="Playback speed" class="scrubber-select">
-                      <option value="500">1&times;</option>
-                      <option value="180" selected>4&times;</option>
-                      <option value="70">12&times;</option>
+              <div id="legend-body" class="legend-body">
+                <div class="key-group">
+                  <div class="key-field">
+                    <label for="map-color-mode">Colour shows</label>
+                    <select id="map-color-mode">
+                      <option value="status">Live status</option>
+                      <option value="revised">Revised times</option>
+                      <option value="fault_reason">Fault reasons</option>
+                      <option value="vintage">Monitor age</option>
+                      <option value="sensor_type">Sensor type</option>
                     </select>
+                    <button type="button" class="explain-btn" data-explain-key="map_color_mode" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain what colour shows">i</button>
+                  </div>
+                  <div id="revision-period-row" class="key-period hidden">
+                    <span class="filter-label" id="revision-period-label">Changes seen in</span>
+                    <div class="segmented" id="revision-period" role="radiogroup" aria-labelledby="revision-period-label">
+                      <button type="button" class="seg-btn" role="radio" aria-checked="false" data-period="7d">7 days</button>
+                      <button type="button" class="seg-btn" role="radio" aria-checked="false" data-period="30d">30 days</button>
+                      <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-period="all">All</button>
+                    </div>
+                  </div>
+                  <div id="legend-colour-rows" class="key-rows"></div>
+                </div>
+
+                <div class="key-group">
+                  <div class="key-row">
+                    <label>
+                      <input type="checkbox" id="toggle-cluster" checked />
+                      <span class="legend-dot legend-cluster-dot" aria-hidden="true"></span>
+                      <span>Group nearby monitors</span>
+                    </label>
+                    <button type="button" class="explain-btn" data-explain-key="map_clusters" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain grouped monitors">i</button>
+                  </div>
+                  <div class="key-row">
+                    <label>
+                      <input type="checkbox" id="toggle-protected-waters" />
+                      <span class="key-swatches" aria-hidden="true"><span class="legend-dot legend-dot-bathing"></span><span class="legend-dot legend-dot-shellfish"></span></span>
+                      <span>Bathing and shellfish waters</span>
+                    </label>
+                    <button type="button" class="explain-btn" data-explain-key="protected_waters_layer" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain bathing and shellfish waters">i</button>
+                  </div>
+                  <div id="legend-protected-group" class="key-subrows hidden">
+                    <div class="legend-row"><span class="legend-dot legend-dot-bathing"></span><span>Bathing water (reported)</span></div>
+                    <div class="legend-row"><span class="legend-dot legend-dot-shellfish"></span><span>Shellfish water (reported)</span></div>
+                  </div>
+                </div>
+
+                <div class="key-group legend-model-group">
+                  <div class="legend-group-head">
+                    <span class="tier-tag tier-tag-model">Model estimate</span>
+                    <span id="key-model-window">Last 72 h</span>
+                  </div>
+                  <div class="key-field">
+                    <label for="tracer-mode">Estimate shows</label>
+                    <select id="tracer-mode">
+                      <option value="persistent">Persistent</option>
+                      <option value="bacteria">E. coli (24 h)</option>
+                      <option value="spill_count">Spill count</option>
+                      <option value="annual_2025">2025 annual</option>
+                    </select>
+                    <button type="button" class="explain-btn" data-explain-key="tracer_modes" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain what the estimate shows">i</button>
+                  </div>
+                  <div class="legend-ramp-bar" aria-hidden="true"></div>
+                  <div class="legend-ramp-labels"><span>Low</span><span>Relative CSO-hour index</span><span>High</span></div>
+                  <div class="key-row">
+                    <label><input type="checkbox" id="toggle-cumulative" /><span>Cumulative over the window</span></label>
+                    <button type="button" class="explain-btn" data-explain-key="cumulative_dose" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain cumulative dose">i</button>
+                  </div>
+                  <div class="key-row">
+                    <label><input type="checkbox" id="toggle-rivers" checked /><span class="legend-line legend-line-model" aria-hidden="true"></span><span>River load</span></label>
+                    <button type="button" class="explain-btn" data-explain-key="river_transport_model" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain river load">i</button>
+                  </div>
+                  <div class="key-row">
+                    <label><input type="checkbox" id="toggle-plumes" checked /><span class="legend-dot legend-plume-swatch" aria-hidden="true"></span><span>Coastal plumes</span></label>
+                    <button type="button" class="explain-btn" data-explain-key="coastal_plume_model" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain coastal plumes">i</button>
+                  </div>
+                  <div class="key-row">
+                    <label><input type="checkbox" id="toggle-puff-rings" /><span class="legend-dot legend-puff-swatch" aria-hidden="true"></span><span>Model particles</span></label>
+                    <button type="button" class="explain-btn" data-explain-key="puff_contours" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain model particles">i</button>
+                  </div>
+                </div>
+
+                <div class="key-group legend-model-group">
+                  <div class="key-row">
+                    <label><input type="checkbox" id="toggle-timeline-rain" checked /><span>Rain at the timeline hour (observed)</span></label>
+                    <button type="button" class="explain-btn" data-explain-key="timeline_rainfall" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain timeline rainfall">i</button>
+                  </div>
+                  <div class="legend-row legend-rain-row">
+                    <span class="legend-rain-swatch legend-rain-1"></span><span class="legend-rain-swatch legend-rain-2"></span><span class="legend-rain-swatch legend-rain-3"></span><span class="legend-rain-swatch legend-rain-4"></span>
+                    <span>0.1&ndash;0.5, 0.5&ndash;2, 2&ndash;5, &ge;5 mm/h</span>
+                  </div>
+                </div>
+
+                <div id="legend-path-group" class="key-group hidden">
+                  <div class="legend-group-head">
+                    <span>Path to the sea (model estimate)</span>
+                    <button type="button" class="explain-btn" data-explain-key="river_mouth" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain path to the sea">i</button>
+                  </div>
+                  <div class="legend-row"><span class="legend-line legend-line-path"></span><span>River, flows one way</span></div>
+                  <div class="legend-row"><span class="legend-line legend-line-path-tidal"></span><span>Tidal, moves both ways</span></div>
+                  <div class="legend-row"><span class="legend-dot legend-dot-path"></span><span>River mouth</span></div>
+                </div>
+              </div>
+            </section>
+
+            <!-- When? Shown with the spread estimate only. -->
+            <div id="map-dock" class="map-dock is-observed-mode">
+              <section id="time-scrubber" class="time-scrubber hidden" role="region" aria-label="Spread estimate timeline">
+                <div class="scrubber-transport">
+                  <button type="button" class="btn-primary btn-sm" id="scrub-play" aria-pressed="false">Play</button>
+                  <select id="scrub-speed" aria-label="Playback speed" class="scrubber-select">
+                    <option value="500">1&times;</option>
+                    <option value="180" selected>4&times;</option>
+                    <option value="70">12&times;</option>
+                  </select>
+                  <span class="scrubber-when">
                     <span id="scrub-time" class="scrubber-time">&mdash;</span>
-                  </div>
-                  <div class="scrubber-modes">
-                    <span class="scrubber-control-group">
-                      <div class="segmented" id="tracer-mode-pills" role="radiogroup" aria-label="Tracer mode">
-                        <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tracer="bacteria">E. coli (24 h)</button>
-                        <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-tracer="persistent">Persistent</button>
-                        <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tracer="spill_count">Spill count</button>
-                        <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tracer="annual_2025">2025 annual</button>
-                      </div>
-                      <button type="button" class="explain-btn" data-explain-key="tracer_modes" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain tracer modes">i</button>
-                    </span>
-                    <span class="scrubber-control-group">
-                      <button type="button" class="chip" id="toggle-cumulative" aria-pressed="false" title="Accumulate dose over window">Cumulative</button>
-                      <button type="button" class="explain-btn" data-explain-key="cumulative_dose" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain cumulative dose">i</button>
-                    </span>
-                  </div>
+                    <span id="scrub-freshness" class="scrubber-freshness"></span>
+                  </span>
                 </div>
                 <div class="timeline-track-row">
                   <button type="button" class="btn-ghost timeline-step-btn" id="scrub-prev" aria-label="Step back 1 hour" title="Step back 1 hour">&lsaquo;</button>
@@ -877,10 +594,17 @@
                   </div>
                   <button type="button" class="btn-ghost timeline-step-btn" id="scrub-next" aria-label="Step forward 1 hour" title="Step forward 1 hour">&rsaquo;</button>
                 </div>
-              </div>
-            </section>
+                <p id="scrub-annual-note" class="scrubber-annual-note">2025 annual total. There is no hourly timeline for this estimate.</p>
+              </section>
+            </div>
           </div>
-        </div>
+
+          <!-- Phone and tablet: the same three groups within thumb reach -->
+          <div class="live-bottom-bar" role="group" aria-label="Map controls">
+            <button type="button" id="open-filters-btn" aria-expanded="false" aria-controls="live-filter-bar" data-open-sheet="filter">Filter</button>
+            <button type="button" id="open-key-btn" aria-expanded="false" aria-controls="map-legend" data-open-sheet="key">Key and layers</button>
+            <button type="button" id="open-lists-btn" aria-expanded="false" aria-controls="live-sidebar-panel" data-open-sheet="lists">Lists</button>
+          </div>
         </div>
       </section>
 
@@ -1213,6 +937,8 @@ duckdb data/csodata.duckdb -c "
   GROUP BY a.company ORDER BY assets DESC;
 "</code></pre>
 
+          <p>Data owners, licences and map credits are listed in <a href="#credits">Credits and sources</a>.</p>
+
           <h3>Key Peer-Reviewed References</h3>
           <ul class="ref-list">
             <li>
@@ -1254,15 +980,55 @@ duckdb data/csodata.duckdb -c "
           </ul>
         </div>
       </section>
-    </main>
 
-    <footer class="site-footer">
-      <p>
-        <strong>UK Storm Overflow Observatory</strong> &middot; built with <code>csodata v2</code> open lakehouse &middot;
-        Baseline study: Ford, Boakes, Richardson &amp; Owens (2025),
-        <a href="https://doi.org/10.1039/D4EW00693C" target="_blank" rel="noreferrer">10.1039/D4EW00693C</a>.
-      </p>
-    </footer>
+      <section id="tab-credits" class="panel" role="region" aria-label="Credits and sources" hidden>
+        <div class="methods-content">
+          <h2>Credits and sources</h2>
+          <p>
+            <strong>UK Storm Overflow Observatory</strong> is built with <code>csodata v2</code>, an open lakehouse for
+            storm overflow data (<a href="https://github.com/csodata/observatory" target="_blank" rel="noreferrer">code on GitHub, MIT licence</a>).
+          </p>
+          <h3>Baseline study</h3>
+          <p>
+            Ford, A. T., Boakes, R., Richardson, J., &amp; Owens, M. (2025).
+            <em>A comprehensive analysis of combined stormwater overflow (CSO) discharges to coastal waters and data communications by a UK water company between 2021 and 2023.</em>
+            Env. Sci.: Water Res. &amp; Tech.
+            <a href="https://doi.org/10.1039/D4EW00693C" target="_blank" rel="noreferrer">10.1039/D4EW00693C</a>.
+            Other papers are listed in <a href="#methods">Methods and data</a>.
+          </p>
+          <h3>Map</h3>
+          <ul class="ref-list">
+            <li>Map drawing: MapLibre GL JS.</li>
+            <li>Base map: &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>, &copy; <a href="https://carto.com/attributions" target="_blank" rel="noreferrer">CARTO</a>.</li>
+            <li>Shoreline used by the coastal model: &copy; OpenStreetMap contributors, Open Database Licence.</li>
+          </ul>
+          <h3>Monitor feeds</h3>
+          <ul class="ref-list">
+            <li>Anglian Water, Northumbrian Water, Severn Trent, South West Water, Southern Water, United Utilities, Wessex Water and Yorkshire Water: Creative Commons Attribution 4.0.</li>
+            <li>Thames Water: used under the terms of its open data service. Statuses are reconstructed into events here.</li>
+            <li>Scottish Water: live overflow data.</li>
+            <li>D&#373;r Cymru Welsh Water: live overflow data.</li>
+          </ul>
+          <h3>Annual returns, permits and boundaries</h3>
+          <ul class="ref-list">
+            <li>Environment Agency annual returns, flood monitoring, hydrology and bathing water data: Open Government Licence v3.0. &copy; Environment Agency.</li>
+            <li>Annual returns for 2023 to 2025, produced by The Rivers Trust: &copy; Environment Agency, D&#373;r Cymru Welsh Water, Hafren Dyfrdwy. Open Government Licence.</li>
+            <li>Scottish annual returns: Scottish Water, SEPA, National Records of Scotland and Ordnance Survey. Open Government Licence.</li>
+            <li>Welsh discharge permits: contains Natural Resources Wales information. Open Government Licence.</li>
+            <li>English discharge permits: Environment Agency.</li>
+            <li>Constituency boundaries and lookups: Office for National Statistics and Ordnance Survey. Open Government Licence v3.0.</li>
+            <li>Landscape boundaries: Natural England and Ordnance Survey. Open Government Licence v3.0.</li>
+            <li>River network: Open Rivers Network, GeoData, University of Southampton.</li>
+          </ul>
+          <h3>Weather and sea</h3>
+          <ul class="ref-list">
+            <li>Rainfall radar and 2 km model: Met Office, Creative Commons Attribution-ShareAlike 4.0.</li>
+            <li>Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>: Creative Commons Attribution 4.0.</li>
+            <li>Sea currents: generated using E.U. Copernicus Marine Service Information.</li>
+          </ul>
+        </div>
+      </section>
+    </main>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -114,9 +114,23 @@ Contrast: body text and figures at least 4.5:1 against their surface; large figu
 ### Live view (`#live`)
 
 - The map is the primary artefact and is visible at load at every width.
-- At 1280 px and above: a collapsible slim panel (`340 px`, collapsed by default to maximise map space, persisted in `localStorage`) with `Filters`, `Companies` (slim 4-column switcher) and `Basins` sub-tabs, giving the map 75–100% of viewport width.
-- Below 1280 px: header, one-line KPI summary, map at 60vh, then a "Filters (n active)" button opening a sheet, then the slim switcher and basins tables.
-- The map dock (key and timeline) never covers more than 30% of the map area. Collapsed state persists between visits.
+- The page never scrolls. The map fills whatever the controls leave.
+- Controls answer three questions, and each has one place. Put a new control where its question is answered. Do not add a general "settings" group.
+
+| Question | Place | Holds |
+| --- | --- | --- |
+| Which monitors? | Filter bar | Status buttons with counts, company, water type, name, flags |
+| What am I looking at? | Key and layers | What colour shows, and a tick box on the row of each layer |
+| When? | Timeline (spread estimate only) | Play, speed, step, hour. Nothing that is not about time |
+
+- The status buttons are the summary, the filter and the key for live status. With all shown, none is pressed. Pressing one shows only that status, and pressing others adds them. Each count respects every filter except status. Their dots are hidden when colour shows something else.
+- At 1100 px and above: the filter bar is always visible above the map, the key floats on the map and is open by default, and `Lists` (companies, river basins) opens beside the map and is closed by default. Open and closed states persist in `localStorage`.
+- Below 1100 px: status buttons in one row that scrolls sideways, then the map, then a bottom bar with `Filter (n)`, `Key and layers` and `Lists`. Each opens a sheet of at most half the screen with no backdrop, so the map updates in view. One sheet is open at a time, and a sheet and the monitor details never overlap.
+- With the lists closed, the key and timeline together cover no more than 30% of the map at 1280 × 720 and above.
+- A filter set by a link or in the key is always named in the filter bar with a way to remove it.
+- The header search moves the map while this view is open. There is no second search box.
+
+*Why (22 Dec 2026, replacing the collapsed panel and its "Map settings" group):* that group held colour, layers and grouping two clicks deep, inside the filters. On phones it opened outside the screen. See [ux-review-2026-12-21.md](ux-review-2026-12-21.md#progress).
 
 ### Analysis views (trends, data quality, coastal, audit)
 

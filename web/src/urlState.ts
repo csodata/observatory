@@ -17,6 +17,7 @@ export type TabId =
   | "reaudit"
   | "coastal"
   | "methods"
+  | "credits"
   | "monitor"
   | "company"
   | "compare"
@@ -126,6 +127,7 @@ export const VALID_TABS = new Set<TabId>([
   "reaudit",
   "coastal",
   "methods",
+  "credits",
   "monitor",
   "company",
   "compare",

@@ -158,7 +158,9 @@ export function initPopovers(onJumpToMethod: (anchorId: string) => void): void {
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && popoverEl && !popoverEl.classList.contains("hidden")) {
+      // Escape closes one thing at a time: the explanation first, then what is under it.
+      e.preventDefault();
       closePopover(true);
     }
   });
