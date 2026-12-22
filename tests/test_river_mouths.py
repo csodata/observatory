@@ -81,9 +81,8 @@ def test_line_drawn_past_a_spit_is_cut_at_the_gap(tmp_path: Path) -> None:
             ],
         )
         (m,) = rm.find_river_mouths(store, grids)
-    assert m.method == "narrows"
-    assert abs(m.northing - N0) < 600.0
-    assert m.moved_m == pytest.approx(2_500.0, abs=600.0)
+    assert N0 <= m.northing <= N0 + 300.0  # in the gap itself
+    assert m.moved_m == pytest.approx(2_650.0, abs=150.0)
     assert m.tidal_limit_northing == pytest.approx(N0 + 6_000, abs=5.0)
 
 
@@ -187,13 +186,43 @@ def test_packaged_exe_mouth_is_at_the_narrows_and_releases_there(tmp_path: Path)
     assert exe.easting < 301_110.0
     with LakehouseStore(tmp_path) as store:
         mask = build_gb_land_mask(store)
+    assert exe.release_easting is not None and exe.release_northing is not None
+    assert exe.release_easting > exe.easting
     e, n = mask.find_water_release(
-        exe.easting, exe.northing, *mask.outward_normal(exe.easting, exe.northing)
+        exe.release_easting,
+        exe.release_northing,
+        *mask.outward_normal(exe.release_easting, exe.release_northing),
     )
-    assert np.hypot(e - exe.easting, n - exe.northing) < 300.0
+    assert np.hypot(e - exe.easting, n - exe.northing) < 500.0
 
 
-@pytest.mark.parametrize("name", ["River Dart", "Afon Conwy", "River Tyne", "River Thames", "Afon Hafren"])
+@pytest.mark.parametrize(
+    ("link_id", "e", "n"),
+    [("Portsmouth", 462_820.0, 99_340.0), ("Langstone", 468_700.0, 99_520.0), ("Poole", 403_410.0, 87_230.0)],
+)
+def test_wide_harbours_end_at_their_entrance(link_id: str, e: float, n: float) -> None:
+    near = [m for m in rm.load_mouths() if np.hypot(m.easting - e, m.northing - n) < 200.0]
+    assert [m.method for m in near] == ["entrance"], link_id
+    assert near[0].release_northing < near[0].northing  # released to the south, at sea
+
+
+def test_inlet_that_already_ends_in_its_channel_moves_only_to_the_entrance(tmp_path: Path) -> None:
+    grid = _land()
+    _rect(grid, -1_500, 1_500, 800, 6_000, False)  # a harbour the 1 km circle fits inside
+    _rect(grid, -150, 150, 200, 800, False)
+    _rect(grid, -400, 400, 0, 200, False)
+    grids = rm.build_shore_grids(grid, CELL)
+    with LakehouseStore(tmp_path) as store:
+        _seed(store, [("r", None, "tidalRiver", [(0, 5_000), (0, 150)])])
+        (m,) = rm.find_river_mouths(store, grids)
+        rm.apply_river_mouths(store, [m])
+        row = store.conn.execute("SELECT method, release_northing FROM river_mouths").fetchone()
+    assert m.method == "entrance"
+    assert N0 + 200 <= m.northing <= N0 + 800
+    assert row == ("entrance", pytest.approx(N0 + 150, abs=1.0))
+
+
+@pytest.mark.parametrize("name", ["River Dart", "Afon Conwy", "River Tamar", "River Thames", "Afon Hafren"])
 def test_rivers_that_already_end_well_stay_put(name: str) -> None:
     m = _packaged(name)
     assert m is None or m.moved_m < 600.0

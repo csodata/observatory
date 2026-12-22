@@ -10,6 +10,9 @@ mouth on every branch, using the packaged 100 m shoreline mask:
 ``override``   a reviewed position in ``MOUTH_OVERRIDES``
 ``narrows``    the river first reaches water that a circle of ``CLOSING_RADIUS_M``
                cannot enter (behind a spit, in a harbour, or between banks)
+``entrance``   the narrowest point of an inlet that widens again behind it, such as the
+               Exmouth narrows or a harbour entrance. The narrow water starts further
+               out, so the load is still released there, on the seaward side
 ``shoreline``  the river crosses the shore directly from open water
 ``official``   the seaward limit of the official transitional water body, used where
                the line runs more than ``MAX_OVERSHOOT_M`` through open water, which
@@ -50,6 +53,12 @@ OFFICIAL_SEARCH_M = 30_000.0
 PERSIST_M = 1000.0
 PERSIST_SHARE = 0.75
 MIN_MOVE_M = 100.0
+# An entrance is the narrowest point within this distance of the first narrow water, if
+# the water behind it is wider by this factor and by at least one 100 m cell.
+ENTRANCE_SEARCH_M = 1200.0
+ENTRANCE_BEHIND_M = 4000.0
+ENTRANCE_WIDENING = 1.5
+ENTRANCE_MAX_HALF_WIDTH_M = 400.0
 # A stored mouth is applied only if its link still passes this close to it.
 MATCH_TOLERANCE_M = 150.0
 
@@ -82,6 +91,9 @@ class RiverMouth:
     tidal_limit_northing: float | None = None
     river_name: str | None = None
     upstream_km: float = 0.0
+    # Where the model releases the load, if not at the mouth itself.
+    release_easting: float | None = None
+    release_northing: float | None = None
 
 
 @dataclass
@@ -202,13 +214,55 @@ class _Network:
         return limit
 
 
+def _near_open_sea(grids: ShoreGrids, e: float, n: float) -> bool:
+    """Whether water wide enough for the circle lies within its radius."""
+    ij = grids.index(e, n)
+    if ij is None:
+        return False
+    r = int(CLOSING_RADIUS_M // grids.cell_m)
+    y0, x0 = max(0, ij[0] - r), max(0, ij[1] - r)
+    box = np.s_[y0 : ij[0] + r + 1, x0 : ij[1] + r + 1]
+    return bool((~grids.land[box] & ~grids.closed[box]).any())
+
+
+def _entrance_m(net: _Network, grids: ShoreGrids, root: str, start_m: float) -> float | None:
+    """Distance from the supplied end to an entrance just upstream of ``start_m``."""
+    best, best_d, behind = math.inf, None, 0.0
+    for _, pts, dist in net.walk_main(root, max_m=start_m + ENTRANCE_BEHIND_M):
+        for (e, n), d in zip(pts, dist, strict=True):
+            if d < start_m:
+                continue
+            half = float(grids.at(grids.half_width_m, e, n, 0.0))
+            if half <= 0.0 or d > start_m + ENTRANCE_BEHIND_M:
+                break
+            if half < best and d <= start_m + ENTRANCE_SEARCH_M:
+                best, best_d, behind = half, float(d), 0.0
+            behind = max(behind, half)
+        else:
+            continue
+        break
+    wider = max(ENTRANCE_WIDENING * best, best + grids.cell_m)
+    return best_d if best <= ENTRANCE_MAX_HALF_WIDTH_M and behind >= wider else None
+
+
 def _locate(
     net: _Network,
     root: str,
     outlet: str,
     landward: Callable[[float, float], str | None],
+    entrance_m: float | None = None,
+    at_narrows: bool = False,
 ) -> list[RiverMouth]:
-    """First point on every branch from which the river stays landward."""
+    """First point on every branch from which the river stays landward.
+
+    With ``entrance_m`` the main stem carries on to that distance from the supplied end,
+    and the first point is kept as its release point. With ``at_narrows`` the supplied
+    end is that first point.
+    """
+    release: tuple[float, float] | None = None
+    if at_narrows:
+        x, y = net.xy(root)[-1]
+        release = (round(float(x), 1), round(float(y), 1))
 
     def persists(lid: str, from_m: float) -> bool:
         hits: list[bool] = []
@@ -227,9 +281,17 @@ def _locate(
         pts, d = _sample_upstream(net.xy(lid))
         length = float(d[-1]) or 1.0
         for (e, n), di in zip(pts, d, strict=True):
-            method = landward(e, n)
-            if method is None or not persists(lid, float(di)):
-                continue
+            if main and release is not None:
+                if base + float(di) < (entrance_m or 0.0):
+                    continue
+                method = "entrance"
+            else:
+                method = landward(e, n)
+                if method is None or not persists(lid, float(di)):
+                    continue
+                if main and entrance_m is not None and base + float(di) < entrance_m:
+                    release = (round(float(e), 1), round(float(n), 1))
+                    continue
             link = net.links[lid]
             out.append(
                 RiverMouth(
@@ -243,6 +305,8 @@ def _locate(
                     main_stem=main,
                     river_name=link["watercourse_name"],
                     upstream_km=round(float(link["upstream_length_m"] or 0.0) / 1000.0, 1),
+                    release_easting=release[0] if main and release else None,
+                    release_northing=release[1] if main and release else None,
                 )
             )
             break
@@ -259,11 +323,12 @@ def find_river_mouths(
 ) -> list[RiverMouth]:
     """Mouths for every supplied end that lies in open water, seaward of its river.
 
-    Supplied ends already on land or in closed water are not returned: they keep their
-    supplied position. A branch that joins seaward of the main mouth gets its own. A
+    Supplied ends on land, or in closed water away from the open sea, are not returned:
+    they keep their supplied position. A branch that joins seaward of the main mouth gets its own. A
     network with non-tidal links in open water is skipped, because the mask must be
     missing its land.
     """
+
 
     def closed_or_land(x: float, y: float) -> str | None:
         if grids.at(grids.land, x, y, False):
@@ -293,7 +358,10 @@ def find_river_mouths(
         found = _locate(net, root, outlet, closed_or_land)
         main = next((m for m in found if m.main_stem), None)
         if main is not None and main.moved_m <= MAX_OVERSHOOT_M:
-            return found
+            entrance = _entrance_m(net, grids, root, main.moved_m)
+            if entrance is None or entrance - main.moved_m < STEP_M:
+                return found
+            return _locate(net, root, outlet, closed_or_land, entrance)
         # A long run through open water moves only to an official estuary on the line.
         found = _locate(net, root, outlet, with_official)
         on_line = any(
@@ -303,18 +371,29 @@ def find_river_mouths(
         )
         return found if on_line and any(m.main_stem for m in found) else []
 
+    def _locate_entrance(root: str, outlet: str) -> list[RiverMouth]:
+        """For a line that already ends in narrow water: only an entrance moves it."""
+        entrance = _entrance_m(net, grids, root, 0.0)
+        if entrance is None or entrance < MIN_MOVE_M:
+            return []
+        return _locate(net, root, outlet, closed_or_land, entrance, at_narrows=True)
+
     out: list[RiverMouth] = []
     for outlet, roots in net.roots.items():
         if MOUTH_OVERRIDES.get(outlet) == "supplied":
             continue
         # Lines that share an end are judged together, from the largest one.
-        if closed_or_land(*net.xy(roots[0])[-1]) is not None:
-            continue
+        end = net.xy(roots[0])[-1]
+        at_narrows = False
+        if closed_or_land(*end) is not None:
+            if not _near_open_sea(grids, *end):
+                continue
+            at_narrows = True
         if _land_missing(roots):
             continue
         group: list[RiverMouth] = []
         for k, root in enumerate(roots):
-            found = _locate_root(root, outlet)
+            found = _locate_entrance(root, outlet) if at_narrows else _locate_root(root, outlet)
             if not found:
                 # No basis for moving this line: its mouth is the supplied end.
                 x, y = net.xy(root)[-1]
@@ -466,7 +545,8 @@ def apply_river_mouths(store: LakehouseStore, mouths: list[RiverMouth] | None = 
             if m.tidal_limit_easting is not None and m.tidal_limit_northing is not None:
                 limit = (m.tidal_limit_easting, m.tidal_limit_northing)
             mouth_rows.append(
-                (node, outlet, m.link_id, m.easting, m.northing, m.method, m.moved_m, m.main_stem, *limit)
+                (node, outlet, m.link_id, m.easting, m.northing, m.method, m.moved_m, m.main_stem, *limit,
+                 m.release_easting, m.release_northing)
             )
         for root in net.roots.get(outlet, []):
             todo = [root]
@@ -508,7 +588,12 @@ def apply_river_mouths(store: LakehouseStore, mouths: list[RiverMouth] | None = 
                 "WHERE link_id = ?",
                 removed,
             )
-        c.executemany("INSERT INTO river_mouths VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", mouth_rows)
+        c.executemany(
+            "INSERT INTO river_mouths (node_id, supplied_outlet_node_id, link_id, easting, northing, "
+            "method, moved_m, main_stem, tidal_limit_easting, tidal_limit_northing, release_easting, "
+            "release_northing) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            mouth_rows,
+        )
         c.execute("COMMIT")
     stats["links_removed"] = len(removed)
     return stats

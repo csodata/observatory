@@ -34,15 +34,15 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: web/package-lock.json
       - name: Cache GB River Network GeoPackages (ORN v2 slim + OS Open Rivers)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             data/cache/oprvrs_gpkg_gb.zip
@@ -52,7 +52,7 @@ jobs:
       # Hourly AMM15 surface currents (coastal band, int16). Only hours not in this
       # cache are downloaded, so a 15-minute rebuild fetches about one new hour.
       - name: Restore AMM15 current cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: data/cache/amm15
           key: amm15-${{ github.run_id }}
@@ -61,7 +61,7 @@ jobs:
       # Hourly EA river flow per gauge, one file per day. Finished days are reused;
       # the current day is fetched again at most once an hour.
       - name: Restore EA river flow history cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: data/cache/ea_flow
           key: ea-flow-${{ github.run_id }}
@@ -104,7 +104,7 @@ jobs:
       - name: Save AMM15 current cache
         if: always() && hashFiles('data/cache/amm15/*.npz') != ''
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: data/cache/amm15
           key: ${{ steps.amm15key.outputs.key }}
@@ -115,7 +115,7 @@ jobs:
       - name: Save EA river flow history cache
         if: always() && hashFiles('data/cache/ea_flow/*.json.gz') != ''
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: data/cache/ea_flow
           key: ${{ steps.flowkey.outputs.key }}
@@ -126,8 +126,8 @@ jobs:
         run: |
           npm ci
           npm run build
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: web/dist
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

@@ -488,7 +488,9 @@ CREATE TABLE IF NOT EXISTS river_mouths (
     moved_m DOUBLE NOT NULL,
     main_stem BOOLEAN NOT NULL,
     tidal_limit_easting DOUBLE,
-    tidal_limit_northing DOUBLE
+    tidal_limit_northing DOUBLE,
+    release_easting DOUBLE,
+    release_northing DOUBLE
 );
 
 CREATE TABLE IF NOT EXISTS asset_river_snap (

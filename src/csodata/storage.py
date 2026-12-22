@@ -105,6 +105,9 @@ class LakehouseStore:
         ):
             self.conn.execute(f"ALTER TABLE asset_river_snap ADD COLUMN IF NOT EXISTS {col_def};")
 
+        for col_def in ("release_easting DOUBLE", "release_northing DOUBLE"):
+            self.conn.execute(f"ALTER TABLE river_mouths ADD COLUMN IF NOT EXISTS {col_def};")
+
     def close(self) -> None:
         self.conn.close()
 
