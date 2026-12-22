@@ -75,9 +75,42 @@ On the 21 Dec 2026 lakehouse (4,809 spill events, run ending 19 Dec 2026 13:00 G
 
 ## Known limits
 
-- **Tidal reaches** drift seaward only. A real estuary carries water in and out on each tide.
+- **Tidal reaches** drift seaward only. A real estuary carries water in and out on each tide. The prototype below suggests this sends far too much E. coli to the sea from long estuaries.
 - **Mouths inside enclosed water.** Rivers whose supplied line stops short of the sea, such as the Tay, still end there.
 - **Ungauged basins** use a constant flow estimated from upstream river length, with no rainfall, slope or soil.
 - **One factor per basin.** A gauge on a tributary can pull the main river's flow the wrong way, and the other way round.
 - **Flow before the history** is held at the first reading, and flow after the last reading is held at that reading.
 - Spill volume is unknown. Event Duration Monitoring records only whether an overflow is spilling, so outputs are relative indices.
+
+## Estuary step (prototype, not in use)
+
+`src/csodata/analytics/estuary_box.py` moves load through a chain of 1 km segments from the tidal limit to the mouth. The water level follows the tide, load leaves only on the ebb, and part of it returns on the next flood. Low, central and high settings span the two poorly known properties: depth at low water, and the fraction that returns.
+
+The test is residence time: the days for a tracer that fills the estuary to fall to 37%. The published figures for the Exe and Dart are read from figure 3.11 of the Environment Agency's INVEST report.
+
+| Estuary | Published (days) | Low | Central | High | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| Exe | 0.8 to 2.9 | 0.3 to 1.3 | 0.4 to 2.4 | 1.8 to 5.6 | Central is close, and river flow matters little, as published |
+| Dart | 1.3 to 3.4 | 0.3 to 1.2 | 0.3 to 2.3 | 1.3 to 5.2 | Central is too fast |
+| Conwy | Several at low flow, under 1 at high flow | 0.3 to 0.6 | 0.3 to 1.3 | 1.1 to 3.6 | No single setting fits both |
+| Southampton Water | Several weeks | 0.3 to 1.3 | 0.7 to 2.6 | 2.7 to 6.4 | Fails. It is dredged and deep |
+
+Values under about 0.5 days are limited by averaging over a 12.4 h tide. Load balances to rounding error.
+
+Share of E. coli entering the Exe at its tidal limit that reaches the sea (T90 24 h, first-order):
+
+| River flow (m³/s) | In use now | Low | Central | High |
+| --- | --- | --- | --- | --- |
+| 8.5 (median) | 13% | 2.5% | 0.3% | 0% |
+| 54 (95th percentile) | 28% | 8.4% | 1.5% | 0.1% |
+| 150 | 31% | 18% | 4.5% | 0.4% |
+
+**Decision, 22 Dec 2026: do not use it nationally.** The set tests were the Exe, Conwy and Southampton Water, and only the Exe passed. The settings also disagree by a factor of 20 or more in the result that matters. All three put less E. coli in the sea from the Exe than the model in use, so that direction is likely to be right, but the size is not known. The missing input is the depth of each estuary. With surveyed depths, only the return fraction would be left to fit.
+
+## References
+
+- Robins, P. E., Farkas, K., Cooper, D., Malham, S. K., and Jones, D. L. (2019). Viral dispersal in the coastal zone: a method to quantify water quality risk. *Environment International* 126, 430-442. Methods and most results read. They route river load to the tidal limit, then use a tidal model to the coast. Virus leaves only on the ebb and some returns on the flood.
+- Environment Agency (2026). INVEST: Investigating the vulnerability of estuaries to climate change. SC230019/R1. Relevant sections read. All rights reserved, so its tables are not packaged here.
+- Matte, P., Wilkin, J., and Staneva, J. (2025). The representation of rivers in operational ocean forecasting systems: a review. *State of the Planet* 5-opsr, 19. Read in part.
+- Sun, Q., Whitney, M. M., Bryan, F. O., and Tseng, Y. (2017). A box model for representing estuarine physical processes in Earth system models. *Ocean Modelling* 112. Abstract only.
+- Sheldon, J. E., and Alber, M. (2006). The calculation of estuarine turnover times using freshwater fraction and tidal prism models: a critical evaluation. *Estuaries and Coasts* 29, 133-146. Abstract only.
