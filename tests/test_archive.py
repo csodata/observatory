@@ -3,7 +3,11 @@ import zipfile
 from pathlib import Path
 
 import httpx
+import pytest
+from typer.testing import CliRunner
 
+from csodata.cli import app
+from csodata.export import archive
 from csodata.export.archive import build_archive, deposit_to_zenodo, zenodo_metadata
 
 
@@ -24,6 +28,8 @@ def test_build_archive_zips_served_files(tmp_path: Path) -> None:
     names = zipfile.ZipFile(res.zip_path).namelist()
     assert "csodata-data-2027-01/README.txt" in names
     assert "csodata-data-2027-01/history/x_water.json" in names
+    readme = zipfile.ZipFile(res.zip_path).read("csodata-data-2027-01/README.txt").decode()
+    assert archive.DATA_LICENCE_URL in readme
 
 
 def test_metadata_uses_citation_authors() -> None:
@@ -33,7 +39,7 @@ def test_metadata_uses_citation_authors() -> None:
         {"authors": [{"family-names": "Ford", "given-names": "Alex T.", "affiliation": "Uni"}], "license": "MIT"},
     )["metadata"]
     assert meta["creators"] == [{"name": "Ford, Alex T.", "affiliation": "Uni"}]
-    assert meta["upload_type"] == "dataset" and meta["license"] == "mit"
+    assert meta["upload_type"] == "dataset" and meta["license"] == "cc-by-sa-4.0"
 
 
 def test_new_version_replaces_inherited_files(tmp_path: Path) -> None:
@@ -59,3 +65,28 @@ def test_new_version_replaces_inherited_files(tmp_path: Path) -> None:
     assert ("DELETE", f"{api}/deposit/depositions/11/files/old") in calls
     assert ("PUT", "https://zenodo.test/b/1/a.zip") in calls
     assert json.dumps(rec)
+
+
+@pytest.mark.parametrize(("confirmed", "deposits"), [("", 0), ("true", 1)])
+def test_zenodo_is_held_until_licences_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirmed: str, deposits: int
+) -> None:
+    calls: list[str] = []
+
+    def fake_build(url: str, month: str, out_dir: Path, client: httpx.Client) -> archive.ArchiveResult:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        return archive.ArchiveResult(out_dir / "a.zip", "v1", ["a.json"])
+
+    def fake_deposit(*args: object, **kwargs: object) -> dict[str, str]:
+        calls.append("deposit")
+        return {"id": "1", "doi": "10.5281/zenodo.1", "conceptdoi": "10.5281/zenodo.0"}
+
+    monkeypatch.setattr(archive, "build_archive", fake_build)
+    monkeypatch.setattr(archive, "deposit_to_zenodo", fake_deposit)
+    monkeypatch.setenv("ZENODO_TOKEN", "t")
+    monkeypatch.setenv("DATA_LICENCES_CONFIRMED", confirmed)
+    args = ["archive-release", "--out-dir", str(tmp_path), "--latest-file", str(tmp_path / "z.json"), "--month", "2027-01"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert len(calls) == deposits
+    assert archive.DATA_LICENCE_URL in (tmp_path / "RELEASE_NOTES.md").read_text(encoding="utf-8")

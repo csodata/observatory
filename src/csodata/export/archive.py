@@ -20,6 +20,18 @@ from typing import Any
 
 import httpx
 
+# Licence for the project's own data work. Not taken from CITATION.cff, which
+# describes the code (MIT). Source terms: docs/data-licences.md.
+DATA_LICENCE = "cc-by-sa-4.0"
+DATA_LICENCE_TITLE = "Creative Commons Attribution-ShareAlike 4.0 International"
+DATA_LICENCE_URL = "https://creativecommons.org/licenses/by-sa/4.0/"
+LICENCE_NOTE = (
+    f"Licence: the project's own data work is under {DATA_LICENCE_TITLE}\n"
+    f"({DATA_LICENCE_URL}). Source data keeps its own terms. Some sources are\n"
+    "still being confirmed, including the Welsh Water feed and the river network.\n"
+    "See https://github.com/csodata/observatory/blob/main/docs/data-licences.md\n"
+)
+
 ZENODO_API = "https://zenodo.org/api"
 USER_AGENT = "csodata-archive/1.0 (+https://github.com/csodata/observatory)"
 
@@ -84,7 +96,8 @@ def build_archive(site_data_url: str, month: str, out_dir: Path, client: httpx.C
         f"Source: {base}/\n\n"
         "These are the files the public site served when this archive was made.\n"
         "Field meanings: see 'Methods and data' on the site (data dictionary).\n"
-        "Method: Ford et al. (2025), Environ. Sci.: Water Res. Technol., DOI 10.1039/D4EW00693C.\n"
+        "Method: Ford et al. (2025), Environ. Sci.: Water Res. Technol., DOI 10.1039/D4EW00693C.\n\n"
+        f"{LICENCE_NOTE}"
     )
     (stage / "README.txt").write_text(readme, encoding="utf-8")
 
@@ -114,7 +127,7 @@ def zenodo_metadata(month: str, version: str, citation: dict[str, Any]) -> dict[
                 f"Dataset version {version}."
             ),
             "creators": creators,
-            "license": "mit" if str(citation.get("license", "")).upper() == "MIT" else "cc-by-4.0",
+            "license": DATA_LICENCE,
             "related_identifiers": [
                 {"identifier": "10.1039/D4EW00693C", "relation": "isSupplementTo", "scheme": "doi"},
                 {"identifier": str(citation.get("repository-code", "")), "relation": "isDerivedFrom", "scheme": "url"},

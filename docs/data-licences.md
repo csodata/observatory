@@ -1,0 +1,59 @@
+# Data licences
+
+Checked 22 December 2026. This records what each source says. It is not legal advice.
+
+## Decision
+
+- **Data:** CC BY-SA 4.0 for the project's own data work, with exceptions below. The project owner agreed to this on 22 December 2026.
+- **Code:** stays MIT. Creative Commons recommends against using its licences for software.
+- **Source data keeps its own terms.** Our licence covers what we add. It cannot grant rights that a source has not given us.
+
+## Unresolved
+
+| Source | Problem | Affects | What settles it |
+| --- | --- | --- | --- |
+| Welsh Water live feed (`Spill_Prod`) | No licence on the feed. The company's website notice bars republishing website content without written permission. It does not say whether the feed is covered. | 2,360 of 18,664 monitors | Written permission from Welsh Water |
+| Open Rivers Network | Its page names two licences: Open Government Licence v3.0 beside the publisher, and ODbL in the page footer | `river_network_impacted.geojson`, and river links in other files | An answer from GeoData, University of Southampton, or a rebuild with `sync-rivers --source os` |
+| EA Consented Discharges | The dataset's own licence was not readable. The site footer gives OGL v3.0 "except where otherwise stated". | Permit fields | Read the licence on the dataset page |
+| Beachbuoy record, 2020 to 2023 | Collected from a Southern Water service before its current CC BY 4.0 feed. No licence found for that period. | `legacy_reaudit.json`, `coastal_study.json` | Ask Southern Water |
+| `uk_coastline.geojson` | The repository does not record where it came from | Overview and share images | Identify it, or replace it with an OS or ONS outline |
+| Budds Farm report PDF | A third party's report, committed in `docs/papers/` | Public repository | Permission from SOSCA, or replace it with a link |
+
+**Welsh Water, decided 22 December 2026:** the project owner chose to keep its data on the live site and in the poll snapshots while permission is requested. Revisit this when Welsh Water replies.
+
+## Confirmed
+
+| Source | Licence | Credit or condition |
+| --- | --- | --- |
+| Anglian, Northumbrian, Severn Trent, South West, Southern, United Utilities, Wessex, Yorkshire feeds | CC BY 4.0 | Name each company |
+| Thames Water API | Its own terms: share and adapt with credit | Credit, link the terms, state changes |
+| Scottish Water API | "Open license for reuse", not named | Cite Scottish Water as the source |
+| EA annual returns, all years | OGL v3.0 | EA and OS copyright lines |
+| Annual returns via The Rivers Trust, 2023 to 2025 | OGL | Produced by The Rivers Trust, © Environment Agency, Dŵr Cymru Welsh Water, Hafren Dyfrdwy |
+| Scottish annual returns | OGL | Scottish Water, SEPA, NRS, OS |
+| EA flood monitoring, hydrology and bathing water | OGL v3.0 | Credit the Environment Agency |
+| NRW consented discharges | OGL | Contains Natural Resources Wales information |
+| Natural England landscape boundaries | OGL v3.0 | Natural England and OS copyright lines |
+| ONS boundaries and lookups | OGL v3.0 | ONS and OS copyright lines |
+| Open-Meteo | CC BY 4.0. The free service is for non-commercial use | Link to Open-Meteo beside the data |
+| Met Office radar, and the 2 km model | CC BY-SA 4.0 | Credit the Met Office, share alike |
+| Copernicus Marine | Its own licence: adapt and distribute for any purpose | "Generated using E.U. Copernicus Marine Service Information", with the DOI |
+| OpenStreetMap shoreline | ODbL | © OpenStreetMap contributors |
+| CARTO basemap | Display only. Do not store or republish tiles | Credit OpenStreetMap and CARTO, always visible |
+
+OS Open Rivers and the Met Office HadUK-Grid series are recorded in the code as OGL v3.0. Their own licence statements were not readable during this check.
+
+## Can these be combined under CC BY-SA 4.0?
+
+- **CC BY 4.0 sources:** yes, with credit.
+- **OGL sources:** yes. The licence says it is compatible with CC BY 4.0.
+- **Met Office radar:** yes. This also removes the question about labels such as `dry_day_ea`, which can sit in the main data files.
+- **ODbL sources:** no. ODbL is not on the Creative Commons list of compatible licences, so keep ODbL databases separate.
+
+**Shoreline mask** (`gb_land_100m.npz`): a database made from OpenStreetMap, so ODbL.
+
+**Plume files:** our reading is that these are a "Produced Work" under ODbL. They hold model results, not shoreline data for reuse. They can then carry CC BY-SA 4.0 with a notice that they contain OpenStreetMap information. The mask must stay available under ODbL, which it is in this repository.
+
+## Archive
+
+`archive.py` labels the dataset CC BY-SA 4.0 and puts a licence note in the zip. The project owner decided on 22 December 2026 that no archive is published until the licences are settled. The workflow does nothing, on GitHub or Zenodo, until the repository variable `DATA_LICENCES_CONFIRMED` is `true`. The workflow was also disabled on GitHub that day, so it must be enabled again too. Set it only when the unresolved table is clear, or when the affected files are left out.

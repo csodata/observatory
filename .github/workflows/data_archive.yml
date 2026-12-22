@@ -20,6 +20,9 @@ concurrency:
 
 jobs:
   archive:
+    # Publishes nothing, on GitHub or Zenodo, until source licences are confirmed.
+    # See docs/data-licences.md.
+    if: ${{ vars.DATA_LICENCES_CONFIRMED == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,6 +34,8 @@ jobs:
       - name: Build archive and deposit on Zenodo
         env:
           ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
+          # Zenodo is held until this is "true". See docs/data-licences.md.
+          DATA_LICENCES_CONFIRMED: ${{ vars.DATA_LICENCES_CONFIRMED }}
         run: uv run csodata archive-release --out-dir dist/archive
 
       - name: Publish GitHub release

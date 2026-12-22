@@ -11,6 +11,7 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from csodata.export.archive import DATA_LICENCE_TITLE, DATA_LICENCE_URL
 from csodata.storage import LakehouseStore
 
 
@@ -69,8 +70,9 @@ def export_fair_bundle(
         "created": datetime.now(UTC).isoformat(),
         "licenses": [
             {
-                "name": "OGL-UK-3.0",
-                "title": "Open Government Licence v3.0 / Water Company Open Data",
+                "name": "CC-BY-SA-4.0",
+                "title": DATA_LICENCE_TITLE,
+                "path": DATA_LICENCE_URL,
             }
         ],
         "resources": resources,
