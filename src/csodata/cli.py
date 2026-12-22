@@ -489,17 +489,36 @@ def build_water_mask(
         "--package",
         help="Also write the packaged copy (src/csodata/export/assets) that scheduled builds use.",
     ),
+    islands: list[Path] = typer.Option(
+        [],
+        "--islands",
+        exists=True,
+        readable=True,
+        help="Overpass JSON of natural=coastline ways, for islands missing from the extract.",
+    ),
 ) -> None:
     """Rasterise OSM land polygons to the 100 m GB mask used by the coastal plume model."""
     from csodata.analytics.water_mask import (
         MASK_CELL_M,
         MASK_SOURCE_OSM,
+        add_islands,
         build_osm_land_grid,
+        coastline_rings,
         mask_cache_path,
+        missing_land,
         save_mask,
     )
 
     grid, coast = build_osm_land_grid(shapefile, cell_m=MASK_CELL_M)
+    for path in islands:
+        add_islands(grid, coast, coastline_rings(path), MASK_CELL_M)
+    absent = missing_land(grid, MASK_CELL_M)
+    if absent:
+        console.print(
+            f"[red]Nothing written:[/red] the source has no land at {', '.join(absent)}. "
+            "Use a newer extract, or pass the island's coastline with --islands."
+        )
+        raise typer.Exit(code=1)
     out = mask_cache_path(data_dir)
     save_mask(out, grid, MASK_CELL_M, MASK_SOURCE_OSM, coast=coast)
     if package:

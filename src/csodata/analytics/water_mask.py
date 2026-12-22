@@ -12,6 +12,7 @@ the extract uses (Polygon, type 5) and skips records by bounding box via the
 
 from __future__ import annotations
 
+import json
 import math
 import struct
 from dataclasses import dataclass
@@ -193,6 +194,79 @@ def build_osm_land_grid(
         rasterize_rings(grid, rings_xy, cell_m)
         mark_edge_cells(coast, rings_xy, cell_m)
     return grid, coast
+
+
+# One inland point on the mainland and on each large or modelled island (lon, lat). The
+# OSM extract leaves out an island whose coastline is broken on the day it is made:
+# Anglesey is absent from the 16 Dec 2026 extract.
+LAND_CHECKPOINTS: dict[str, tuple[float, float]] = {
+    "mainland": (-1.50, 52.50),
+    "Anglesey": (-4.31, 53.256),
+    "Holy Island": (-4.64, 53.30),
+    "Isle of Wight": (-1.29, 50.69),
+    "Hayling Island": (-0.98, 50.80),
+    "Portsea Island": (-1.07, 50.81),
+    "Isle of Sheppey": (0.83, 51.40),
+    "Canvey Island": (0.58, 51.525),
+    "Mersea Island": (0.93, 51.79),
+    "Walney Island": (-3.25, 54.10),
+    "Isle of Man": (-4.50, 54.20),
+    "Arran": (-5.23, 55.58),
+    "Bute": (-5.07, 55.84),
+    "Islay": (-6.20, 55.75),
+    "Jura": (-5.90, 56.00),
+    "Mull": (-5.95, 56.45),
+    "Tiree": (-6.88, 56.50),
+    "Skye": (-6.25, 57.30),
+    "South Uist": (-7.33, 57.25),
+    "North Uist": (-7.35, 57.60),
+    "Lewis": (-6.50, 58.20),
+    "Orkney Mainland": (-3.10, 59.00),
+    "Hoy": (-3.30, 58.85),
+    "Shetland Mainland": (-1.30, 60.30),
+}
+
+
+def missing_land(grid: np.ndarray, cell_m: float) -> list[str]:
+    """Names of the checkpoints that the mask shows as water."""
+    to_osgb = Transformer.from_crs("EPSG:4326", "EPSG:27700", always_xy=True)
+    out = []
+    for name, (lon, lat) in LAND_CHECKPOINTS.items():
+        e, n = to_osgb.transform(lon, lat)
+        if not grid[int(n // cell_m), int(e // cell_m)]:
+            out.append(name)
+    return out
+
+
+def coastline_rings(path: Path) -> list[np.ndarray]:
+    """Closed (lon, lat) island rings from an Overpass ``natural=coastline`` JSON file.
+
+    Ways are joined end to end. Lines that do not close, such as a stretch of mainland,
+    are left out.
+    """
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    by_start = {w["nodes"][0]: w for w in data["elements"] if w["type"] == "way"}
+    rings = []
+    while by_start:
+        first, way = by_start.popitem()
+        pts = list(way["geometry"])
+        end = way["nodes"][-1]
+        while end != first and end in by_start:
+            way = by_start.pop(end)
+            pts += way["geometry"][1:]
+            end = way["nodes"][-1]
+        if end == first and len(pts) >= 4:
+            rings.append(np.array([[p["lon"], p["lat"]] for p in pts], dtype=float))
+    return rings
+
+
+def add_islands(grid: np.ndarray, coast: np.ndarray, rings: list[np.ndarray], cell_m: float) -> None:
+    """Add closed (lon, lat) island rings to the land and shoreline grids in place."""
+    to_osgb = Transformer.from_crs("EPSG:4326", "EPSG:27700", always_xy=True)
+    for ring in rings:
+        xy = np.column_stack(to_osgb.transform(ring[:, 0], ring[:, 1]))
+        rasterize_rings(grid, [xy], cell_m)
+        mark_edge_cells(coast, [xy], cell_m)
 
 
 def save_mask(

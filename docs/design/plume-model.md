@@ -24,6 +24,12 @@ The mask ships in the package as `src/csodata/export/assets/gb_land_100m.npz` (a
 
 Known limit: OSM draws the coastline across some estuary mouths and maps the upper tidal reaches as river water. The Thames above about Southend, for example, counts as land in the mask. There the [river transport model](river-model.md) carries the load to its sea outlet, and the coastal model takes over from that outlet.
 
+**Missing islands.** The extract leaves out an island whose coastline is broken on the day it is made. Anglesey is absent from the 16 Dec 2026 extract, so until 22 Dec 2026 the model treated it as sea and could draw plumes over it. The live OSM coastline of Anglesey closes, and was last edited on 19 Dec 2026, so a break that has since been repaired is the likely cause. The packaged mask now takes Anglesey from a separate Overpass query for `natural=coastline`, added with `--islands`. This changed no cell outside Anglesey. `build-water-mask` now writes nothing if any of 24 checkpoints (`LAND_CHECKPOINTS`) falls in water, and a test holds the packaged mask to the same list.
+
+```bash
+uv run csodata build-water-mask land_polygons.shp --islands anglesey_coastline.json --package
+```
+
 **Forcing.** Tiers, best first, reported as `forcing_tier`:
 
 | Tier | Source | Notes |
