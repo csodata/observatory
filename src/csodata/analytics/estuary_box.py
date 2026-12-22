@@ -72,7 +72,9 @@ def segment_areas(
     seg = np.hypot(*np.diff(stem_xy, axis=0).T)
     cum = np.concatenate([[0.0], np.cumsum(seg)])
     total = float(cum[-1])
-    d = np.arange(0.0, total, 100.0)
+    # Samples sit mid-interval, so a cell centre is not equally near to two of them.
+    # Such ties are settled differently on different platforms.
+    d = np.arange(50.0, total, 100.0) if total > 50.0 else np.array([0.5 * total])
     pts = np.column_stack([np.interp(d, cum, stem_xy[:, 0]), np.interp(d, cum, stem_xy[:, 1])])
     back = pts[max(0, len(pts) - 6)]
     heading = (stem_xy[-1] - back) / max(1.0, float(np.hypot(*(stem_xy[-1] - back))))
