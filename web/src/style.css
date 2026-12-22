@@ -2028,10 +2028,23 @@ tr.active-row .row-link {
 }
 
 .chart-readout {
+  display: grid;
   font-size: 0.8rem;
   color: var(--muted);
   min-height: 1.2em;
   font-variant-numeric: tabular-nums;
+}
+
+/* Holds the height of the longest readout, so the chart below never moves on hover. */
+.chart-readout > span,
+.chart-readout::after {
+  grid-area: 1 / 1;
+}
+
+.chart-readout::after {
+  content: attr(data-longest);
+  visibility: hidden;
+  font-weight: 600;
 }
 
 .chart-readout.active {

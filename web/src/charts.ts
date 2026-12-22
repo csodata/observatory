@@ -309,17 +309,28 @@ export function wireChartInteractivity(container: HTMLElement): void {
   const readoutEl = container.querySelector<HTMLElement>(".chart-readout");
   if (!readoutEl) return;
   const defaultText = readoutEl.textContent ?? "";
+  const bars = container.querySelectorAll<SVGGElement>(".chart-bar");
 
-  container.querySelectorAll<SVGGElement>(".chart-bar").forEach((bar) => {
+  // The readout sits above the bars, so a change in its line count would move them under the
+  // pointer. An invisible copy of the longest text (.chart-readout::after) reserves the space.
+  const textEl = document.createElement("span");
+  textEl.textContent = defaultText;
+  readoutEl.replaceChildren(textEl);
+  readoutEl.dataset.longest = Array.from(bars, (b) => b.dataset.readout ?? "").reduce(
+    (a, b) => (b.length > a.length ? b : a),
+    defaultText
+  );
+
+  bars.forEach((bar) => {
     const show = () => {
       const txt = bar.dataset.readout;
       if (txt) {
-        readoutEl.textContent = txt;
+        textEl.textContent = txt;
         readoutEl.classList.add("active");
       }
     };
     const clear = () => {
-      readoutEl.textContent = defaultText;
+      textEl.textContent = defaultText;
       readoutEl.classList.remove("active");
     };
     bar.addEventListener("mouseenter", show);

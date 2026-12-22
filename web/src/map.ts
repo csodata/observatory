@@ -490,7 +490,9 @@ export class ObservatoryMap {
     this.colorMode = mode;
     this.isTimelineHistorical = false;
     this.lastOutfallFrameKey = "";
-    if (!this.map.isStyleLoaded()) return;
+    // Do not gate on isStyleLoaded(): it is false just after renderLayers() adds its sources,
+    // so a colour mode set by a link would leave the points in status colours. The checks below
+    // cover a map with no layers yet, and renderLayers() then uses the new mode.
 
     if (this.map.getSource(CLUSTER_SRC)) {
       const { clustered, active } = this.splitFeatures(this.lastFiltered);
@@ -1603,7 +1605,8 @@ export class ObservatoryMap {
 
   setShowProtectedWaters(visible: boolean): void {
     this.showProtectedWaters = visible;
-    if (this.map.isStyleLoaded() && this.map.getLayer(PROTECTED_WATERS_LAYER)) {
+    // Not gated on isStyleLoaded(), for the reason given in setColorMode().
+    if (this.map.getLayer(PROTECTED_WATERS_LAYER)) {
       this.map.setLayoutProperty(
         PROTECTED_WATERS_LAYER,
         "visibility",
@@ -1689,7 +1692,8 @@ export class ObservatoryMap {
         | undefined;
       src?.setData(EMPTY_FC as unknown as GeoJSON.GeoJSON);
     }
-    if (this.map.isStyleLoaded() && this.map.getLayer(TIMELINE_RAIN_FILL)) {
+    // Not gated on isStyleLoaded(), for the reason given in setColorMode().
+    if (this.map.getLayer(TIMELINE_RAIN_FILL)) {
       this.map.setLayoutProperty(
         TIMELINE_RAIN_FILL,
         "visibility",
