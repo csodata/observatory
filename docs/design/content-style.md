@@ -24,7 +24,7 @@ How the observatory writes: labels, headlines, explanations, numbers and claims.
 | Minutes after de-duplication | True genuine minutes | Describes the operation applied |
 | Data quality | Forensics | The question a reader has, not the activity we perform |
 
-Product name: **UK Storm Overflow Observatory**. "csodata" is the software and dataset name; use it in citations, downloads and the footer.
+Product name: **UK Storm Overflow Observatory**. "csodata" is the software and dataset name; use it in citations, downloads and on the Credits and sources page (`#credits`). The site has no footer.
 
 ## Labels and headings
 

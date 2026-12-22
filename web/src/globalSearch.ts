@@ -104,15 +104,13 @@ export function searchSources(
 }
 
 export function locationsFromExternal(items: SearchSuggestion[]): GlobalResult[] {
-  return items
-    .filter((s) => (s.kind === "postcode" || s.kind === "place") && s.lat !== undefined && s.lon !== undefined)
-    .map((s) => ({
-      type: "location" as const,
-      lat: s.lat as number,
-      lon: s.lon as number,
-      label: s.label,
-      sub: `${s.kindLabel} · opens the live map`,
-    }));
+  return items.map((s) => ({
+    type: "location" as const,
+    lat: s.lat,
+    lon: s.lon,
+    label: s.label,
+    sub: `${s.kindLabel} · shown on the live map`,
+  }));
 }
 
 export interface GlobalSearchOptions {

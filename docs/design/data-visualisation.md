@@ -74,14 +74,17 @@ Observed points always draw above modelled layers, so a model estimate never hid
 
 ### Key (legend)
 
-- Lists only layers currently visible.
-- Groups entries by evidence tier with a small heading: "Monitors (observed)", "Model estimates".
+- The key is also the layer control ("Key and layers"). Each layer that can be switched has one row with its symbol, name, tick box and explain button. A layer that is off keeps its row, so it can be found.
+- Rows that do not apply are not shown: spread estimate rows and rain appear only in model mode.
+- "Colour shows" heads the key, with the colour rows for the chosen mode under it. In live status the status buttons above the map are the colour key, and the key says so.
+- Fault reason and monitor age rows can be selected to show only those monitors.
+- States the evidence tier of each group: "Model estimate", "(observed)", "(reported)".
 - Shows the modelled ramp with its relative unit and the time window it covers.
-- Each group has one explain button.
+- What the estimate shows (persistent, E. coli, spill count, 2025 annual) sits above the ramp, because it changes what the ramp means.
 
 ### Defaults
 
-- The live map has two modes: **Monitors (observed)** and **Spread estimate (model)**. It opens in observed mode with all statuses visible and no model layers. Model layers (river load, coastal plumes, particles) and the transport timeline appear only in model mode, and turning on any model layer switches to it. The URL records the mode (`mode=model`).
+- The live map has two modes: **Monitors (observed)** and **Spread estimate (model)**. It opens in observed mode with all statuses visible and no model layers. Model layers (river load, coastal plumes, particles) and the transport timeline appear only in model mode, and their controls are shown only there. The URL records the mode (`mode=model`).
   - *Why (21 Dec 2026, replacing the 20 Dec decision to show model layers at first load):* separating evidence tiers by mode stops a screening estimate being read as a measurement more reliably than styling alone, and it removes the timeline and model controls from the first view for people who came to check a monitor. See [ux-review-2026-12-21.md](ux-review-2026-12-21.md), finding 9.
 - In model mode the key must show the "Model estimates" group with its relative-index ramp, and model layers stay below observed points at reduced opacity.
 - When a filter yields no monitors, the empty overlay says which filter excludes them and offers reset.

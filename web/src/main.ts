@@ -78,7 +78,6 @@ import {
   PlaceSearchIndex,
   computeNearbySummary,
   formatNearbyHtml,
-  type SearchSuggestion,
 } from "./search";
 import { renderSortableTable } from "./table";
 import { initTheme, onThemeChange } from "./theme";
@@ -187,7 +186,13 @@ let pendingNotableEvent: NotableEvent | null = null;
 let pendingInspectUid: string | null = null;
 let ensureTabDataFn: ((tab: TabId) => void) | null = null;
 let ensureLiveMapFn: (() => Promise<void>) | null = null;
-let setLiveSubtabFn: ((subtab: "filters" | "companies" | "basins") => void) | null = null;
+let setLiveSubtabFn: ((subtab: "companies" | "basins") => void) | null = null;
+/** Close the open phone sheet, if any. Set once the sheets are wired. */
+let closeLiveSheetFn: (() => void) | null = null;
+/** Apply a request made before or after the live map loaded (company, place, monitor, event). */
+let consumeLivePendingFn: (() => void) | null = null;
+/** Take a search result to the map. Only set while the live map is ready. */
+let showResultOnMapFn: ((r: GlobalResult) => void) | null = null;
 let protectedWatersVisible = false;
 const historyShardCache = new Map<string, CompanyHistoryShard | null>();
 let drawerDurationTimer: number | null = null;
@@ -349,6 +354,12 @@ function activateTab(tab: TabId, syncHash = true): void {
     panel.hidden = !isTarget;
   });
 
+  const headerSearch = document.getElementById("global-search-box") as HTMLInputElement | null;
+  if (headerSearch) {
+    headerSearch.placeholder =
+      tab === "live" ? "Find a place or monitor on the map" : "Search places, companies, monitors";
+  }
+
   if (tab === "live") {
     void ensureLiveMapFn?.().then(() => {
       requestAnimationFrame(() => mapInstance?.resize());
@@ -474,6 +485,7 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
   selectedOutfallUid = props.u;
   selectedReachLid = null;
   drawer.setAttribute("aria-label", "Outfall details");
+  closeLiveSheetFn?.();
   drawer.classList.remove("hidden");
 
   const statusInfo = STATUS_META[props.s];
@@ -861,6 +873,7 @@ function renderReachDrawer(props: RiverReachProps): void {
   selectedReachLid = props.lid;
   selectedOutfallUid = null;
   drawer.setAttribute("aria-label", "River reach details");
+  closeLiveSheetFn?.();
   drawer.classList.remove("hidden");
   drawer.classList.remove("is-expanded");
   mapInstance?.keepPointAboveInset(null, 0);
@@ -969,6 +982,7 @@ function renderProtectedWaterDrawer(props: ProtectedWaterProps): void {
   selectedOutfallUid = null;
   selectedReachLid = null;
   drawer.setAttribute("aria-label", "Protected water details");
+  closeLiveSheetFn?.();
   drawer.classList.remove("hidden");
   drawer.classList.remove("is-expanded");
   mapInstance?.keepPointAboveInset(null, 0);
@@ -1000,10 +1014,10 @@ function renderProtectedWaterDrawer(props: ProtectedWaterProps): void {
 
   document.getElementById("drawer-close")?.addEventListener("click", closeDrawer);
   document.getElementById("pw-filter-map")?.addEventListener("click", () => {
-    const searchEl = document.getElementById("search-box") as HTMLInputElement | null;
-    if (searchEl) {
-      searchEl.value = props.name;
-      searchEl.dispatchEvent(new Event("input", { bubbles: true }));
+    const nameEl = document.getElementById("name-filter") as HTMLInputElement | null;
+    if (nameEl) {
+      nameEl.value = props.name;
+      nameEl.dispatchEvent(new Event("input", { bubbles: true }));
     }
   });
 }
@@ -1096,26 +1110,12 @@ function renderFreshnessPill(stats: SummaryStats): void {
   });
 }
 
-// One status summary line for the live map. It replaced a row of status cards
-// that repeated the same counts (ux-review-2026-12-21.md, finding 9).
-function renderLiveSummary(stats: SummaryStats, filtered?: FilterResult): void {
-  const total = filtered ? filtered.total : stats.total_monitors;
-  const discharging = filtered ? filtered.discharging : stats.total_discharging;
-  const recent = filtered ? filtered.recent_48h : stats.total_recent_48h;
-  const offline = filtered ? filtered.offline : stats.total_offline;
-
-  const compactSummary = document.getElementById("live-compact-summary");
-  if (compactSummary) {
-    compactSummary.innerHTML = `
-      <span class="compact-stat"><strong class="status-text-discharging">${discharging.toLocaleString()}</strong> discharging</span>
-      <span class="compact-sep" aria-hidden="true">&middot;</span>
-      <span class="compact-stat"><strong class="status-text-recent">${recent.toLocaleString()}</strong> recent &le;48 h</span>
-      <span class="compact-sep" aria-hidden="true">&middot;</span>
-      <span class="compact-stat"><strong class="status-text-offline">${offline.toLocaleString()}</strong> offline</span>
-      <span class="compact-sep" aria-hidden="true">&middot;</span>
-      <span class="compact-stat">${total.toLocaleString()} of ${stats.total_monitors.toLocaleString()} monitors</span>
-    `;
-  }
+// The status buttons are the summary line, the filter and the key for live status.
+// Each count respects every filter except status, so an unselected status keeps its number.
+function renderStatusCounts(counts: Record<DisplayState, number>): void {
+  document.querySelectorAll<HTMLElement>("[data-status-count]").forEach((el) => {
+    el.textContent = counts[el.dataset.statusCount as DisplayState].toLocaleString();
+  });
 }
 
 function renderCompanyTable(
@@ -1161,182 +1161,65 @@ function renderCompanyTable(
   });
 }
 
-function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null, revisedHtml = ""): void {
-  const body = document.getElementById("legend-body");
+type KeyFilter = { mode: "fault_reason" | "vintage"; value: string };
+
+/** Colour rows of the key. Fault reasons and monitor ages also filter the map. */
+function renderColourKey(
+  mode: MapColorMode,
+  hw: MonitorHardwareSummary | null,
+  revisedHtml: string,
+  activeFilter: string
+): void {
+  const body = document.getElementById("legend-colour-rows");
   if (!body) return;
 
-  const baseFooter = `
-    <div class="legend-row">
-      <span class="legend-dot legend-cluster-dot"></span>
-      <span>Clustered monitors</span>
-      <button
-        type="button"
-        class="explain-btn"
-        data-explain-key="map_clusters"
-        aria-haspopup="dialog"
-        aria-expanded="false"
-        aria-label="Explain Clustered Monitors"
-      >i</button>
-    </div>
-    <div class="legend-model-group">
-      <div class="legend-group-head">
-        <span>Model estimates (72 h)</span>
-        <button type="button" class="explain-btn" data-explain-key="coastal_plume_model" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain model estimates">i</button>
-      </div>
-      <div class="legend-row">
-        <span class="legend-line legend-line-model"></span>
-        <span>River load</span>
-      </div>
-      <div class="legend-row">
-        <span class="legend-dot legend-plume-swatch"></span>
-        <span>Coastal plume</span>
-      </div>
-      <div class="legend-ramp-bar" aria-hidden="true"></div>
-      <div class="legend-ramp-labels"><span>Low</span><span>Relative CSO-hour index</span><span>High</span></div>
-      <div class="legend-group-head">
-        <span>Rainfall at the timeline hour (observed)</span>
-        <button type="button" class="explain-btn" data-explain-key="timeline_rainfall" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain timeline rainfall">i</button>
-      </div>
-      <div class="legend-row legend-rain-row">
-        <span class="legend-rain-swatch legend-rain-1"></span><span class="legend-rain-swatch legend-rain-2"></span><span class="legend-rain-swatch legend-rain-3"></span><span class="legend-rain-swatch legend-rain-4"></span>
-        <span>0.1&ndash;0.5, 0.5&ndash;2, 2&ndash;5, &ge;5 mm/h</span>
-      </div>
-    </div>
-    <div id="legend-path-group" class="${mapInstance?.hasPathToSea() ? "" : "hidden"}">
-      <div class="legend-group-head">
-        <span>Path to the sea (model estimate)</span>
-        <button type="button" class="explain-btn" data-explain-key="river_mouth" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain path to the sea">i</button>
-      </div>
-      <div class="legend-row">
-        <span class="legend-line legend-line-path"></span>
-        <span>River, flows one way</span>
-      </div>
-      <div class="legend-row">
-        <span class="legend-line legend-line-path-tidal"></span>
-        <span>Tidal, moves both ways</span>
-      </div>
-      <div class="legend-row">
-        <span class="legend-dot legend-dot-path"></span>
-        <span>River mouth</span>
-      </div>
-    </div>
-    <div id="legend-protected-group" class="${protectedWatersVisible ? "" : "hidden"}">
-      <div class="legend-group-head">
-        <span>Protected waters (reported)</span>
-      </div>
-      <div class="legend-row">
-        <span class="legend-dot legend-dot-bathing"></span>
-        <span>Bathing water</span>
-      </div>
-      <div class="legend-row">
-        <span class="legend-dot legend-dot-shellfish"></span>
-        <span>Shellfish water</span>
-      </div>
-    </div>
-  `;
+  const dot = (color: string) => `<span class="legend-dot" style="background:${color}"></span>`;
+  const row = (color: string, label: string) =>
+    `<div class="legend-row">${dot(color)}<span>${escapeHtml(label)}</span></div>`;
+  const filterRow = (value: string, color: string, label: string) =>
+    `<button type="button" class="legend-row key-filter" data-key-filter="${escapeHtml(value)}" aria-pressed="${activeFilter === value}">${dot(color)}<span>${escapeHtml(label)}</span></button>`;
+  const note = (text: string) => `<p class="legend-note">${escapeHtml(text)}</p>`;
 
+  let html = "";
   if (mode === "status") {
-    body.innerHTML = `
-      <div class="legend-row">
-        <span class="legend-dot" style="background:var(--red);border:1.5px solid var(--map-active-stroke)"></span>
-        <span>Active discharge</span>
-      </div>
-      <div class="legend-row">
-        <span class="legend-dot" style="background:var(--amber)"></span>
-        <span>Recent &le;48 h</span>
-      </div>
-      <div class="legend-row">
-        <span class="legend-dot" style="background:var(--status-idle)"></span>
-        <span>Not discharging</span>
-      </div>
-      <div class="legend-row">
-        <span class="legend-dot legend-dot-ring" style="border-color:var(--purple)"></span>
-        <span>Offline / no data</span>
-      </div>
-      ${baseFooter}
-    `;
-    return;
+    html = note("Colours match the status buttons above the map (observed).");
+  } else if (mode === "revised") {
+    html = revisedHtml;
+  } else if (mode === "fault_reason") {
+    html =
+      note("Monitors working under 90% of the year, from annual returns (reported). Select a reason to show only those.") +
+      Object.entries(FAULT_REASON_LABELS)
+        .filter(([k]) => k === activeFilter || !hw || hw.fault_reasons_latest.some((r) => r.reason === k))
+        .map(([k, lbl]) => filterRow(k, FAULT_REASON_COLORS[k] ?? "var(--cat-slate-light)", lbl))
+        .join("") +
+      row("var(--cat-slate-dark)", "90% or more, or no fault given");
+  } else if (mode === "vintage") {
+    html =
+      note("Year the monitor started, from annual returns (reported). Select a period to show only those.") +
+      Object.entries(VINTAGE_COHORT_LABELS)
+        .map(([k, lbl]) => filterRow(k, VINTAGE_COHORT_COLORS[k] ?? "var(--cat-slate-dark)", lbl))
+        .join("") +
+      row("var(--cat-slate-dark)", "Unknown or unmatched");
+  } else {
+    const types =
+      hw && hw.sensor_types.length > 0
+        ? hw.sensor_types.slice(0, 8).map((s) => s.sensor_type)
+        : Object.keys(SENSOR_TYPE_LABELS).slice(0, 6);
+    html =
+      note("Disclosed by water companies on request (reported).") +
+      types
+        .map((t) => row(SENSOR_TYPE_COLORS[t] ?? "var(--cat-slate-light)", SENSOR_TYPE_LABELS[t] ?? t))
+        .join("") +
+      row("var(--cat-slate-dark)", "Not disclosed");
   }
 
-  if (mode === "revised") {
-    body.innerHTML = `${revisedHtml}${baseFooter}`;
-    return;
+  // Selecting a row redraws the rows, so put keyboard focus back on the same one.
+  const focused = document.activeElement as HTMLElement | null;
+  const focusedValue = focused && body.contains(focused) ? focused.dataset.keyFilter : undefined;
+  body.innerHTML = html;
+  if (focusedValue) {
+    body.querySelector<HTMLElement>(`[data-key-filter="${CSS.escape(focusedValue)}"]`)?.focus();
   }
-
-  if (mode === "fault_reason") {
-    const rows = Object.entries(FAULT_REASON_LABELS)
-      .filter(([k]) => !hw || hw.fault_reasons_latest.some((r) => r.reason === k))
-      .slice(0, 7)
-      .map(
-        ([k, lbl]) => `
-        <div class="legend-row">
-          <span class="legend-dot" style="background:${FAULT_REASON_COLORS[k] ?? "var(--cat-slate-light)"}"></span>
-          <span>${escapeHtml(lbl)}</span>
-        </div>`
-      )
-      .join("");
-    body.innerHTML = `
-      ${rows}
-      <div class="legend-row">
-        <span class="legend-dot" style="background:var(--cat-slate-dark)"></span>
-        <span>&ge;90% Uptime / No Fault</span>
-      </div>
-      ${baseFooter}
-    `;
-    return;
-  }
-
-  if (mode === "vintage") {
-    const rows = Object.entries(VINTAGE_COHORT_LABELS)
-      .map(
-        ([k, lbl]) => `
-        <div class="legend-row">
-          <span class="legend-dot" style="background:${VINTAGE_COHORT_COLORS[k] ?? "var(--cat-slate-dark)"}"></span>
-          <span>${escapeHtml(lbl)}</span>
-        </div>`
-      )
-      .join("");
-    body.innerHTML = `
-      ${rows}
-      <div class="legend-row">
-        <span class="legend-dot" style="background:var(--cat-slate-dark)"></span>
-        <span>Unknown / Unmatched</span>
-      </div>
-      ${baseFooter}
-    `;
-    return;
-  }
-
-  const sensorRows =
-    hw && hw.sensor_types.length > 0
-      ? hw.sensor_types
-          .slice(0, 8)
-          .map(
-            (s) => `
-          <div class="legend-row">
-            <span class="legend-dot" style="background:${SENSOR_TYPE_COLORS[s.sensor_type] ?? "var(--cat-slate-light)"}"></span>
-            <span>${escapeHtml(SENSOR_TYPE_LABELS[s.sensor_type] ?? s.sensor_type)}</span>
-          </div>`
-          )
-          .join("")
-      : Object.entries(SENSOR_TYPE_LABELS)
-          .slice(0, 6)
-          .map(
-            ([k, lbl]) => `
-          <div class="legend-row">
-            <span class="legend-dot" style="background:${SENSOR_TYPE_COLORS[k] ?? "var(--cat-slate-light)"}"></span>
-            <span>${escapeHtml(lbl)}</span>
-          </div>`
-          )
-          .join("");
-  body.innerHTML = `
-    ${sensorRows}
-    <div class="legend-row">
-      <span class="legend-dot" style="background:var(--cat-slate-dark)"></span>
-      <span>Undisclosed (EIR needed)</span>
-    </div>
-    ${baseFooter}
-  `;
 }
 
 function renderForensicsTab(
@@ -2648,9 +2531,6 @@ async function boot(): Promise<void> {
   const initialTheme = initTheme();
   initPopovers(jumpToMethod);
 
-  // Remove old sidebar receptor/notable usage cleanly; Overview now renders both
-  const widescreenMq = window.matchMedia("(min-width: 1280px)");
-
   const initHeaderMenus = () => {
     const bindMenu = (btnId: string, menuId: string) => {
       const btn = document.getElementById(btnId) as HTMLButtonElement | null;
@@ -2690,62 +2570,117 @@ async function boot(): Promise<void> {
   };
   initHeaderMenus();
 
-  const initLiveDrawerControls = () => {
+  // Desktop: filters sit above the map, the key floats on it and the lists open beside it.
+  // Phone and tablet: the same three elements become bottom sheets, one at a time.
+  const initLivePanels = () => {
     const liveShell = document.getElementById("live-shell");
-    const toggleBtn = document.getElementById("toggle-live-panel") as HTMLButtonElement | null;
-    const toggleLbl = document.getElementById("toggle-live-panel-label");
-    const collapseBtn = document.getElementById("collapse-live-panel-btn") as HTMLButtonElement | null;
+    const listsBtn = document.getElementById("toggle-live-panel") as HTMLButtonElement | null;
 
-    const applyPanelOpen = (open: boolean, persist = true) => {
+    const applyListsOpen = (open: boolean, persist = true) => {
       liveShell?.classList.toggle("is-panel-collapsed", !open);
-      toggleBtn?.setAttribute("aria-expanded", String(open));
-      if (toggleLbl) toggleLbl.textContent = open ? "Hide panel" : "Show panel";
+      listsBtn?.setAttribute("aria-expanded", String(open));
       if (persist) {
         try {
-          localStorage.setItem("csodata-live-panel-open", open ? "1" : "0");
+          localStorage.setItem("csodata-live-lists-open", open ? "1" : "0");
         } catch {
           // ignore storage restrictions
         }
       }
       requestAnimationFrame(() => mapInstance?.resize());
     };
-
-    let panelOpen = false;
+    let listsOpen = false;
     try {
-      const stored = localStorage.getItem("csodata-live-panel-open");
-      if (stored !== null) panelOpen = stored === "1";
+      listsOpen = localStorage.getItem("csodata-live-lists-open") === "1";
     } catch {
       // ignore storage restrictions
     }
-    applyPanelOpen(panelOpen, false);
-
-    toggleBtn?.addEventListener("click", () => {
-      const currentlyOpen = !liveShell?.classList.contains("is-panel-collapsed");
-      applyPanelOpen(!currentlyOpen, true);
+    applyListsOpen(listsOpen, false);
+    listsBtn?.addEventListener("click", () => {
+      applyListsOpen(liveShell?.classList.contains("is-panel-collapsed") ?? true);
     });
-    collapseBtn?.addEventListener("click", () => applyPanelOpen(false, true));
 
-    const setSubtab = (subtab: "filters" | "companies" | "basins") => {
+    const sheetButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-open-sheet]"));
+    let openBtn: HTMLButtonElement | null = null;
+    const setSheet = (next: HTMLButtonElement | null, returnFocus = false) => {
+      const prev = openBtn;
+      openBtn = next;
+      for (const b of sheetButtons) {
+        const on = b === next;
+        b.setAttribute("aria-expanded", String(on));
+        document.getElementById(b.getAttribute("aria-controls") ?? "")?.classList.toggle("is-sheet-open", on);
+      }
+      if (next) {
+        if (!document.getElementById("drawer")?.classList.contains("hidden")) closeDrawer();
+        document.getElementById(next.getAttribute("aria-controls") ?? "")?.focus({ preventScroll: true });
+      } else if (returnFocus) {
+        prev?.focus();
+      }
+    };
+    closeLiveSheetFn = () => {
+      if (openBtn) setSheet(null);
+    };
+    sheetButtons.forEach((b) => b.addEventListener("click", () => setSheet(openBtn === b ? null : b, true)));
+    document.querySelectorAll<HTMLButtonElement>("[data-close-sheet]").forEach((b) =>
+      b.addEventListener("click", () => {
+        if (openBtn) {
+          setSheet(null, true);
+        } else {
+          applyListsOpen(false);
+          listsBtn?.focus();
+        }
+      })
+    );
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && !ev.defaultPrevented && openBtn) setSheet(null, true);
+    });
+    // Same width as the compact layout in style.css.
+    window.matchMedia("(max-width: 1099px)").addEventListener("change", () => setSheet(null));
+
+    const setSubtab = (subtab: "companies" | "basins") => {
       document.querySelectorAll<HTMLButtonElement>("[data-live-subtab]").forEach((b) => {
         const act = b.dataset.liveSubtab === subtab;
         b.classList.toggle("active", act);
         b.setAttribute("aria-selected", String(act));
       });
-      (["filters", "companies", "basins"] as const).forEach((name) => {
-        const p = document.getElementById(`live-subpanel-${name}`);
-        if (p) p.classList.toggle("active", name === subtab);
+      (["companies", "basins"] as const).forEach((name) => {
+        document.getElementById(`live-subpanel-${name}`)?.classList.toggle("active", name === subtab);
       });
     };
     setLiveSubtabFn = setSubtab;
-
     document.querySelectorAll<HTMLButtonElement>("[data-live-subtab]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const sub = btn.dataset.liveSubtab as "filters" | "companies" | "basins" | undefined;
-        if (sub) setSubtab(sub);
-      });
+      btn.addEventListener("click", () => setSubtab(btn.dataset.liveSubtab === "basins" ? "basins" : "companies"));
+    });
+
+    const legendEl = document.getElementById("map-legend");
+    const legendToggleBtn = document.getElementById("toggle-legend");
+    const applyKeyMinimized = (min: boolean) => {
+      legendEl?.classList.toggle("is-minimized", min);
+      legendToggleBtn?.setAttribute("aria-expanded", String(!min));
+      const caret = legendToggleBtn?.querySelector(".dock-caret");
+      if (caret) caret.textContent = min ? "+" : "−";
+    };
+    let keyMin = false;
+    try {
+      keyMin = localStorage.getItem("csodata-key-min") === "1";
+    } catch {
+      // ignore storage restrictions
+    }
+    applyKeyMinimized(keyMin);
+    legendToggleBtn?.addEventListener("click", () => {
+      if (openBtn) {
+        setSheet(null, true);
+        return;
+      }
+      keyMin = !keyMin;
+      applyKeyMinimized(keyMin);
+      try {
+        localStorage.setItem("csodata-key-min", keyMin ? "1" : "0");
+      } catch {
+        // ignore storage restrictions
+      }
     });
   };
-  initLiveDrawerControls();
+  initLivePanels();
 
   document.getElementById("brand-home-link")?.addEventListener("click", (ev) => {
     ev.preventDefault();
@@ -2893,11 +2828,6 @@ async function boot(): Promise<void> {
         citeBtn
       );
     }
-  });
-
-  widescreenMq.addEventListener("change", (ev) => {
-    mapInstance?.setCooperativeGestures(!ev.matches);
-    requestAnimationFrame(() => mapInstance?.resize());
   });
 
   document.addEventListener("keydown", (e) => {
@@ -3468,6 +3398,13 @@ async function boot(): Promise<void> {
 
   // ── Site-wide search (header and Overview hero) ──
   const openSearchResult = (r: GlobalResult) => {
+    if (activeTab === "live" && showResultOnMapFn) {
+      showResultOnMapFn(r);
+      return;
+    }
+    openResultPage(r);
+  };
+  const openResultPage = (r: GlobalResult) => {
     if (r.type === "entity") {
       const qs = new URLSearchParams();
       if (r.kind !== "constituency") qs.set("kind", r.kind);
@@ -3524,13 +3461,15 @@ async function boot(): Promise<void> {
   ensureOutfallsFn = ensureOutfalls;
 
   const ensureLiveMapLoaded = (): Promise<void> => {
-    if (liveMapLoadPromise) return liveMapLoadPromise;
+    if (liveMapLoadPromise) {
+      void liveMapLoadPromise.then(() => consumeLivePendingFn?.());
+      return liveMapLoadPromise;
+    }
     liveMapLoadPromise = (async () => {
       const map = new ObservatoryMap(
         "map",
         renderDrawer,
         initialTheme,
-        !widescreenMq.matches,
         renderReachDrawer,
         initialRoute.live.camera,
         (cam) => {
@@ -3554,7 +3493,6 @@ async function boot(): Promise<void> {
         latestSnapshotIso = stats.generated_at_utc;
 
         map.setData(geo);
-        placeSearchIndex.build(geo, loadedProtectedWaters, loadedRivers, null);
         loadingOverlay?.classList.add("hidden");
 
     const select = document.getElementById("company-filter") as HTMLSelectElement;
@@ -3577,39 +3515,7 @@ async function boot(): Promise<void> {
       downloadOutfallsCsv(`storm-overflow-monitors-${stamp}.csv`, map.getFilteredFeatures());
     });
     const openFiltersBtn = document.getElementById("open-filters-btn") as HTMLButtonElement | null;
-    const closeFiltersBtn = document.getElementById("close-filters-btn") as HTMLButtonElement | null;
-    const filterBarEl = document.getElementById("live-filter-bar");
-    const filterBackdropEl = document.getElementById("filter-sheet-backdrop");
-
-    const setFilterSheetOpen = (open: boolean) => {
-      if (!filterBarEl) return;
-      filterBarEl.classList.toggle("is-sheet-open", open);
-      filterBackdropEl?.classList.toggle("hidden", !open);
-      openFiltersBtn?.setAttribute("aria-expanded", String(open));
-      if (open) {
-        closeFiltersBtn?.focus();
-      } else if (document.activeElement && filterBarEl.contains(document.activeElement)) {
-        openFiltersBtn?.focus();
-      }
-    };
-    openFiltersBtn?.addEventListener("click", () => {
-      const isOpen = filterBarEl?.classList.contains("is-sheet-open") ?? false;
-      setFilterSheetOpen(!isOpen);
-    });
-    closeFiltersBtn?.addEventListener("click", () => setFilterSheetOpen(false));
-    filterBackdropEl?.addEventListener("click", () => setFilterSheetOpen(false));
-    document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape" && filterBarEl?.classList.contains("is-sheet-open")) {
-        setFilterSheetOpen(false);
-      }
-    });
-    widescreenMq.addEventListener("change", () => {
-      if (widescreenMq.matches) {
-        setFilterSheetOpen(false);
-      }
-      map.resize();
-    });
-    const searchInput = document.getElementById("search-box") as HTMLInputElement;
+    const clearKeyFilterBtn = document.getElementById("clear-key-filter") as HTMLButtonElement | null;
     const nameFilterInput = document.getElementById("name-filter") as HTMLInputElement | null;
     nameFilterInput?.addEventListener("input", () => {
       activeQuery = nameFilterInput.value;
@@ -3642,7 +3548,7 @@ async function boot(): Promise<void> {
           upRange.max = "72";
           upRange.value = String(coastalScope.maxHours);
           upLbl.textContent = "Travel ≤";
-          upVal.textContent = `${coastalScope.maxHours}h`;
+          upVal.textContent = `${coastalScope.maxHours} h`;
         } else if (isKm) {
           upRange.min = "1";
           upRange.max = "150";
@@ -3659,10 +3565,12 @@ async function boot(): Promise<void> {
 
     const drawMapLegend = () => {
       const { shown, total } = map.revisedCounts();
-      renderMapLegend(
+      const keyFilter = activeColorMode === "fault_reason" ? activeFaultReason : activeVintageCohort;
+      renderColourKey(
         activeColorMode,
         hwSummaryData,
-        revisionLegendHtml(loadedRevisions, revisionPeriod, shown, total)
+        revisionLegendHtml(loadedRevisions, revisionPeriod, shown, total),
+        keyFilter
       );
     };
 
@@ -3692,21 +3600,35 @@ async function boot(): Promise<void> {
         coastalScope.enabled ||
         highSpillerOnly;
 
-      renderLiveSummary(stats, res);
-      filterCountEl.textContent = `Showing ${res.total.toLocaleString()} of ${stats.total_monitors.toLocaleString()} monitors`;
+      renderStatusCounts(res.byStatus);
+      const all = stats.total_monitors.toLocaleString();
+      filterCountEl.textContent = isFiltered
+        ? `${res.total.toLocaleString()} of ${all} monitors`
+        : `${all} monitors`;
+      // A filter chosen in the key, or by a link, is named here so it can be seen and removed.
+      const keyFilterLabel =
+        activeFaultReason !== "all"
+          ? `Fault: ${FAULT_REASON_LABELS[activeFaultReason] ?? activeFaultReason}`
+          : activeVintageCohort !== "all"
+            ? `Monitor age: ${VINTAGE_COHORT_LABELS[activeVintageCohort] ?? activeVintageCohort}`
+            : "";
+      if (clearKeyFilterBtn) {
+        clearKeyFilterBtn.classList.toggle("hidden", !keyFilterLabel);
+        clearKeyFilterBtn.textContent = `${keyFilterLabel} ×`;
+        clearKeyFilterBtn.setAttribute("aria-label", `Remove filter, ${keyFilterLabel}`);
+      }
       if (openFiltersBtn) {
-        const sheetActiveCount =
-          (activeCompany !== "all" ? 1 : 0) +
-          (activeReceptor !== "all" ? 1 : 0) +
-          (activeFaultReason !== "all" ? 1 : 0) +
-          (activeVintageCohort !== "all" ? 1 : 0) +
-          (activeStatuses.size !== ALL_STATUSES.length ? 1 : 0) +
-          (dryDayOnly ? 1 : 0) +
-          (coastalScope.enabled ? 1 : 0) +
-          (highSpillerOnly ? 1 : 0);
-        openFiltersBtn.textContent =
-          sheetActiveCount > 0 ? `Filters (${sheetActiveCount} active)` : "Filters";
-        openFiltersBtn.classList.toggle("has-active", sheetActiveCount > 0);
+        const n = [
+          activeCompany !== "all",
+          activeReceptor !== "all",
+          activeQuery.trim().length > 0,
+          dryDayOnly,
+          coastalScope.enabled,
+          highSpillerOnly,
+          Boolean(keyFilterLabel),
+        ].filter(Boolean).length;
+        openFiltersBtn.textContent = n > 0 ? `Filter (${n})` : "Filter";
+        openFiltersBtn.classList.toggle("has-active", n > 0);
       }
       if (scopeHint && coastalScope.enabled) {
         if (coastalScope.mode === "direct") {
@@ -3714,7 +3636,7 @@ async function boot(): Promise<void> {
         } else {
           const limTxt =
             coastalScope.mode === "upstream_hours"
-              ? `≤${coastalScope.maxHours}h travel`
+              ? `≤${coastalScope.maxHours} h travel`
               : coastalScope.mode === "upstream_km"
                 ? `≤${coastalScope.maxKm} km river`
                 : "full basin";
@@ -3731,24 +3653,13 @@ async function boot(): Promise<void> {
       activeCompany = company;
       select.value = company;
       update(true);
-      if (!widescreenMq.matches) {
-        document.getElementById("map")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }
     };
 
+    // With every status shown, no button is pressed: pressing one shows only that status.
     const syncStatusChips = () => {
-      const allBtn = document.getElementById("status-all");
-      if (allBtn) {
-        const allOn = activeStatuses.size === ALL_STATUSES.length;
-        const someOn = activeStatuses.size > 0 && !allOn;
-        allBtn.classList.toggle("active", allOn);
-        allBtn.classList.toggle("mixed", someOn);
-        allBtn.setAttribute("aria-pressed", allOn ? "true" : someOn ? "mixed" : "false");
-      }
-      document.querySelectorAll<HTMLButtonElement>("#status-pills .chip[data-status]").forEach((p) => {
-        const s = p.dataset.status;
-        if (!s || s === "all") return;
-        const on = activeStatuses.has(s as DisplayState);
+      const allOn = activeStatuses.size === ALL_STATUSES.length;
+      document.querySelectorAll<HTMLButtonElement>("#status-pills [data-status]").forEach((p) => {
+        const on = !allOn && activeStatuses.has(p.dataset.status as DisplayState);
         p.classList.toggle("active", on);
         p.setAttribute("aria-pressed", String(on));
       });
@@ -3757,11 +3668,10 @@ async function boot(): Promise<void> {
     const setColorModeUi = (mode: MapColorMode) => {
       activeColorMode = mode;
       map.setColorMode(mode);
-      document.querySelectorAll<HTMLButtonElement>("#map-color-mode .seg-btn").forEach((b) => {
-        const act = b.dataset.colorMode === mode;
-        b.classList.toggle("active", act);
-        b.setAttribute("aria-checked", String(act));
-      });
+      const modeSelect = document.getElementById("map-color-mode") as HTMLSelectElement | null;
+      if (modeSelect) modeSelect.value = mode;
+      // Status dots would no longer match the map, so they show only in status colours.
+      document.getElementById("status-pills")?.classList.toggle("is-not-key", mode !== "status");
       document.getElementById("revision-period-row")?.classList.toggle("hidden", mode !== "revised");
       document.querySelectorAll<HTMLButtonElement>("#revision-period .seg-btn").forEach((b) => {
         const act = b.dataset.period === revisionPeriod;
@@ -3800,13 +3710,12 @@ async function boot(): Promise<void> {
       highSpillerOnly = false;
       select.value = "all";
       receptorSelect.value = "all";
-      searchInput.value = "";
       if (nameFilterInput) nameFilterInput.value = "";
       map.clearSearchPin();
       document.getElementById("nearby-summary-pill")?.classList.add("hidden");
       syncStatusChips();
       syncScopePanelUi();
-      setColorModeUi("status");
+      drawMapLegend();
       ["toggle-dry-day", "toggle-coastal", "toggle-high-spiller"].forEach((id) => {
         const el = document.getElementById(id);
         el?.classList.remove("active");
@@ -3825,6 +3734,10 @@ async function boot(): Promise<void> {
       setColorModeUi(activeColorMode);
       const syncFlagBtn = (id: string, on: boolean) => {
         const el = document.getElementById(id);
+        if (el instanceof HTMLInputElement) {
+          el.checked = on;
+          return;
+        }
         el?.classList.toggle("active", on);
         el?.setAttribute("aria-pressed", String(on));
       };
@@ -3843,26 +3756,8 @@ async function boot(): Promise<void> {
     };
 
     const syncClusterUi = () => {
-      const clusterToggleBtn = document.getElementById("toggle-cluster");
-      const clusterToggleLabel = document.getElementById("toggle-cluster-label");
-      const clusterControls = document.getElementById("cluster-controls");
-      const clusterRadiusInput = document.getElementById("cluster-radius") as HTMLInputElement | null;
-      const clusterRadiusVal = document.getElementById("cluster-radius-val");
-      const clusterMaxZoomSelect = document.getElementById("cluster-max-zoom") as HTMLSelectElement | null;
-
-      clusterToggleBtn?.classList.toggle("active", clusterEnabled);
-      clusterToggleBtn?.setAttribute("aria-pressed", String(clusterEnabled));
-      if (clusterToggleLabel) clusterToggleLabel.textContent = clusterEnabled ? "On" : "Off";
-      clusterControls?.classList.toggle("is-disabled", !clusterEnabled);
-      if (clusterRadiusInput) {
-        clusterRadiusInput.disabled = !clusterEnabled;
-        clusterRadiusInput.value = String(clusterRadius);
-      }
-      if (clusterRadiusVal) clusterRadiusVal.textContent = `${clusterRadius}px`;
-      if (clusterMaxZoomSelect) {
-        clusterMaxZoomSelect.disabled = !clusterEnabled;
-        clusterMaxZoomSelect.value = String(clusterMaxZoom);
-      }
+      const clusterToggle = document.getElementById("toggle-cluster") as HTMLInputElement | null;
+      if (clusterToggle) clusterToggle.checked = clusterEnabled;
       map.setClusterConfig({
         enabled: clusterEnabled,
         radius: clusterRadius,
@@ -3871,14 +3766,15 @@ async function boot(): Promise<void> {
     };
 
     const syncTracerUi = () => {
-      document.querySelectorAll<HTMLButtonElement>("#tracer-mode-pills .seg-btn").forEach((b) => {
-        const act = b.dataset.tracer === currentTracerMode;
-        b.classList.toggle("active", act);
-        b.setAttribute("aria-checked", String(act));
-      });
-      const cumBtn = document.getElementById("toggle-cumulative");
-      cumBtn?.classList.toggle("active", cumulativeMode);
-      cumBtn?.setAttribute("aria-pressed", String(cumulativeMode));
+      const tracerSelect = document.getElementById("tracer-mode") as HTMLSelectElement | null;
+      if (tracerSelect) tracerSelect.value = currentTracerMode;
+      const cumulativeBox = document.getElementById("toggle-cumulative") as HTMLInputElement | null;
+      if (cumulativeBox) cumulativeBox.checked = cumulativeMode;
+      document
+        .getElementById("time-scrubber")
+        ?.classList.toggle("is-annual", currentTracerMode === "annual_2025");
+      const windowEl = document.getElementById("key-model-window");
+      if (windowEl) windowEl.textContent = currentTracerMode === "annual_2025" ? "2025, full year" : "Last 72 h";
     };
 
     applyMonitorViewFn = (opts) => {
@@ -3894,15 +3790,35 @@ async function boot(): Promise<void> {
       });
     };
 
-    document.querySelectorAll<HTMLButtonElement>("#map-color-mode .seg-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const mode = (btn.dataset.colorMode as MapColorMode) ?? "status";
-        if (mode !== "fault_reason") activeFaultReason = "all";
-        if (mode !== "vintage") activeVintageCohort = "all";
-        setColorModeUi(mode);
-        update(false);
-        scheduleUrlSync(true);
-      });
+    const colorModeSelect = document.getElementById("map-color-mode") as HTMLSelectElement | null;
+    colorModeSelect?.addEventListener("change", () => {
+      const mode = colorModeSelect.value as MapColorMode;
+      if (mode !== "fault_reason") activeFaultReason = "all";
+      if (mode !== "vintage") activeVintageCohort = "all";
+      setColorModeUi(mode);
+      update(false);
+      scheduleUrlSync(true);
+    });
+
+    const setKeyFilter = ({ mode, value }: KeyFilter) => {
+      if (mode === "fault_reason") activeFaultReason = activeFaultReason === value ? "all" : value;
+      else activeVintageCohort = activeVintageCohort === value ? "all" : value;
+      update(false);
+      drawMapLegend();
+      scheduleUrlSync(true);
+    };
+    document.getElementById("legend-colour-rows")?.addEventListener("click", (ev) => {
+      const value = (ev.target as HTMLElement).closest<HTMLElement>("[data-key-filter]")?.dataset.keyFilter;
+      if (value && (activeColorMode === "fault_reason" || activeColorMode === "vintage")) {
+        setKeyFilter({ mode: activeColorMode, value });
+      }
+    });
+    clearKeyFilterBtn?.addEventListener("click", () => {
+      activeFaultReason = "all";
+      activeVintageCohort = "all";
+      update(false);
+      drawMapLegend();
+      scheduleUrlSync(true);
     });
 
     select.addEventListener("change", () => {
@@ -3915,23 +3831,16 @@ async function boot(): Promise<void> {
       update(false);
       scheduleUrlSync(true);
     });
-    document.querySelectorAll<HTMLButtonElement>("#status-pills .chip[data-status]").forEach((pill) => {
+    document.querySelectorAll<HTMLButtonElement>("#status-pills [data-status]").forEach((pill) => {
       pill.addEventListener("click", () => {
-        const s = pill.dataset.status;
-        if (!s) return;
-        if (s === "all") {
-          if (activeStatuses.size === ALL_STATUSES.length) {
-            activeStatuses.clear();
-          } else {
-            activeStatuses = new Set(ALL_STATUSES);
-          }
+        const st = pill.dataset.status as DisplayState;
+        if (activeStatuses.size === ALL_STATUSES.length) {
+          activeStatuses = new Set([st]);
+        } else if (activeStatuses.has(st)) {
+          activeStatuses.delete(st);
+          if (activeStatuses.size === 0) activeStatuses = new Set(ALL_STATUSES);
         } else {
-          const st = s as DisplayState;
-          if (activeStatuses.has(st)) {
-            activeStatuses.delete(st);
-          } else {
-            activeStatuses.add(st);
-          }
+          activeStatuses.add(st);
         }
         syncStatusChips();
         update();
@@ -3971,7 +3880,7 @@ async function boot(): Promise<void> {
       const v = Number(upRange.value);
       if (coastalScope.mode === "upstream_hours") {
         coastalScope.maxHours = v;
-        if (upVal) upVal.textContent = `${v}h`;
+        if (upVal) upVal.textContent = `${v} h`;
       } else if (coastalScope.mode === "upstream_km") {
         coastalScope.maxKm = v;
         if (upVal) upVal.textContent = `${v} km`;
@@ -3994,22 +3903,18 @@ async function boot(): Promise<void> {
         frameIdx: currentFrameIdx,
       });
     };
-    const wireLayerChip = (id: string, get: () => boolean, set: (v: boolean) => void) => {
-      const btn = document.getElementById(id);
-      btn?.addEventListener("click", () => {
-        const next = !get();
-        set(next);
-        btn.classList.toggle("active", next);
-        btn.setAttribute("aria-pressed", String(next));
-        // Turning on a model layer shows the model view it belongs to.
-        if (next && mapMode === "observed") setMapModeFn?.("model");
-        else syncTransport();
+    const wireLayerBox = (id: string, set: (v: boolean) => void) => {
+      const box = document.getElementById(id) as HTMLInputElement | null;
+      box?.addEventListener("change", () => {
+        set(box.checked);
+        syncTransport();
         scheduleUrlSync(true);
       });
     };
     // Map mode: observed monitors, or the model spread estimate with its timeline.
     const mapDockEl = document.getElementById("map-dock");
     const mapLegendEl = document.getElementById("map-legend");
+    const mapLayoutEl = document.getElementById("map-layout");
     const syncMapModeUi = () => {
       document.querySelectorAll<HTMLButtonElement>("#map-mode-switch .seg-btn").forEach((b) => {
         const on = b.dataset.mapMode === mapMode;
@@ -4018,6 +3923,7 @@ async function boot(): Promise<void> {
       });
       mapDockEl?.classList.toggle("is-observed-mode", mapMode === "observed");
       mapLegendEl?.classList.toggle("is-observed-mode", mapMode === "observed");
+      mapLayoutEl?.classList.toggle("has-timeline", mapMode === "model");
       syncTimelineRainFn?.();
     };
     const setMapMode = (next: MapMode) => {
@@ -4034,9 +3940,9 @@ async function boot(): Promise<void> {
     });
     syncMapModeUi();
 
-    wireLayerChip("toggle-rivers", () => showRivers, (v) => (showRivers = v));
-    wireLayerChip("toggle-plumes", () => showPlumes, (v) => (showPlumes = v));
-    wireLayerChip("toggle-puff-rings", () => showPuffRings, (v) => (showPuffRings = v));
+    wireLayerBox("toggle-rivers", (v) => (showRivers = v));
+    wireLayerBox("toggle-plumes", (v) => (showPlumes = v));
+    wireLayerBox("toggle-puff-rings", (v) => (showPuffRings = v));
 
     // Protected waters (Bathing & Shellfish sites) layer
     const ensureProtectedWatersLoaded = async (): Promise<void> => {
@@ -4047,33 +3953,26 @@ async function boot(): Promise<void> {
         const fc: ProtectedWatersGeoJSON = await res.json();
         loadedProtectedWaters = fc;
         map.setProtectedWatersData(fc);
-        placeSearchIndex.build(loadedOutfalls, fc, loadedRivers, null);
       } catch {
         // ignore offline fetch failure
       }
     };
     const syncProtectedWatersLayer = async () => {
       protectedWatersVisible = showProtectedWaters;
-      const btn = document.getElementById("toggle-protected-waters");
-      btn?.classList.toggle("active", showProtectedWaters);
-      btn?.setAttribute("aria-pressed", String(showProtectedWaters));
+      const box = document.getElementById("toggle-protected-waters") as HTMLInputElement | null;
+      if (box) box.checked = showProtectedWaters;
       document.getElementById("legend-protected-group")?.classList.toggle("hidden", !showProtectedWaters);
       if (showProtectedWaters) {
         await ensureProtectedWatersLoaded();
       }
       map.setShowProtectedWaters(showProtectedWaters);
     };
-    document.getElementById("toggle-protected-waters")?.addEventListener("click", () => {
+    document.getElementById("toggle-protected-waters")?.addEventListener("change", () => {
       showProtectedWaters = !showProtectedWaters;
       void syncProtectedWatersLayer();
       scheduleUrlSync(true);
     });
-    if (showProtectedWaters) {
-      void syncProtectedWatersLayer();
-    } else {
-      // Preload in background for place search
-      void ensureProtectedWatersLoaded();
-    }
+    if (showProtectedWaters) void syncProtectedWatersLayer();
 
     // Synchronised 72h rainfall grid layer
     const ensureRainfallTimelineLoaded = async (): Promise<void> => {
@@ -4089,9 +3988,8 @@ async function boot(): Promise<void> {
       }
     };
     const syncTimelineRainLayer = async () => {
-      const btn = document.getElementById("toggle-timeline-rain");
-      btn?.classList.toggle("active", showTimelineRain);
-      btn?.setAttribute("aria-pressed", String(showTimelineRain));
+      const box = document.getElementById("toggle-timeline-rain") as HTMLInputElement | null;
+      if (box) box.checked = showTimelineRain;
       if (showTimelineRain) {
         await ensureRainfallTimelineLoaded();
       }
@@ -4099,135 +3997,73 @@ async function boot(): Promise<void> {
       map.setShowTimelineRain(showTimelineRain && mapMode === "model");
     };
     syncTimelineRainFn = () => void syncTimelineRainLayer();
-    document.getElementById("toggle-timeline-rain")?.addEventListener("click", () => {
+    document.getElementById("toggle-timeline-rain")?.addEventListener("change", () => {
       showTimelineRain = !showTimelineRain;
       void syncTimelineRainLayer();
       scheduleUrlSync(true);
     });
     void syncTimelineRainLayer();
 
-    // Accessible place / postcode combobox + Locate me + 3 km nearby summary
-    const searchList = document.getElementById("place-search-list");
+    // Header search results and "Locate me", with a summary of what is nearby
     const nearbyPill = document.getElementById("nearby-summary-pill");
     const locateBtn = document.getElementById("locate-me-btn");
-    let currentSuggestions: SearchSuggestion[] = [];
-    let highlightedIdx = -1;
-    let externalSearchTimer: number | null = null;
+    if (locateBtn) map.addButtonControl(locateBtn);
+
+    const showPill = (html: string, page?: { label: string; open: () => void }) => {
+      if (!nearbyPill) return;
+      nearbyPill.innerHTML = `${html}
+        <span class="nearby-actions">
+          ${page ? `<button type="button" class="btn-ghost btn-sm" id="nearby-open-page">${escapeHtml(page.label)}</button>` : ""}
+          <button type="button" class="btn-ghost btn-sm" id="clear-search-pin">Clear</button>
+        </span>`;
+      nearbyPill.classList.remove("hidden");
+      document.getElementById("nearby-open-page")?.addEventListener("click", () => page?.open());
+      document.getElementById("clear-search-pin")?.addEventListener("click", () => {
+        map.clearSearchPin();
+        nearbyPill.classList.add("hidden");
+      });
+    };
 
     const showNearbyFor = (lat: number, lon: number, label: string, zoom = 12) => {
       map.flyToPoint(lon, lat, zoom);
       map.setSearchPin(lat, lon, label);
-      if (nearbyPill && loadedOutfalls) {
-        const summary = computeNearbySummary(lat, lon, label, loadedOutfalls.features, 3.0);
-        nearbyPill.innerHTML =
-          formatNearbyHtml(summary) +
-          `<button type="button" class="btn-ghost btn-xs" id="clear-search-pin">Clear</button>`;
-        nearbyPill.classList.remove("hidden");
-        document.getElementById("clear-search-pin")?.addEventListener("click", () => {
-          map.clearSearchPin();
-          nearbyPill.classList.add("hidden");
-        });
+      if (loadedOutfalls) {
+        showPill(formatNearbyHtml(computeNearbySummary(lat, lon, label, loadedOutfalls.features, 3.0)));
       }
     };
 
-    const closeSuggestions = () => {
-      searchList?.classList.add("hidden");
-      searchInput.setAttribute("aria-expanded", "false");
-      highlightedIdx = -1;
-    };
-
-    const selectSuggestion = (item: SearchSuggestion) => {
-      closeSuggestions();
-      if (item.kind === "outfall" && item.outfallUid) {
-        searchInput.value = item.label.split(" (")[0];
-        update(false);
-        map.focusOutfall(item.outfallUid, true);
-      } else if (item.kind === "company" && item.companySlug) {
-        searchInput.value = "";
-        setCompany(item.companySlug);
-      } else if (item.lat !== undefined && item.lon !== undefined) {
-        searchInput.value = item.label;
-        update(false);
-        showNearbyFor(item.lat, item.lon, item.label, item.kind === "constituency" ? 10.5 : 12);
+    showResultOnMapFn = (r) => {
+      closeLiveSheetFn?.();
+      closeDrawer();
+      if (r.type === "location") {
+        showNearbyFor(r.lat, r.lon, r.label);
+      } else if (r.type === "company") {
+        setCompany(r.company);
+        map.clearSearchPin();
+        nearbyPill?.classList.add("hidden");
+      } else if (r.type === "monitor") {
+        // Keep the current filters unless they hide this monitor.
+        if (map.getFilteredFeatures().some((f) => f.properties.u === r.uid)) map.focusOutfall(r.uid, true);
+        else inspectOutfall(r.uid);
+      } else {
+        const entity = loadedEntityIndex?.entities[r.kind]?.find((e) => e.slug === r.slug);
+        if (!entity) {
+          openResultPage(r);
+          return;
+        }
+        // The place's own counts, as on its page. A 3 km circle round the middle of a harbour,
+        // river or constituency would leave out most of its monitors.
+        map.clearSearchPin();
+        map.fitToBounds(entity.bbox);
+        showPill(
+          `<div class="nearby-counts"><strong>${escapeHtml(entity.name)}</strong> &middot;
+            <strong>${entity.assets.toLocaleString()}</strong> ${entity.assets === 1 ? "monitor" : "monitors"}
+            (${entity.discharging.toLocaleString()} discharging, ${entity.recent_48h.toLocaleString()} recent &le;48 h, ${entity.offline.toLocaleString()} offline)</div>`,
+          { label: "Open place page", open: () => openResultPage(r) }
+        );
       }
       scheduleUrlSync(true);
     };
-
-    const renderSuggestions = (items: SearchSuggestion[]) => {
-      currentSuggestions = items;
-      highlightedIdx = -1;
-      if (!searchList) return;
-      if (items.length === 0) {
-        closeSuggestions();
-        return;
-      }
-      searchList.innerHTML = items
-        .map(
-          (item, i) => `
-          <li class="place-search-opt" role="option" id="ps-opt-${i}" aria-selected="false" data-idx="${i}">
-            <span>${escapeHtml(item.label)}</span>
-            <span class="place-search-kind">${escapeHtml(item.kindLabel)}</span>
-          </li>`
-        )
-        .join("");
-      searchList.classList.remove("hidden");
-      searchInput.setAttribute("aria-expanded", "true");
-      searchList.querySelectorAll<HTMLLIElement>(".place-search-opt").forEach((li) => {
-        li.addEventListener("mousedown", (e) => {
-          e.preventDefault();
-          const idx = Number(li.dataset.idx);
-          const item = currentSuggestions[idx];
-          if (item) selectSuggestion(item);
-        });
-      });
-    };
-
-    // The map search finds places and monitors to fly to. It no longer filters
-    // monitors by name as you type: that is the "Monitor name or ID" filter.
-    searchInput.addEventListener("input", () => {
-      const q = searchInput.value;
-      if (q.trim().length < 2) {
-        closeSuggestions();
-        return;
-      }
-      const local = placeSearchIndex.searchLocal(q, 8);
-      renderSuggestions(local);
-      if (externalSearchTimer !== null) window.clearTimeout(externalSearchTimer);
-      externalSearchTimer = window.setTimeout(async () => {
-        const ext = await placeSearchIndex.lookupExternal(q);
-        if (searchInput.value === q && ext.length > 0) {
-          const merged = [...ext, ...placeSearchIndex.searchLocal(q, 6)].slice(0, 10);
-          renderSuggestions(merged);
-        }
-      }, 240);
-    });
-
-    searchInput.addEventListener("keydown", (e) => {
-      if (!currentSuggestions.length || searchList?.classList.contains("hidden")) return;
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        highlightedIdx = (highlightedIdx + 1) % currentSuggestions.length;
-      } else if (e.key === "ArrowUp") {
-        e.preventDefault();
-        highlightedIdx = (highlightedIdx - 1 + currentSuggestions.length) % currentSuggestions.length;
-      } else if (e.key === "Enter" && highlightedIdx >= 0) {
-        e.preventDefault();
-        selectSuggestion(currentSuggestions[highlightedIdx]);
-        return;
-      } else if (e.key === "Escape") {
-        closeSuggestions();
-        return;
-      } else {
-        return;
-      }
-      searchList?.querySelectorAll<HTMLLIElement>(".place-search-opt").forEach((li, i) => {
-        li.setAttribute("aria-selected", String(i === highlightedIdx));
-      });
-    });
-
-    searchInput.addEventListener("blur", () => {
-      window.setTimeout(closeSuggestions, 150);
-    });
 
     locateBtn?.addEventListener("click", () => {
       if (!navigator.geolocation) {
@@ -4262,25 +4098,9 @@ async function boot(): Promise<void> {
       scheduleUrlSync(true);
     });
 
-    // Live clustering controls
-    const clusterToggleBtn = document.getElementById("toggle-cluster");
-    const clusterRadiusInput = document.getElementById("cluster-radius") as HTMLInputElement | null;
-    const clusterMaxZoomSelect = document.getElementById("cluster-max-zoom") as HTMLSelectElement | null;
-
-    clusterToggleBtn?.addEventListener("click", () => {
-      clusterEnabled = !clusterEnabled;
-      syncClusterUi();
-      scheduleUrlSync(true);
-    });
-
-    clusterRadiusInput?.addEventListener("input", () => {
-      clusterRadius = Number(clusterRadiusInput.value);
-      syncClusterUi();
-      scheduleUrlSync(false);
-    });
-
-    clusterMaxZoomSelect?.addEventListener("change", () => {
-      clusterMaxZoom = Number(clusterMaxZoomSelect.value);
+    const clusterToggle = document.getElementById("toggle-cluster") as HTMLInputElement | null;
+    clusterToggle?.addEventListener("change", () => {
+      clusterEnabled = clusterToggle.checked;
       syncClusterUi();
       scheduleUrlSync(true);
     });
@@ -4369,38 +4189,6 @@ async function boot(): Promise<void> {
 
     bootHydrating = false;
 
-    // Wire minimizable Key (top-right, minimized by default on all viewports)
-    const narrowMapMq = window.matchMedia("(max-width: 768px)");
-    const scrubberStoreKey = () =>
-      narrowMapMq.matches ? "csodata-scrubber-min-mobile" : "csodata-scrubber-min";
-    const legendEl = document.getElementById("map-legend");
-    const legendToggleBtn = document.getElementById("toggle-legend");
-    const applyLegendMinimized = (min: boolean, persist = true) => {
-      legendEl?.classList.toggle("is-minimized", min);
-      legendToggleBtn?.setAttribute("aria-expanded", String(!min));
-      const caret = legendToggleBtn?.querySelector(".dock-caret");
-      if (caret) caret.textContent = min ? "+" : "−";
-      if (persist) {
-        try {
-          localStorage.setItem("csodata-legend-min-v2", min ? "1" : "0");
-        } catch {
-          // ignore storage restrictions
-        }
-      }
-    };
-    let legendMin = true;
-    try {
-      const storedLegend = localStorage.getItem("csodata-legend-min-v2");
-      if (storedLegend !== null) legendMin = storedLegend === "1";
-    } catch {
-      // ignore storage restrictions
-    }
-    applyLegendMinimized(legendMin, false);
-    legendToggleBtn?.addEventListener("click", () => {
-      legendMin = !legendMin;
-      applyLegendMinimized(legendMin, true);
-    });
-
     // Load river network and transport timeline asynchronously (only once #live is opened)
     Promise.all([
       fetch("./data/river_network_impacted.geojson").then((r) => (r.ok ? r.json() : null)).catch(() => null),
@@ -4409,7 +4197,6 @@ async function boot(): Promise<void> {
       if (rivers && timeline) {
         loadedRivers = rivers;
         loadedTimeline = timeline;
-        placeSearchIndex.build(loadedOutfalls, loadedProtectedWaters, rivers, null);
         riverMouthById.clear();
         for (const m of timeline.river_mouths ?? []) {
           if (m.basin_id) riverMouthById.set(m.basin_id, m);
@@ -4442,12 +4229,9 @@ async function boot(): Promise<void> {
             )
         );
 
-        const mapDock = document.getElementById("map-dock");
         const scrubber = document.getElementById("time-scrubber");
-        const scrubberToggleBtn = document.getElementById("toggle-scrubber");
         const slider = document.getElementById("scrub-slider") as HTMLInputElement | null;
         const timeEl = document.getElementById("scrub-time");
-        const timeMiniEl = document.getElementById("scrub-time-mini");
         const freshnessEl = document.getElementById("scrub-freshness");
         if (freshnessEl && timeline.timestamps.length > 0) {
           const endIso = timeline.timestamps[timeline.timestamps.length - 1];
@@ -4474,40 +4258,6 @@ async function boot(): Promise<void> {
 
         if (scrubber && slider && timeEl) {
           scrubber.classList.remove("hidden");
-          mapDock?.classList.add("has-scrubber");
-
-          const applyScrubberMinimized = (min: boolean, persist = true) => {
-            scrubber.classList.toggle("is-minimized", min);
-            scrubberToggleBtn?.setAttribute("aria-expanded", String(!min));
-            const caret = scrubberToggleBtn?.querySelector(".dock-caret");
-            if (caret) caret.textContent = min ? "+" : "−";
-            if (persist) {
-              try {
-                localStorage.setItem(scrubberStoreKey(), min ? "1" : "0");
-              } catch {
-                // ignore storage restrictions
-              }
-            }
-          };
-          let scrubberMin = narrowMapMq.matches;
-          try {
-            const storedScrub = localStorage.getItem(scrubberStoreKey());
-            if (storedScrub !== null) scrubberMin = storedScrub === "1";
-          } catch {
-            // ignore storage restrictions
-          }
-          applyScrubberMinimized(scrubberMin, false);
-          scrubberToggleBtn?.addEventListener("click", () => {
-            scrubberMin = !scrubberMin;
-            applyScrubberMinimized(scrubberMin, true);
-          });
-          narrowMapMq.addEventListener("change", (ev) => {
-            if (ev.matches && !scrubberMin) {
-              scrubberMin = true;
-              applyScrubberMinimized(true, false);
-            }
-          });
-
           slider.max = String(Math.max(0, timeline.timestamps.length - 1));
           slider.value = String(currentFrameIdx);
 
@@ -4562,10 +4312,9 @@ async function boot(): Promise<void> {
             slider.value = String(currentFrameIdx);
             const tsText =
               currentTracerMode === "annual_2025"
-                ? "2025 Full Year"
+                ? "2025 full year"
                 : formatUkDateTime(timeline.timestamps[currentFrameIdx]);
             timeEl.textContent = tsText;
-            if (timeMiniEl) timeMiniEl.textContent = tsText;
             map.setTransportState({
               ...effectiveModelLayers(),
               tracerMode: currentTracerMode,
@@ -4635,19 +4384,17 @@ async function boot(): Promise<void> {
             syncScrubber(true, true);
           });
 
-          document.querySelectorAll<HTMLButtonElement>("#tracer-mode-pills .seg-btn").forEach((btn) => {
-            btn.addEventListener("click", () => {
-              currentTracerMode = btn.dataset.tracer as TracerMode;
-              if (currentTracerMode === "annual_2025") stopPlay(false);
-              syncTracerUi();
-              syncScrubber(true, true);
-            });
+          const tracerSelect = document.getElementById("tracer-mode") as HTMLSelectElement | null;
+          tracerSelect?.addEventListener("change", () => {
+            currentTracerMode = tracerSelect.value as TracerMode;
+            if (currentTracerMode === "annual_2025") stopPlay(false);
+            syncTracerUi();
+            syncScrubber(true, true);
           });
 
-          const cumBtn = document.getElementById("toggle-cumulative");
-          cumBtn?.addEventListener("click", () => {
-            cumulativeMode = !cumulativeMode;
-            syncTracerUi();
+          const cumulativeBox = document.getElementById("toggle-cumulative") as HTMLInputElement | null;
+          cumulativeBox?.addEventListener("change", () => {
+            cumulativeMode = cumulativeBox.checked;
             syncScrubber(true, true);
           });
 
@@ -4656,47 +4403,52 @@ async function boot(): Promise<void> {
         }
       }
     });
-        if (activeColorMode !== "revised") renderMapLegend(activeColorMode, hwSummaryData);
-        if (pendingOpenLiveOpts) {
-          const opts = pendingOpenLiveOpts;
-          pendingOpenLiveOpts = null;
-          if (opts.company) {
-            setCompany(opts.company);
-            setLiveSubtabFn?.("companies");
-          } else if (opts.receptor) {
-            activeReceptor = opts.receptor;
-            receptorSelect.value = opts.receptor;
-            update(false);
-          } else if (opts.query) {
-            activeQuery = opts.query;
-            if (nameFilterInput) nameFilterInput.value = opts.query;
-            update(false);
+        if (activeColorMode !== "revised") drawMapLegend();
+        const consumePending = () => {
+          // The map measures zero while its page is hidden, and then cannot fit bounds.
+          map.resize();
+          if (pendingOpenLiveOpts) {
+            const opts = pendingOpenLiveOpts;
+            pendingOpenLiveOpts = null;
+            if (opts.company) {
+              setCompany(opts.company);
+              setLiveSubtabFn?.("companies");
+            } else if (opts.receptor) {
+              activeReceptor = opts.receptor;
+              receptorSelect.value = opts.receptor;
+              update(false);
+            } else if (opts.query) {
+              activeQuery = opts.query;
+              if (nameFilterInput) nameFilterInput.value = opts.query;
+              update(false);
+            }
+            if (opts.locate) {
+              document.getElementById("locate-me-btn")?.click();
+            }
+            if (opts.nearby) {
+              showNearbyFor(opts.nearby.lat, opts.nearby.lon, opts.nearby.label, 12);
+            }
           }
-          if (opts.locate) {
-            document.getElementById("locate-me-btn")?.click();
+          if (pendingInspectUid) {
+            const uid = pendingInspectUid;
+            pendingInspectUid = null;
+            resetAllFiltersFn?.();
+            selectedOutfallUid = uid;
+            selectedReachLid = null;
+            scheduleUrlSync(true);
+            requestAnimationFrame(() => {
+              map.resize();
+              map.focusOutfall(uid);
+            });
           }
-          if (opts.nearby) {
-            searchInput.value = opts.nearby.label;
-            showNearbyFor(opts.nearby.lat, opts.nearby.lon, opts.nearby.label, 12);
+          if (pendingNotableEvent) {
+            const ev = pendingNotableEvent;
+            pendingNotableEvent = null;
+            jumpToNotableEventFn?.(ev);
           }
-        }
-        if (pendingInspectUid) {
-          const uid = pendingInspectUid;
-          pendingInspectUid = null;
-          resetAllFiltersFn?.();
-          selectedOutfallUid = uid;
-          selectedReachLid = null;
-          scheduleUrlSync(true);
-          requestAnimationFrame(() => {
-            map.resize();
-            map.focusOutfall(uid);
-          });
-        }
-        if (pendingNotableEvent) {
-          const ev = pendingNotableEvent;
-          pendingNotableEvent = null;
-          jumpToNotableEventFn?.(ev);
-        }
+        };
+        consumeLivePendingFn = consumePending;
+        consumePending();
       } catch (err) {
         bootHydrating = false;
         liveMapLoadPromise = null;

@@ -36,7 +36,7 @@ Run this before merging any change to `web/`. Each item points at the rule it ch
 
 - [ ] `#overview` shows the intro, place search, headline stats and "Open live map" action above the fold at 375 px and 1600 px, and does not eagerly fetch the map GeoJSON or timeline bundles.
 - [ ] The map is visible at load on `#live` at 375 px, 768 px, 1280 px and 1600 px.
-- [ ] New expert controls go in Map settings, not the main filter surface.
+- [ ] New live map controls sit with the question they answer: filter bar, key and layers, or timeline. No general settings group. [design-language](design-language.md#live-view-live)
 - [ ] Targets at least 24 × 24 px (44 px on touch).
 - [ ] Toggle state shown by a mark as well as fill; `aria-pressed` or `aria-checked` set.
 - [ ] Loading and empty states name what is loading or missing.

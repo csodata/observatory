@@ -41,6 +41,16 @@ export const GLOSSARY = {
     caveat: "High offline rates during heavy rain can mask spills (see Storm Blackouts).",
     methodAnchor: "method-bitemporal",
   },
+  monitor_status: {
+    title: "Monitor status",
+    summary:
+      "What each storm overflow monitor last reported to its water company. Select a status to show only those monitors, then select others to add them.",
+    formula:
+      "Discharging: status_code = 1. Recent ≤48 h: status_code = 0 and latest_event_end_utc within 48 hours of observed_at_utc. Not discharging: status_code = 0 with no such event. Offline: status_code = -1. Each count applies every filter except status.",
+    caveat:
+      "Not discharging does not mean the water is safe. Monitors record storm overflow discharges only, and an offline monitor may miss one.",
+    methodAnchor: "method-bitemporal",
+  },
   map_clusters: {
     title: "Clustered Monitors (Supercluster)",
     summary:
@@ -323,13 +333,13 @@ export const GLOSSARY = {
     methodAnchor: "method-transport",
   },
   map_dock_controls: {
-    title: "Map Key & Timeline Freshness",
+    title: "Key and layers",
     summary:
-      "The map Key (top-right, collapsed by default) and the 72-hour Transport Timeline (bottom) can be expanded or collapsed independently using their (+ / −) buttons.",
+      "Shows what each colour and shape on the map means. Use the same rows to change what colour shows and to turn layers on or off.",
     formula:
-      "Live monitor points reflect the 15-minute poll snapshot timestamp shown in the header. The Timeline replays hourly rounded river-transport, coastal-plume, rainfall, and active-outfall frames (`transport_timeline.json`, `rainfall_timeline.json`), so its end time can lag the latest poll snapshot.",
+      "Monitors use the latest poll, at the time shown in the header. Spread estimate layers and rain use the hour on the timeline (`transport_timeline.json`, `rainfall_timeline.json`), which is rounded to the hour and can trail the latest poll.",
     caveat:
-      "Each layer carries its own timestamp; do not assume the hourly model window matches the exact minute of the live poll snapshot. Collapsed states are saved locally in your browser (separate mobile/desktop preference for the timeline).",
+      "Each layer has its own data time. Spread estimate layers appear only when the map shows the spread estimate.",
   },
   timestamp_revisions: {
     title: "Revised times",
@@ -342,11 +352,11 @@ export const GLOSSARY = {
     methodAnchor: "method-bitemporal",
   },
   map_color_mode: {
-    title: "Map Colour Mode (Status vs. Monitor Metadata)",
+    title: "What colour shows",
     summary:
-      "Switches outfall point colouring between live discharge status, latest <90% operational fault reasons (EA/NRW), EDM commission vintage cohort, EIR-disclosed sensor hardware type, or discharge times the feed later revised.",
+      "Colours the monitors by live status, by discharge times the feed later revised, by the reason a monitor worked under 90% of the year, by monitor age, or by sensor type.",
     formula:
-      "Live Status = polled status_code · Faults <90% = EA/NRW primary reason · Vintage = data_start_calendar_year / initial_edm_commission_date · Sensor = EIR CSV import · Revised times = effect of the latest change in timestamp_revisions.json.",
+      "Live status = polled status_code · Fault reasons = EA/NRW primary reason for operation below 90% · Monitor age = data_start_calendar_year / initial_edm_commission_date · Sensor type = EIR CSV import · Revised times = effect of the latest change in timestamp_revisions.json.",
     caveat:
       "Sensor hardware types (ultrasonic, radar, float/ballcock, optical) are not published in open UK feeds and remain 'Undisclosed' until WaSC EIR responses are imported.",
     methodAnchor: "method-sensors",

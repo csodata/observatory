@@ -1,24 +1,13 @@
-import { COMPANY_LABELS, escapeHtml } from "./format";
-import type {
-  EATrends,
-  OutfallFeature,
-  OutfallGeoJSON,
-  ProtectedWatersGeoJSON,
-  RiverNetworkGeoJSON,
-} from "./types";
+import { escapeHtml } from "./format";
+import type { OutfallFeature } from "./types";
 
 export interface SearchSuggestion {
   id: string;
   label: string;
-  kind: "outfall" | "bathing" | "shellfish" | "constituency" | "river" | "company" | "postcode" | "place";
+  kind: "postcode" | "place";
   kindLabel: string;
-  lat?: number;
-  lon?: number;
-  outfallUid?: string;
-  companySlug?: string;
-  constituencyName?: string;
-  protectedId?: string;
-  searchTokens: string;
+  lat: number;
+  lon: number;
 }
 
 export interface NearbySummary {
@@ -70,144 +59,7 @@ export function computeNearbySummary(
 }
 
 export class PlaceSearchIndex {
-  private items: SearchSuggestion[] = [];
   private placeCache = new Map<string, SearchSuggestion[]>();
-
-  build(
-    outfalls: OutfallGeoJSON | null,
-    protectedWaters: ProtectedWatersGeoJSON | null,
-    rivers: RiverNetworkGeoJSON | null,
-    _trends: EATrends | null
-  ): void {
-    const next: SearchSuggestion[] = [];
-
-    // Water companies
-    for (const [slug, label] of Object.entries(COMPANY_LABELS)) {
-      next.push({
-        id: `company:${slug}`,
-        label,
-        kind: "company",
-        kindLabel: "Water company",
-        companySlug: slug,
-        searchTokens: `${label} ${slug}`.toLowerCase(),
-      });
-    }
-
-    // Protected waters (bathing & shellfish)
-    if (protectedWaters) {
-      for (const f of protectedWaters.features) {
-        const p = f.properties;
-        const [lon, lat] = f.geometry.coordinates;
-        next.push({
-          id: `pw:${p.id}`,
-          label: p.name,
-          kind: p.kind,
-          kindLabel: p.kind === "bathing" ? "Bathing water" : "Shellfish water",
-          lat,
-          lon,
-          protectedId: p.id,
-          searchTokens: `${p.name} ${p.country} ${p.classification}`.toLowerCase(),
-        });
-      }
-    }
-
-    // Constituencies (centroid from outfalls)
-    if (outfalls) {
-      const constAgg = new Map<string, { sumLat: number; sumLon: number; n: number }>();
-      for (const f of outfalls.features) {
-        const co = f.properties.co;
-        if (co) {
-          const cur = constAgg.get(co) ?? { sumLat: 0, sumLon: 0, n: 0 };
-          cur.sumLat += f.geometry.coordinates[1];
-          cur.sumLon += f.geometry.coordinates[0];
-          cur.n += 1;
-          constAgg.set(co, cur);
-        }
-      }
-      for (const [co, agg] of constAgg.entries()) {
-        next.push({
-          id: `co:${co}`,
-          label: co,
-          kind: "constituency",
-          kindLabel: "Constituency",
-          lat: agg.sumLat / agg.n,
-          lon: agg.sumLon / agg.n,
-          constituencyName: co,
-          searchTokens: co.toLowerCase(),
-        });
-      }
-
-      // Outfalls
-      for (const f of outfalls.features) {
-        const p = f.properties;
-        const [lon, lat] = f.geometry.coordinates;
-        next.push({
-          id: `outfall:${p.u}`,
-          label: `${p.n} (${COMPANY_LABELS[p.c] ?? p.c})`,
-          kind: "outfall",
-          kindLabel: "Overflow",
-          lat,
-          lon,
-          outfallUid: p.u,
-          searchTokens: `${p.n} ${p.id} ${p.p ?? ""} ${p.w} ${p.co ?? ""} ${p.bw ?? ""} ${p.sf ?? ""}`.toLowerCase(),
-        });
-      }
-    }
-
-    // River basins / named rivers
-    if (rivers) {
-      const riverSeen = new Set<string>();
-      for (const f of rivers.features) {
-        const rname = f.properties.n;
-        if (!rname || rname === "Unnamed watercourse" || riverSeen.has(rname.toLowerCase())) {
-          continue;
-        }
-        riverSeen.add(rname.toLowerCase());
-        const coords = f.geometry.coordinates;
-        const mid = coords[Math.floor(coords.length / 2)] ?? coords[0];
-        if (!mid) continue;
-        next.push({
-          id: `river:${rname}`,
-          label: rname,
-          kind: "river",
-          kindLabel: "River",
-          lat: mid[1],
-          lon: mid[0],
-          searchTokens: `${rname} ${f.properties.bn ?? ""}`.toLowerCase(),
-        });
-      }
-    }
-
-    this.items = next;
-  }
-
-  searchLocal(query: string, limit = 10): SearchSuggestion[] {
-    const q = query.trim().toLowerCase();
-    if (!q) return [];
-    const kindWeight: Record<SearchSuggestion["kind"], number> = {
-      postcode: 0,
-      place: 1,
-      bathing: 2,
-      shellfish: 3,
-      constituency: 4,
-      river: 5,
-      company: 6,
-      outfall: 7,
-    };
-
-    const scored: Array<{ item: SearchSuggestion; score: number }> = [];
-    for (const item of this.items) {
-      const lbl = item.label.toLowerCase();
-      let score = 999;
-      if (lbl === q) score = 0;
-      else if (lbl.startsWith(q)) score = 10 + kindWeight[item.kind];
-      else if (lbl.includes(q)) score = 30 + kindWeight[item.kind];
-      else if (item.searchTokens.includes(q)) score = 60 + kindWeight[item.kind];
-      if (score < 999) scored.push({ item, score });
-    }
-    scored.sort((a, b) => a.score - b.score || a.item.label.localeCompare(b.item.label));
-    return scored.slice(0, limit).map((s) => s.item);
-  }
 
   async lookupExternal(query: string): Promise<SearchSuggestion[]> {
     const trimmed = query.trim();
@@ -232,7 +84,6 @@ export class PlaceSearchIndex {
               kindLabel: "Postcode",
               lat: r.latitude,
               lon: r.longitude,
-              searchTokens: r.postcode.toLowerCase(),
             });
           }
         }
@@ -250,7 +101,6 @@ export class PlaceSearchIndex {
               kindLabel: "Postcode area",
               lat: r.latitude,
               lon: r.longitude,
-              searchTokens: String(r.outcode).toLowerCase(),
             });
           }
         }
@@ -270,7 +120,6 @@ export class PlaceSearchIndex {
                 kindLabel: "Place",
                 lat: p.latitude,
                 lon: p.longitude,
-                searchTokens: String(p.name_1 ?? "").toLowerCase(),
               });
             }
           }

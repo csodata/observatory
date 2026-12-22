@@ -114,6 +114,8 @@ export interface FilterResult {
   offline: number;
   directCoastal: number;
   indirectCoastal: number;
+  /** Counts under every filter except status. */
+  byStatus: Record<DisplayState, number>;
 }
 
 interface MapPalette {
@@ -188,6 +190,8 @@ export class ObservatoryMap {
   private rainfallTimelineData: RainfallTimeline | null = null;
   private showTimelineRain = true;
   private lastOutfallFrameKey = "";
+  /** Zoom a flight to an outfall is heading for, so a sheet opening mid-flight keeps it. */
+  private flightZoom: number | null = null;
   private isTimelineHistorical = false;
   private rainStationLinkFC: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 
@@ -195,7 +199,6 @@ export class ObservatoryMap {
     containerId: string,
     onSelect: (props: OutfallProps, overlapping?: OutfallProps[]) => void,
     initialTheme: ResolvedTheme = "dark",
-    initialCooperativeGestures = false,
     onSelectReach?: (props: RiverReachProps) => void,
     initialCamera?: CameraState,
     onCameraChange?: (cam: CameraState) => void
@@ -210,11 +213,10 @@ export class ObservatoryMap {
       style: this.buildStyle(initialTheme),
       center: initialCamera ? [initialCamera.lon, initialCamera.lat] : [-2.2, 53.8],
       zoom: initialCamera ? initialCamera.zoom : 5.3,
-      cooperativeGestures: true,
+      // The credit to OpenStreetMap and CARTO must always be readable, so it never collapses.
+      attributionControl: false,
     });
-    if (!initialCooperativeGestures) {
-      this.map.cooperativeGestures.disable();
-    }
+    this.map.addControl(new maplibregl.AttributionControl({ compact: false }), "bottom-right");
     this.map.addControl(new maplibregl.NavigationControl(), "top-left");
 
     this.map.on("moveend", () => {
@@ -271,12 +273,20 @@ export class ObservatoryMap {
     });
   }
 
-  setCooperativeGestures(enabled: boolean): void {
-    if (enabled) {
-      this.map.cooperativeGestures.enable();
-    } else {
-      this.map.cooperativeGestures.disable();
-    }
+  /** Put a page button in the map's own control stack, below the zoom buttons. */
+  addButtonControl(button: HTMLElement): void {
+    const group = document.createElement("div");
+    group.className = "maplibregl-ctrl maplibregl-ctrl-group";
+    group.appendChild(button);
+    this.map.addControl({ onAdd: () => group, onRemove: () => group.remove() }, "top-left");
+  }
+
+  fitToBounds([west, south, east, north]: [number, number, number, number]): void {
+    this.map.fitBounds([west, south, east, north], {
+      padding: 48,
+      maxZoom: 12,
+      duration: this.motionDuration(600),
+    });
   }
 
   setClusterConfig(opts: { enabled?: boolean; radius?: number; maxZoom?: number }): void {
@@ -1849,9 +1859,11 @@ export class ObservatoryMap {
     // A camera move in flight (deep link, search, focusOutfall) is replaced by
     // this ease, so always recentre then; otherwise only when the sheet hides it.
     const hidden = this.map.isMoving() || pt.y > h - bottom - margin || pt.y < margin;
+    const zoom = this.flightZoom;
     this.map.easeTo({
       padding,
       ...(hidden ? { center: coords } : {}),
+      ...(zoom !== null ? { zoom } : {}),
       duration: this.motionDuration(300),
     });
   }
@@ -1861,11 +1873,12 @@ export class ObservatoryMap {
     if (!feat) return null;
     this.setSelection(feat);
     if (fly) {
-      this.map.flyTo({
-        center: feat.geometry.coordinates,
-        zoom: Math.max(this.map.getZoom(), 11.5),
-        duration: this.motionDuration(650),
-      });
+      const zoom = Math.max(this.map.getZoom(), 11.5);
+      this.map.flyTo({ center: feat.geometry.coordinates, zoom, duration: this.motionDuration(650) });
+      if (this.map.isMoving()) {
+        this.flightZoom = zoom;
+        void this.map.once("moveend", () => (this.flightZoom = null));
+      }
     }
     this.onSelect(feat.properties);
     return feat;
@@ -1922,6 +1935,12 @@ export class ObservatoryMap {
   }
 
   applyFilters(criteria: FilterCriteria, fitCompany = false): FilterResult {
+    const byStatus: Record<DisplayState, number> = {
+      discharging: 0,
+      recent_48h: 0,
+      not_discharging: 0,
+      offline: 0,
+    };
     if (!this.fullData) {
       return {
         total: 0,
@@ -1931,6 +1950,7 @@ export class ObservatoryMap {
         offline: 0,
         directCoastal: 0,
         indirectCoastal: 0,
+        byStatus,
       };
     }
     this.lastCoastalScope = { ...criteria.coastalScope };
@@ -1949,7 +1969,6 @@ export class ObservatoryMap {
       ) {
         return false;
       }
-      if (!criteria.statuses.has(p.s)) return false;
       if (criteria.dryDayOnly && p.wc !== "dry_day") return false;
       const isDirect = Boolean(p.bw || p.sf);
       let isIndirect = false;
@@ -1977,6 +1996,8 @@ export class ObservatoryMap {
         const hay = `${p.id} ${p.n} ${p.w} ${p.p ?? ""} ${p.co ?? ""} ${p.bw ?? ""} ${p.dbw ?? ""} ${p.rn ?? ""} ${p.frt ?? ""} ${p.st ?? ""} ${p.cl ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
+      byStatus[p.s]++;
+      if (!criteria.statuses.has(p.s)) return false;
       if (isDirect) directCoastal++;
       else if (isIndirect) indirectCoastal++;
       return true;
@@ -2026,6 +2047,7 @@ export class ObservatoryMap {
       offline,
       directCoastal,
       indirectCoastal,
+      byStatus,
     };
   }
 }
