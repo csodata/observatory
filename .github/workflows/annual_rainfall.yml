@@ -22,10 +22,10 @@ jobs:
   normalise:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
       - name: Restore cached ERA5 rainfall grid
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: data/cache/era5_uk_grid_05deg.json
           key: era5-uk-grid-05deg-${{ github.run_id }}
@@ -46,7 +46,7 @@ jobs:
             --cache-path data/cache/era5_uk_grid_05deg.json \
             --out-json data/exports/paper1_rainfall_normalisation.json
       - name: Upload normalised rainfall report artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: paper1-rainfall-normalisation
           path: data/exports/paper1_rainfall_normalisation.json
