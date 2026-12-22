@@ -31,15 +31,18 @@ The supplied river network draws some rivers on past their mouths. The Exe line 
 
 | Rule | Mouth | Mouths |
 | --- | --- | --- |
-| `narrows` | The first water that a circle of 1 km radius cannot enter: behind a spit, in a harbour, or between banks | 204 |
+| `entrance` | The narrowest point within 1.2 km of the first narrow water, if the water widens again behind it: the Exmouth narrows, or the entrance to Portsmouth, Langstone or Poole Harbour | 58 |
+| `narrows` | The first water that a circle of 1 km radius cannot enter: behind a spit, in a harbour, or between banks | 179 |
 | `shoreline` | The point where the line crosses the shore from open water | 186 |
 | `official` | The seaward limit of the official transitional water body. Used where a line runs more than 4 km through open water, which means a wide outer estuary | 8 |
 
-A crossing counts only if the river stays landward for 75% of the next kilometre, so a single sandbank cell is not taken for the shore. Moves under 100 m are ignored. Of 398 mouths, 355 are on main stems and 43 are on streams that joined seaward of the main mouth. 63 rivers move by more than 1 km.
+A crossing counts only if the river stays landward for 75% of the next kilometre, so a single sandbank cell is not taken for the shore. Moves under 100 m are ignored. Of 431 mouths, 378 are on main stems and 53 are on streams that joined seaward of the main mouth. 76 rivers move by more than 1 km.
+
+**Line and release point.** The river line ends at the entrance, so it is never drawn past a harbour mouth. Narrow water starts up to about 1 km further out, and the coastal model still releases the load there, on the seaward side. Releasing it in the entrance itself could place it inside the harbour.
 
 Official boundaries alone would not have fixed the Exe. Its water body includes the approach channel and reaches to 0.2 km from the supplied end.
 
-Every move over 300 m on a river with at least 40 km of channel upstream was checked by eye on 22 Dec 2026 (83 rivers). Two keep their supplied ends through `MOUTH_OVERRIDES`: Chichester Channel, which already ended at the harbour entrance, and the Clyde, which has no narrows to choose.
+Every move over 300 m on a river with at least 40 km of channel upstream was checked by eye on 22 Dec 2026 (83 rivers). Two keep their supplied ends through `MOUTH_OVERRIDES`: Chichester Channel, which already ended at the harbour entrance, and the Clyde, which has no narrows to choose. All 58 entrances were checked by eye the same day.
 
 `sync-rivers` trims the network to the mouths before outfalls are snapped, so routing, distances, the map path and the basin markers all agree. The mouths ship in `src/csodata/export/assets/river_mouths_gb.json`. Rebuild them after a new river network or shoreline mask, with the official polygons saved as WGS84 GeoJSON:
 

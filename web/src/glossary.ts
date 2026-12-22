@@ -255,7 +255,7 @@ export const GLOSSARY = {
     summary:
       "The route a discharge is estimated to take from a monitor or river reach to the sea. The line is dashed below the tidal limit, where the tide carries water both up and down the river.",
     formula:
-      "Tidal limit = where the reach type changes from inlandRiver to tidalRiver (OS Open Rivers, normal tidal limit). River mouth = the first point on the way upstream from the end of the supplied river line that is behind a spit, between banks or in a harbour, meaning that a circle of 1 km radius does not fit in the water there. Lines that run more than 4 km through open water end at the official estuary boundary instead (WFD transitional water body).",
+      "Tidal limit = where the reach type changes from inlandRiver to tidalRiver (OS Open Rivers, normal tidal limit). River mouth = the first point on the way upstream from the end of the supplied river line that is behind a spit, between banks or in a harbour, meaning that a circle of 1 km radius does not fit in the water there. If the water widens again behind it, the mouth is the narrowest point of that entrance, and the plume starts just outside. Lines that run more than 4 km through open water end at the official estuary boundary instead (WFD transitional water body).",
     caveat:
       "The mouth is found from a 100 m shoreline map, so it can be a few hundred metres out. The model still moves water one way through tidal reaches, so it gets water to the sea too soon in long estuaries.",
     methodAnchor: "method-transport",

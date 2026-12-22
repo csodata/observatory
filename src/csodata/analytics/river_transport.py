@@ -327,6 +327,14 @@ def run_river_transport(
     outlet_coords: dict[str, dict[str, Any]] = {
         r["node_id"]: r for r in outlets_df.to_dicts()
     }
+    # At an entrance the coastal model releases the load on the seaward side.
+    release_xy: dict[str, tuple[float, float]] = {
+        r["node_id"]: (float(r["release_easting"]), float(r["release_northing"]))
+        for r in store.query_df(
+            "SELECT node_id, release_easting, release_northing FROM river_mouths "
+            "WHERE release_easting IS NOT NULL AND release_northing IS NOT NULL"
+        ).to_dicts()
+    }
 
     is_tidal_arr = ["tidal" in (lk.get("form") or "").lower() for lk in links]
 
@@ -705,8 +713,8 @@ def run_river_transport(
             "outlet_node_id": m_id,
             "basin_id": b_id,
             "basin_name": b_name or f"River Mouth {m_id[:8]}",
-            "easting": float(oc["easting"]),
-            "northing": float(oc["northing"]),
+            "easting": release_xy.get(m_id, (float(oc["easting"]), 0.0))[0],
+            "northing": release_xy.get(m_id, (0.0, float(oc["northing"])))[1],
             "lat": float(oc["lat"]),
             "lon": float(oc["lon"]),
             "bact_flux": [round(float(v), 4) for v in mouth_bact_arr[m_id]],
