@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from csodata.analytics.coastal_plume import (
+    PARTICLES_PER_SOURCE_HOUR,
     LandMask,
     SourceForcing,
     _plan_windows,
@@ -542,3 +543,134 @@ def test_amm15_hourly_cache_downloads_only_missing_hours(tmp_path: Path) -> None
     e, n = wgs84_to_osgb(50.65, -1.2)
     u, v = grid.sample(np.array([e]), np.array([n]), t0.timestamp() + 1800.0)
     assert abs(u[0] - 0.25) < 1e-3 and abs(v[0] + 0.05) < 1e-3  # stored as int16 mm/s
+
+
+def test_field_pixels_have_no_gap_where_tiles_meet() -> None:
+    from csodata.analytics.coastal_plume import FIELD_TILE_M, _plan_windows, _prepare_window_pixels
+
+    # Open water around the join of four tiles at (300 km E, 100 km N).
+    mask = LandMask(grid=np.zeros((2000, 4000), dtype=bool), cell_m=100.0)
+    join_e, join_n = 6 * FIELD_TILE_M, 2 * FIELD_TILE_M
+    off = np.array([-500.0, 500.0])
+    windows = _plan_windows(mask, join_e + np.tile(off, 2), join_n + np.repeat(off, 2))
+    assert len(windows) == 4
+    drawn: dict[tuple[int, int], int] = {}
+    for win in windows:
+        _prepare_window_pixels(win, mask.cell_m)
+        rows, cols = np.nonzero(win.pixel_cell.reshape(win.height, win.width) >= 0)
+        for r, c in zip(rows, cols, strict=True):
+            key = (round(win.lon0 / 0.0015) + int(c), round(win.lat1 / 0.0009) - int(r))
+            drawn[key] = drawn.get(key, 0) + 1
+    from csodata.geo import osgb_to_wgs84
+
+    lat, lon = osgb_to_wgs84(join_e, join_n)
+    assert lat is not None and lon is not None
+    cx, cy = int(lon // 0.0015), int(-(-lat // 0.0009))
+    near = [drawn.get((cx + i, cy + j), 0) for i in range(-12, 13) for j in range(-12, 13)]
+    assert near == [1] * len(near)  # each pixel drawn once, by exactly one tile
+
+
+def test_receptor_kernel_matches_the_plume_field() -> None:
+    from csodata.analytics.coastal_plume import _add_receptor_loads, _receptor_kernel
+
+    rng = np.random.default_rng(5)
+    grid = np.zeros((300, 300), dtype=bool)
+    grid[:100, :] = True  # shore along the south
+    grid[100:130, 150:152] = True  # a spit beside the receptors
+    grid[rng.integers(100, 140, 60), rng.integers(100, 200, 60)] = True  # ragged shallows
+    mask = LandMask(grid=grid, cell_m=100.0)
+    xs = rng.uniform(11_000.0, 19_000.0, 3000)
+    ys = rng.uniform(10_000.0, 16_000.0, 3000)
+    keep = ~mask.land_at(xs, ys)
+    xs, ys = xs[keep], ys[keep]
+    masses = rng.random(xs.size)
+    ages = rng.uniform(0.5, 12.0, xs.size)
+    src = rng.integers(0, 3, xs.size)
+    (win,) = _plan_windows(mask, xs, ys)
+    field = _window_field(win, mask.cell_m, xs, ys, masses, ages < 6.0)[0]
+
+    # Odd and even rows and columns: the old-particle field is computed on 2x2 blocks.
+    cells = [(131, 148), (131, 153), (120, 160), (125, 145)]
+    cells = [c for c in cells if not grid[c]]
+    assert len(cells) >= 3
+    loads = np.zeros((len(cells), 3))
+    _add_receptor_loads(
+        loads, [_receptor_kernel(mask, *c) for c in cells], mask.cell_m, xs, ys, ages, src, masses
+    )
+    expected = [field[r - win.iy0, c - win.ix0] for r, c in cells]
+    assert min(expected) > 0.0
+    assert np.allclose(loads.sum(axis=1), expected, rtol=1e-9)
+
+
+def test_receptor_index_is_stable_between_seeds(tmp_path: Path) -> None:
+    """Extra particles near a water cut seed noise without adding any to the map."""
+    t0 = datetime(2026, 12, 19, 0, 0, tzinfo=UTC)
+    n_hours, spill_hours = 13, 5
+    map_counts: set[int] = set()
+    riv_res = RiverTransportResult(
+        timestamps=[(t0 + timedelta(hours=i)).isoformat() for i in range(n_hours)],
+        reach_bact={},
+        reach_pers={},
+        reach_spillers={},
+        reach_cum_pers={},
+        reach_contributors={},
+        mouth_fluxes={},
+        annual_2025={},
+        top_basins=[],
+        gauges_matched=0,
+        events_modeled=1,
+    )
+    with LakehouseStore(tmp_path) as store:
+        for uid, easting, northing, water in (
+            ("coast:spill", 464900.0, 97800.0, None),
+            ("coast:water", 464800.0, 98200.0, "Southsea East"),
+        ):
+            store.upsert_assets(
+                [
+                    Asset(
+                        asset_uid=uid,
+                        company="southern_water",
+                        source_asset_id=uid,
+                        site_name=uid,
+                        lat=50.78,
+                        lon=-1.08 if water else -1.056,
+                        osgb_easting=easting,
+                        osgb_northing=northing,
+                        hydro_receptor_class="coastal_sea",
+                        hydro_routing_eligible=False,
+                        bathing_water_name=water,
+                    )
+                ]
+            )
+        store.upsert_spill_events(
+            [
+                SpillEvent(
+                    event_uid="ev",
+                    asset_uid="coast:spill",
+                    start_utc=t0,
+                    end_utc=t0 + timedelta(hours=spill_hours),
+                    duration_mins=spill_hours * 60.0,
+                )
+            ]
+        )
+        mask = build_gb_land_mask(store)
+
+        def index(seed: int, **kwargs: int) -> float:
+            res = simulate_coastal_plumes(
+                store, riv_res, fetch_live_marine=False, land_mask=mask, seed=seed, **kwargs
+            )
+            map_counts.add(len(res["particle_frames"][-1]))
+            (water,) = res["bathing_water_attribution"]
+            assert water["top_sources"] == ["coast:spill"]
+            return water["total_exposure"]
+
+        few = np.array(
+            [index(s, receptor_particles_per_source_hour=PARTICLES_PER_SOURCE_HOUR) for s in range(6)]
+        )
+        many = np.array([index(s) for s in range(6)])
+        assert index(0) == many[0]  # one seed gives one answer
+
+    assert len(map_counts) == 1  # the extra particles are not drawn
+    assert many.max() / many.min() - 1.0 < 0.25
+    assert many.std() / many.mean() < 0.6 * few.std() / few.mean()
+    assert abs(many.mean() / few.mean() - 1.0) < 0.25  # less noise, same quantity

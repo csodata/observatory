@@ -1058,7 +1058,9 @@
                 Outfalls are classified by WFD/receiving-water receptor so soakaways, canals, and
                 lakes are never falsely routed. River-eligible outfalls snap to the OS Open Rivers
                 DAG and propagate via 1D advection&ndash;dispersion&ndash;decay anchored to EA
-                flow gauges (<code>m&sup3;/s</code>) and Leopold&ndash;Maddock velocities. River-mouth
+                flow gauges (<code>m&sup3;/s</code>) and Leopold&ndash;Maddock velocities. Rivers end
+                at a mouth found from the shoreline, because some supplied river lines run on
+                into open sea: the Exe line ended about 2 km past the Exmouth narrows. River-mouth
                 fluxes and direct coastal outfalls feed a 2D Lagrangian particle model. Particles
                 move with surface currents (Met Office AMM15 at 1.5 km when available, otherwise
                 Open-Meteo point currents, with a synthetic M2+S2 tide only for hours that have no

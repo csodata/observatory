@@ -478,6 +478,19 @@ CREATE TABLE IF NOT EXISTS river_links (
     geom_wgs84_json VARCHAR NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS river_mouths (
+    node_id VARCHAR PRIMARY KEY,
+    supplied_outlet_node_id VARCHAR NOT NULL,
+    link_id VARCHAR NOT NULL,
+    easting DOUBLE NOT NULL,
+    northing DOUBLE NOT NULL,
+    method VARCHAR NOT NULL,
+    moved_m DOUBLE NOT NULL,
+    main_stem BOOLEAN NOT NULL,
+    tidal_limit_easting DOUBLE,
+    tidal_limit_northing DOUBLE
+);
+
 CREATE TABLE IF NOT EXISTS asset_river_snap (
     asset_uid VARCHAR PRIMARY KEY,
     link_id VARCHAR NOT NULL,

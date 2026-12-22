@@ -286,9 +286,7 @@ def run_river_transport(
             ns.easting AS se,
             ns.northing AS sn,
             ne.easting AS ee,
-            ne.northing AS en,
-            ne.lat AS outlet_lat,
-            ne.lon AS outlet_lon
+            ne.northing AS en
         FROM river_links l
         JOIN river_nodes ns ON l.start_node = ns.node_id
         JOIN river_nodes ne ON l.end_node = ne.node_id
@@ -784,8 +782,8 @@ def run_river_transport(
                     "annual_2025_outfalls": 0,
                     "active_72h_dose": 0.0,
                     "max_concurrent_spillers": 0,
-                    "outlet_lat": lk.get("outlet_lat"),
-                    "outlet_lon": lk.get("outlet_lon"),
+                    "outlet_lat": outlet_coords.get(str(lk.get("outlet_node_id")), {}).get("lat"),
+                    "outlet_lon": outlet_coords.get(str(lk.get("outlet_node_id")), {}).get("lon"),
                 },
             )
             if ah > bs["annual_2025_hours"]:

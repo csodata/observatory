@@ -52,6 +52,8 @@ OS Open Rivers and the Met Office HadUK-Grid series are recorded in the code as 
 
 **Shoreline mask** (`gb_land_100m.npz`): a database made from OpenStreetMap, so ODbL.
 
+**River mouths** (`river_mouths_gb.json`): positions worked out from the shoreline mask, the Open Rivers Network and official estuary boundaries, so ODbL as well. The boundaries are OGL v3.0, from the Environment Agency and Natural Resources Wales. The open question about the Open Rivers Network licence applies to this file too.
+
 **Plume files:** our reading is that these are a "Produced Work" under ODbL. They hold model results, not shoreline data for reuse. They can then carry CC BY-SA 4.0 with a notice that they contain OpenStreetMap information. The mask must stay available under ODbL, which it is in this repository.
 
 ## Archive

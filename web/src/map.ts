@@ -56,6 +56,8 @@ const RIVER_HOVER_HALO = "river-hover-halo";
 const RIVER_HOVER_LINE = "river-hover-line";
 const HOVER_BASIN_MOUTH = "hover-basin-mouth";
 const PATH_LINE = "path-to-sea-line";
+const PATH_TIDAL = "path-to-sea-tidal";
+const PATH_TIDAL_LABEL = "path-to-sea-tidal-label";
 const PATH_MOUTH = "path-to-sea-mouth";
 const PLUME_PUFFS = "coastal-plumes-puffs";
 const PLUME_FIELD_PREFIX = "coastal-plume-field-";
@@ -869,7 +871,7 @@ export class ObservatoryMap {
       id: PATH_LINE,
       type: "line",
       source: PATH_SRC,
-      filter: ["==", ["geometry-type"], "LineString"],
+      filter: ["all", ["==", ["geometry-type"], "LineString"], ["!", ["get", "tidal"]]],
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
         "line-color": modelPal.path,
@@ -877,6 +879,43 @@ export class ObservatoryMap {
         "line-opacity": 0.95,
       },
     });
+
+    this.map.addLayer({
+      id: PATH_TIDAL,
+      type: "line",
+      source: PATH_SRC,
+      filter: ["all", ["==", ["geometry-type"], "LineString"], ["get", "tidal"]],
+      layout: { "line-join": "round" },
+      paint: {
+        "line-color": modelPal.path,
+        "line-width": 4.5,
+        "line-opacity": 0.95,
+        "line-dasharray": [1.6, 0.9],
+      },
+    });
+
+    if (this.hasGlyphs) {
+      this.map.addLayer({
+        id: PATH_TIDAL_LABEL,
+        type: "symbol",
+        source: PATH_SRC,
+        minzoom: 9,
+        filter: ["all", ["==", ["geometry-type"], "LineString"], ["get", "tidal"]],
+        layout: {
+          "symbol-placement": "line",
+          "text-field": "Tidal: water moves both ways here",
+          "text-font": ["Open Sans Bold", "Noto Sans Bold"],
+          "text-size": 12,
+          "text-offset": [0, 1.2],
+          "text-max-angle": 40,
+        },
+        paint: {
+          "text-color": modelPal.path,
+          "text-halo-color": modelPal.surface,
+          "text-halo-width": 2,
+        },
+      });
+    }
 
     this.map.addLayer({
       id: PATH_MOUTH,
@@ -1477,6 +1516,8 @@ export class ObservatoryMap {
       return 0;
     }
     const coords: [number, number][] = [];
+    // Consecutive reaches of the same kind share one line, so dashes run on without breaks.
+    const runs: Array<{ tidal: boolean; coords: [number, number][] }> = [];
     const seen = new Set<string>();
     let curLid: string | null | undefined = startLinkId;
     let steps = 0;
@@ -1486,32 +1527,39 @@ export class ObservatoryMap {
       steps++;
       const feat = this.riverByLid.get(curLid);
       if (!feat) break;
-      const pts = feat.geometry.coordinates;
-      for (let i = 0; i < pts.length; i++) {
-        if (coords.length > 0 && i === 0) {
-          const prev = coords[coords.length - 1];
-          if (prev[0] === pts[0][0] && prev[1] === pts[0][1]) continue;
-        }
-        coords.push(pts[i]);
+      const tidal = feat.properties.f === "tidalRiver";
+      let run = runs[runs.length - 1];
+      if (!run || run.tidal !== tidal) {
+        run = { tidal, coords: coords.length ? [coords[coords.length - 1]] : [] };
+        runs.push(run);
+      }
+      for (const pt of feat.geometry.coordinates) {
+        const prev = coords[coords.length - 1];
+        if (prev && prev[0] === pt[0] && prev[1] === pt[1]) continue;
+        coords.push(pt);
+        run.coords.push(pt);
       }
       curLid = feat.properties.nxt;
     }
 
     const features: GeoJSON.Feature[] = [];
     if (coords.length >= 2) {
+      for (const run of runs) {
+        if (run.coords.length < 2) continue;
+        features.push({
+          type: "Feature",
+          geometry: { type: "LineString", coordinates: run.coords },
+          properties: { tidal: run.tidal },
+        });
+      }
       features.push({
         type: "Feature",
-        geometry: { type: "LineString", coordinates: coords },
-        properties: {},
-      });
-      const mouth = coords[coords.length - 1];
-      features.push({
-        type: "Feature",
-        geometry: { type: "Point", coordinates: mouth },
+        geometry: { type: "Point", coordinates: coords[coords.length - 1] },
         properties: {},
       });
     }
     this.pathToSeaFC = { type: "FeatureCollection", features };
+    this.syncPathKey();
     const src = this.map.getSource(PATH_SRC) as maplibregl.GeoJSONSource | undefined;
     src?.setData(this.pathToSeaFC as unknown as GeoJSON.GeoJSON);
 
@@ -1523,8 +1571,18 @@ export class ObservatoryMap {
     return coords.length;
   }
 
+  /** Whether a path from a monitor or reach to its river mouth is drawn. */
+  hasPathToSea(): boolean {
+    return this.pathToSeaFC.features.length > 0;
+  }
+
+  private syncPathKey(): void {
+    document.getElementById("legend-path-group")?.classList.toggle("hidden", !this.hasPathToSea());
+  }
+
   clearPathToSea(): void {
     this.pathToSeaFC = { type: "FeatureCollection", features: [] };
+    this.syncPathKey();
     const src = this.map.getSource(PATH_SRC) as maplibregl.GeoJSONSource | undefined;
     src?.setData(this.pathToSeaFC as unknown as GeoJSON.GeoJSON);
   }

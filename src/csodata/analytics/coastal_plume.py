@@ -16,7 +16,9 @@ Method (see ``docs/design/plume-model.md``):
   conserved and every such contact is counted.
 * Field: particle mass is deposited on the water cells of the mask and smoothed
   by masked (no-flux) diffusion, so concentration never crosses or sits on land.
-  Receptor exposure is read from that field.
+* Receptors: exposure is the value of that field at the receptor's water cell, read
+  through the smoothing kernel of that one cell. Sources near a receptor release
+  extra particles that count only here, which cuts random noise at little cost.
 """
 
 from __future__ import annotations
@@ -68,7 +70,11 @@ BACT_DECAY_NIGHT_K = math.log(10.0) / 30.0  # T90 = 30h nighttime survival
 COASTLINE_PATH = Path(__file__).parents[1] / "export" / "assets" / "uk_coastline.geojson"
 
 PARTICLE_LIFETIME_H = 72.0
-PARTICLES_PER_SOURCE_HOUR = 8
+PARTICLES_PER_SOURCE_HOUR = 8  # drawn on the map
+# Sources within this range of a bathing or shellfish water release more particles, used
+# only for the per-water index. See "Random noise" in docs/design/plume-model.md.
+RECEPTOR_PARTICLES_PER_SOURCE_HOUR = 96
+RECEPTOR_SOURCE_RANGE_M = 20_000.0
 SUBSTEPS_PER_HOUR = 4
 WIND_DRIFT_AMM15 = 0.015
 WIND_DRIFT_FALLBACK = 0.03
@@ -714,7 +720,6 @@ class FieldWindow:
     water: np.ndarray  # fine water mask (ny, nx)
     display: np.ndarray  # water cells no shoreline passes through (export footprint)
     coarse_water: np.ndarray  # 2x2 block water mask
-    labels: np.ndarray  # connected water regions (fine)
     pixel_cell: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
     lon0: float = 0.0
     lat1: float = 0.0
@@ -757,7 +762,6 @@ def _plan_windows(mask: LandMask, xs: np.ndarray, ys: np.ndarray) -> list[FieldW
         if not water.any():
             continue
         blocks = water.reshape((iy1 - iy0) // 2, 2, (ix1 - ix0) // 2, 2).sum(axis=(1, 3))
-        labels_w, _ = ndimage.label(water)
         display = water.copy()
         if mask.coast is not None:
             display &= ~mask.coast[iy0:iy1, ix0:ix1]
@@ -776,7 +780,6 @@ def _plan_windows(mask: LandMask, xs: np.ndarray, ys: np.ndarray) -> list[FieldW
                 water=water,
                 display=display,
                 coarse_water=blocks >= 2,
-                labels=labels_w,
             )
         )
     return windows
@@ -874,22 +877,27 @@ def _prepare_window_pixels(win: FieldWindow, cell_m: float) -> None:
     glon, glat = np.meshgrid(plon, plat)
     flat_display = win.display.ravel()
 
-    def _cells(lon_arr: np.ndarray, lat_arr: np.ndarray) -> np.ndarray:
+    def _cells(
+        lon_arr: np.ndarray, lat_arr: np.ndarray, bounds: tuple[int, int, int, int]
+    ) -> np.ndarray:
+        x0, y0, x1, y1 = bounds
         pe, pn = to_osgb.transform(lon_arr.ravel(), lat_arr.ravel())
         ix = np.floor(np.asarray(pe) / cell_m).astype(np.int64) - win.ix0
         iy = np.floor(np.asarray(pn) / cell_m).astype(np.int64) - win.iy0
-        ok = (ix >= cx0) & (iy >= cy0) & (ix < cx1) & (iy < cy1)
+        ok = (ix >= x0) & (iy >= y0) & (ix < x1) & (iy < y1)
         out = np.full(ix.shape, -1, dtype=np.int64)
         out[ok] = iy[ok] * win.nx + ix[ok]
         out[(out >= 0) & ~flat_display[np.maximum(out, 0)]] = -1
         return out
 
-    cell = _cells(glon, glat)
+    # The centre decides which tile draws a pixel. Corners may lie in the halo: testing
+    # them against the core dropped every pixel on a tile join from both tiles.
+    cell = _cells(glon, glat, win.core)
     # A pixel is drawn only if its whole footprint (all four corners) is in
     # water cells that no shoreline crosses, so it can never cover land.
     for sx in (-0.5, 0.5):
         for sy in (-0.5, 0.5):
-            corner = _cells(glon + sx * EXPORT_DLON, glat + sy * EXPORT_DLAT)
+            corner = _cells(glon + sx * EXPORT_DLON, glat + sy * EXPORT_DLAT, (0, 0, win.nx, win.ny))
             cell[corner < 0] = -1
     win.pixel_cell = cell
     win.lon0 = lon0
@@ -1103,6 +1111,7 @@ def _load_receptors(store: LakehouseStore) -> list[dict[str, Any]]:
         WHERE (bathing_water_name IS NOT NULL OR shellfish_water_name IS NOT NULL)
           AND lat IS NOT NULL AND lon IS NOT NULL
         GROUP BY 1
+        ORDER BY 1
         """
     ).to_dicts()
     receptors: list[dict[str, Any]] = []
@@ -1117,28 +1126,22 @@ def _load_receptors(store: LakehouseStore) -> list[dict[str, Any]]:
                     "lon": round(float(r["lon"]), 4),
                     "easting": float(re),
                     "northing": float(rn),
-                    "direct_load": 0.0,
-                    "river_load": 0.0,
-                    "top_sources": {},
                 }
             )
     return receptors
 
 
-def _nearest_water_cell(
-    win: FieldWindow, cell_m: float, easting: float, northing: float
-) -> tuple[int, int] | None:
-    ix = int(easting // cell_m) - win.ix0
-    iy = int(northing // cell_m) - win.iy0
-    cx0, cy0, cx1, cy1 = win.core
-    if not (cx0 <= ix < cx1 and cy0 <= iy < cy1):
-        return None  # each receptor belongs to exactly one tile core
-    r = int(math.ceil(RECEPTOR_SEARCH_M / cell_m))
-    y0, y1 = max(0, iy - r), min(win.ny, iy + r + 1)
-    x0, x1 = max(0, ix - r), min(win.nx, ix + r + 1)
+def _nearest_water_cell(mask: LandMask, easting: float, northing: float) -> tuple[int, int] | None:
+    """(row, col) of the water cell nearest a point, within ``RECEPTOR_SEARCH_M``."""
+    ix = int(easting // mask.cell_m)
+    iy = int(northing // mask.cell_m)
+    ny, nx = mask.grid.shape
+    r = int(math.ceil(RECEPTOR_SEARCH_M / mask.cell_m))
+    y0, y1 = max(0, iy - r), min(ny, iy + r + 1)
+    x0, x1 = max(0, ix - r), min(nx, ix + r + 1)
     if y0 >= y1 or x0 >= x1:
         return None
-    wy, wx = np.nonzero(win.water[y0:y1, x0:x1])
+    wy, wx = np.nonzero(~mask.grid[y0:y1, x0:x1])
     if wy.size == 0:
         return None
     d2 = (wy + y0 - iy) ** 2 + (wx + x0 - ix) ** 2
@@ -1146,6 +1149,77 @@ def _nearest_water_cell(
     if d2[k] > r * r:
         return None
     return int(wy[k] + y0), int(wx[k] + x0)
+
+
+@dataclass
+class ReceptorKernel:
+    """Weight of a unit of particle mass in each nearby cell on one receptor's field value.
+
+    The field is linear in particle mass and masked diffusion is symmetric, so diffusing a
+    unit mass from the receptor's cell gives the weight of every cell on that receptor.
+    This equals ``_window_field`` at the cell without computing the rest of the field.
+    """
+
+    row0: int  # south-west corner (mask cells, even so 2x2 coarse blocks line up)
+    col0: int
+    young: np.ndarray  # (n, n) fine cells
+    old: np.ndarray  # (n / 2, n / 2) coarse cells
+
+
+def _receptor_kernel(mask: LandMask, row: int, col: int) -> ReceptorKernel:
+    half = 2 * (FIELD_OLD_ITERS + 2)
+    row0, col0 = (row - half) // 2 * 2, (col - half) // 2 * 2
+    n = 2 * half + 4
+    ny, nx = mask.grid.shape
+    rows, cols = np.arange(row0, row0 + n), np.arange(col0, col0 + n)
+    in_y, in_x = (rows >= 0) & (rows < ny), (cols >= 0) & (cols < nx)
+    water = np.zeros((n, n), dtype=bool)
+    water[np.ix_(in_y, in_x)] = ~mask.grid[np.ix_(rows[in_y], cols[in_x])]
+    unit = np.zeros((n, n))
+    unit[row - row0, col - col0] = 1.0
+    young = masked_diffusion(unit, water, FIELD_YOUNG_ITERS)
+
+    # Old particles: transpose of the bilinear 2x upsampling (weights 3/4 and 1/4 per
+    # axis; a coarse cell's mass is shared by four fine cells), then coarse diffusion.
+    coarse_water = water.reshape(n // 2, 2, n // 2, 2).sum(axis=(1, 3)) >= 2
+    (cy, odd_y), (cx, odd_x) = divmod(row - row0, 2), divmod(col - col0, 2)
+    coarse = np.zeros((n // 2, n // 2))
+    for yy, wy in ((cy, 0.75), (cy + (1 if odd_y else -1), 0.25)):
+        for xx, wx in ((cx, 0.75), (cx + (1 if odd_x else -1), 0.25)):
+            coarse[yy, xx] += wy * wx / 4.0
+    return ReceptorKernel(row0, col0, young, masked_diffusion(coarse, coarse_water, FIELD_OLD_ITERS))
+
+
+def _add_receptor_loads(
+    loads: np.ndarray,
+    kernels: list[ReceptorKernel | None],
+    cell_m: float,
+    xs: np.ndarray,
+    ys: np.ndarray,
+    ages: np.ndarray,
+    src: np.ndarray,
+    masses: np.ndarray,
+) -> None:
+    """Add one hour's field value at each receptor to ``loads`` (receptors, sources)."""
+    if xs.size == 0:
+        return
+    iy = np.floor(ys / cell_m).astype(np.int64)
+    order = np.argsort(iy, kind="stable")
+    iy = iy[order]
+    ix = np.floor(xs / cell_m).astype(np.int64)[order]
+    for r_i, ker in enumerate(kernels):
+        if ker is None:
+            continue
+        n = ker.young.shape[0]
+        lo, hi = np.searchsorted(iy, [ker.row0, ker.row0 + n])
+        k = lo + np.flatnonzero((ix[lo:hi] >= ker.col0) & (ix[lo:hi] < ker.col0 + n))
+        if k.size == 0:
+            continue
+        dy, dx, p = iy[k] - ker.row0, ix[k] - ker.col0, order[k]
+        weight = np.where(
+            ages[p] < FIELD_YOUNG_AGE_H, ker.young[dy, dx], ker.old[dy // 2, dx // 2]
+        )
+        loads[r_i] += np.bincount(src[p], weights=weight * masses[p], minlength=loads.shape[1])
 
 
 # ---------------------------------------------------------------------------
@@ -1169,8 +1243,15 @@ def simulate_coastal_plumes(
     fetch_live_marine: bool = True,
     particles_per_source_hour: int = PARTICLES_PER_SOURCE_HOUR,
     land_mask: LandMask | None = None,
+    receptor_particles_per_source_hour: int = RECEPTOR_PARTICLES_PER_SOURCE_HOUR,
+    seed: int = RNG_SEED,
 ) -> dict[str, Any]:
-    """Run the water-bounded particle model for direct coastal CSOs and river mouths."""
+    """Run the water-bounded particle model for direct coastal CSOs and river mouths.
+
+    Every source releases ``particles_per_source_hour`` particles for the map. Sources near
+    a receptor release ``receptor_particles_per_source_hour`` in all: the extra ones follow
+    the same physics but count only towards ``bathing_water_attribution``.
+    """
     timestamps = river_result.timestamps
     if not timestamps:
         return _empty_result()
@@ -1201,6 +1282,8 @@ def simulate_coastal_plumes(
         )
     if not sources:
         return _empty_result(particle_frames=[[] for _ in range(n_steps)])
+    # Random draws are taken in source order, which SQL does not guarantee.
+    sources.sort(key=lambda s: s["source_id"])
 
     mask = land_mask if land_mask is not None else build_gb_land_mask(store)
     land_repositioned_sources = 0
@@ -1231,10 +1314,22 @@ def simulate_coastal_plumes(
         sources, t_dts, fetch_live_marine, store.root_dir, land_at=mask.land_at
     )
     receptors = _load_receptors(store)
-    rng = np.random.default_rng(RNG_SEED)
+    receptor_cells = [_nearest_water_cell(mask, r["easting"], r["northing"]) for r in receptors]
+    kernels = [_receptor_kernel(mask, *cell) if cell else None for cell in receptor_cells]
+    receptor_loads = np.zeros((len(receptors), len(sources)))
+    n_map = particles_per_source_hour
+    n_released = np.full(len(sources), n_map, dtype=np.int64)
+    cell_rc = np.array([c for c in receptor_cells if c], dtype=float).reshape(-1, 2)
+    cell_n, cell_e = ((cell_rc + 0.5) * mask.cell_m).T
+    for s_i, src in enumerate(sources):
+        d_m = np.hypot(cell_e - src["release_e"], cell_n - src["release_n"])
+        if d_m.min(initial=np.inf) <= RECEPTOR_SOURCE_RANGE_M:
+            n_released[s_i] = max(n_map, receptor_particles_per_source_hour)
+    rng = np.random.default_rng(seed)
     to_wgs = Transformer.from_crs("EPSG:27700", "EPSG:4326", always_xy=True)
 
-    # Particle state
+    # Particle state. bact and pers are the mass a particle carries on the map, so its
+    # share of the receptor index is pers * n_map / n_released[source].
     px = np.zeros(0)
     py = np.zeros(0)
     bact = np.zeros(0)
@@ -1242,6 +1337,7 @@ def simulate_coastal_plumes(
     age = np.zeros(0)
     src_idx = np.zeros(0, dtype=np.int64)
     is_rm = np.zeros(0, dtype=np.int8)
+    on_map = np.zeros(0, dtype=bool)
     shoreline_contacts = 0
     snapshots: list[dict[str, np.ndarray]] = []
     dt_sub = 3600.0 / SUBSTEPS_PER_HOUR
@@ -1253,9 +1349,9 @@ def simulate_coastal_plumes(
         if px.size:
             age = age + 1.0
             bact = bact * math.exp(-k_bact)
-            alive = (age <= PARTICLE_LIFETIME_H) & (pers >= 0.01 / particles_per_source_hour)
-            px, py, bact, pers, age, src_idx, is_rm = (
-                a[alive] for a in (px, py, bact, pers, age, src_idx, is_rm)
+            alive = (age <= PARTICLE_LIFETIME_H) & (pers >= 0.01 / n_map)
+            px, py, bact, pers, age, src_idx, is_rm, on_map = (
+                a[alive] for a in (px, py, bact, pers, age, src_idx, is_rm, on_map)
             )
             for sub in range(SUBSTEPS_PER_HOUR):
                 t_sub = t_unix - 3600.0 + sub * dt_sub
@@ -1267,7 +1363,7 @@ def simulate_coastal_plumes(
                 px, py, contact = advance_particles(
                     mask, px, py, u2 * dt_sub + rx, v2 * dt_sub + ry
                 )
-                shoreline_contacts += int(contact.sum())
+                shoreline_contacts += int((contact & on_map).sum())
 
         # Emit this hour's particles
         new_x: list[np.ndarray] = []
@@ -1276,7 +1372,7 @@ def simulate_coastal_plumes(
         new_p: list[np.ndarray] = []
         new_s: list[np.ndarray] = []
         new_r: list[np.ndarray] = []
-        n_per = particles_per_source_hour
+        new_m: list[np.ndarray] = []
         for s_i, src in enumerate(sources):
             if src["source_type"] == "river_mouth":
                 b_m = float(src["bact_flux"][step_idx])
@@ -1287,6 +1383,7 @@ def simulate_coastal_plumes(
                 rm = 0
             if p_m < 0.01:
                 continue
+            n_per = int(n_released[s_i])
             jx = src["release_e"] + rng.normal(0.0, RELEASE_SIGMA_M, n_per)
             jy = src["release_n"] + rng.normal(0.0, RELEASE_SIGMA_M, n_per)
             bad = ~mask.path_is_water(
@@ -1296,10 +1393,11 @@ def simulate_coastal_plumes(
             jy[bad] = src["release_n"]
             new_x.append(jx)
             new_y.append(jy)
-            new_b.append(np.full(n_per, b_m / n_per))
-            new_p.append(np.full(n_per, p_m / n_per))
+            new_b.append(np.full(n_per, b_m / n_map))
+            new_p.append(np.full(n_per, p_m / n_map))
             new_s.append(np.full(n_per, s_i, dtype=np.int64))
             new_r.append(np.full(n_per, rm, dtype=np.int8))
+            new_m.append(np.arange(n_per) < n_map)
         if new_x:
             px = np.concatenate([px, *new_x])
             py = np.concatenate([py, *new_y])
@@ -1308,16 +1406,26 @@ def simulate_coastal_plumes(
             age = np.concatenate([age, np.full(sum(a.size for a in new_x), 0.5)])
             src_idx = np.concatenate([src_idx, *new_s])
             is_rm = np.concatenate([is_rm, *new_r])
+            on_map = np.concatenate([on_map, *new_m])
 
+        _add_receptor_loads(
+            receptor_loads,
+            kernels,
+            mask.cell_m,
+            px,
+            py,
+            age,
+            src_idx,
+            pers * (n_map / n_released)[src_idx],
+        )
         snapshots.append(
             {
-                "x": px.copy(),
-                "y": py.copy(),
-                "bact": bact.copy(),
-                "pers": pers.copy(),
-                "age": age.copy(),
-                "src": src_idx.copy(),
-                "rm": is_rm.copy(),
+                "x": px[on_map],
+                "y": py[on_map],
+                "bact": bact[on_map],
+                "pers": pers[on_map],
+                "age": age[on_map],
+                "rm": is_rm[on_map],
             }
         )
 
@@ -1328,15 +1436,6 @@ def simulate_coastal_plumes(
     for win in windows:
         _prepare_window_pixels(win, mask.cell_m)
 
-    # Receptors by tile: (receptor index, row, col) of the nearest water cell.
-    rec_by_window: list[list[tuple[int, int, int]]] = [[] for _ in windows]
-    for r_i, rec in enumerate(receptors):
-        for w_i, win in enumerate(windows):
-            cell = _nearest_water_cell(win, mask.cell_m, rec["easting"], rec["northing"])
-            if cell:
-                rec_by_window[w_i].append((r_i, cell[0], cell[1]))
-                break
-
     frames_sparse: list[list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = []
     particle_frames: list[list[list[float]]] = []
     v_max_p = 0.0
@@ -1345,7 +1444,7 @@ def simulate_coastal_plumes(
     for snap in snapshots:
         young = snap["age"] < FIELD_YOUNG_AGE_H
         frame_sparse: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
-        for w_i, win in enumerate(windows):
+        for win in windows:
             layers = np.vstack(
                 [
                     snap["pers"] * (snap["rm"] == 0),
@@ -1358,31 +1457,6 @@ def simulate_coastal_plumes(
             )
             f_pers = f_direct + f_river
             land_cells_nonzero += int(((f_pers > 0) & ~win.water).sum())
-
-            for r_i, cy, cx in rec_by_window[w_i]:
-                rec = receptors[r_i]
-                d_val = float(f_direct[cy, cx])
-                r_val = float(f_river[cy, cx])
-                if d_val + r_val <= 0:
-                    continue
-                rec["direct_load"] += d_val
-                rec["river_load"] += r_val
-                # Attribute to sources whose particles share the receptor's water region nearby.
-                region = win.labels[cy, cx]
-                pix = np.floor(snap["x"] / mask.cell_m).astype(np.int64) - win.ix0
-                piy = np.floor(snap["y"] / mask.cell_m).astype(np.int64) - win.iy0
-                near = (
-                    (np.hypot(snap["x"] - rec["easting"], snap["y"] - rec["northing"]) <= RECEPTOR_SEARCH_M)
-                    & (pix >= 0)
-                    & (piy >= 0)
-                    & (pix < win.nx)
-                    & (piy < win.ny)
-                )
-                if near.any():
-                    same = win.labels[piy[near], pix[near]] == region
-                    for s_i, m in zip(snap["src"][near][same], snap["pers"][near][same], strict=True):
-                        name = sources[int(s_i)]["source_name"]
-                        rec["top_sources"][name] = rec["top_sources"].get(name, 0.0) + float(m)
 
             valid = win.pixel_cell >= 0
             pix_idx = np.nonzero(valid)[0]
@@ -1417,11 +1491,17 @@ def simulate_coastal_plumes(
             particle_frames.append([])
 
     bw_attr: list[dict[str, Any]] = []
-    for rec in receptors:
-        tot = rec["direct_load"] + rec["river_load"]
+    river_source = np.array([src["source_type"] == "river_mouth" for src in sources])
+    for rec, load in zip(receptors, receptor_loads, strict=True):
+        tot = float(load.sum())
         if tot <= 0:
             continue
-        top_src = sorted(rec["top_sources"].items(), key=lambda x: -x[1])[:4]
+        river = float(load[river_source].sum())
+        by_name: dict[str, float] = {}
+        for s_i in np.flatnonzero(load):
+            name = sources[s_i]["source_name"]
+            by_name[name] = by_name.get(name, 0.0) + float(load[s_i])
+        top_src = sorted(by_name.items(), key=lambda x: -x[1])[:4]
         bw_attr.append(
             {
                 "receptor_name": rec["name"],
@@ -1429,8 +1509,8 @@ def simulate_coastal_plumes(
                 "lat": rec["lat"],
                 "lon": rec["lon"],
                 "total_exposure": round(tot, 4),
-                "direct_coastal_pct": round(rec["direct_load"] / tot * 100.0, 1),
-                "inland_river_pct": round(rec["river_load"] / tot * 100.0, 1),
+                "direct_coastal_pct": round((tot - river) / tot * 100.0, 1),
+                "inland_river_pct": round(river / tot * 100.0, 1),
                 "top_sources": [name for name, _ in top_src],
             }
         )
