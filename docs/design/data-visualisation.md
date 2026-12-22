@@ -62,6 +62,16 @@ Observed points always draw above modelled layers, so a model estimate never hid
 - Do not encode by size and colour at once for the same variable.
 - Base map labels must remain legible above model layers; reduce model opacity rather than hide labels.
 
+### Revised times colour mode
+
+"Colour by: Revised times" marks monitors whose feed changed a discharge time after first reporting it (derived, `timestamp_revisions` in the glossary). It serves T2.3, T3.4 and S1.1.
+
+- Colour shows the effect of the latest change: `--rev-shorter`, `--rev-longer`, `--rev-moved`, `--rev-withdrawn`. None is a status colour. Shorter and withdrawn are rings and the others are filled, so the effect does not depend on colour alone.
+- Affected monitors are never clustered. All others are muted, and "None found" is never drawn or worded as good.
+- The key states the period and the count out of the monitors shown. The list on "Can the data be trusted?" is the table equivalent.
+- Describe the change and never a motive. Do not use "edited", "silent" or "tampered".
+- Start times that move later are not shown. In 159 polls from 19 to 22 Dec 2026 they were mostly the next discharge, published late.
+
 ### Key (legend)
 
 - Lists only layers currently visible.

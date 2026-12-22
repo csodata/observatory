@@ -321,12 +321,22 @@ export const GLOSSARY = {
     caveat:
       "Each layer carries its own timestamp; do not assume the hourly model window matches the exact minute of the live poll snapshot. Collapsed states are saved locally in your browser (separate mobile/desktop preference for the timeline).",
   },
+  timestamp_revisions: {
+    title: "Revised times",
+    summary:
+      "The company feed reported a start or stop time for a discharge, then changed it or stopped reporting that discharge. The feed shows that a time changed, not why.",
+    formula:
+      "Consecutive polls of one monitor compared on latest_event_start_utc and latest_event_end_utc, tolerance 60 s. Changed: same start with a different end, same end with a different start, an earlier start that overlaps, or two finished versions that overlap. Withdrawn: the feed goes back to an older discharge. Not counted: a first value, a blanked value, or a later start (the next discharge). Rate = revised discharges / discharges that began in the same polls × 1,000.",
+    caveat:
+      "Late telemetry and routine checking can both change a time. Undercounts changes made and undone between polls, and changes to a discharge after a newer one replaced it in the feed. Companies publish times at different stages of checking, so rates are not a measure of conduct.",
+    methodAnchor: "method-bitemporal",
+  },
   map_color_mode: {
     title: "Map Colour Mode (Status vs. Monitor Metadata)",
     summary:
-      "Switches outfall point colouring between live discharge status, latest <90% operational fault reasons (EA/NRW), EDM commission vintage cohort, or EIR-disclosed sensor hardware type.",
+      "Switches outfall point colouring between live discharge status, latest <90% operational fault reasons (EA/NRW), EDM commission vintage cohort, EIR-disclosed sensor hardware type, or discharge times the feed later revised.",
     formula:
-      "Live Status = polled status_code · Faults <90% = EA/NRW primary reason · Vintage = data_start_calendar_year / initial_edm_commission_date · Sensor = EIR CSV import.",
+      "Live Status = polled status_code · Faults <90% = EA/NRW primary reason · Vintage = data_start_calendar_year / initial_edm_commission_date · Sensor = EIR CSV import · Revised times = effect of the latest change in timestamp_revisions.json.",
     caveat:
       "Sensor hardware types (ultrasonic, radar, float/ballcock, optical) are not published in open UK feeds and remain 'Undisclosed' until WaSC EIR responses are imported.",
     methodAnchor: "method-sensors",

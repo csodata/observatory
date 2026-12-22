@@ -26,6 +26,11 @@ from csodata.export.forensic_bundles import (
     export_outfall_history_shards,
 )
 from csodata.export.static_map import render_static_live_maps
+from csodata.export.timestamp_revisions import (
+    build_timestamp_revisions,
+    revisions_by_monitor,
+    write_timestamp_revisions,
+)
 from csodata.ingest.ea_registry import HARDWARE_FAULT_CODES
 from csodata.ingest.legacy_beachbuoy import generate_legacy_reaudit_report
 from csodata.ingest.protected_waters import build_protected_waters_geojson
@@ -498,6 +503,9 @@ def export_web_bundles(
 
     now_utc = datetime.now(UTC)
 
+    revisions = build_timestamp_revisions(store, now_utc)
+    revised_monitors = revisions_by_monitor(revisions)
+
     # Compute per-asset offline & potential-pollution hours from monitor_observations
     all_obs_df = store.query_df(
         """
@@ -650,6 +658,8 @@ def export_web_bundles(
             ),
             "ao": aonb_list,
         }
+        if row["asset_uid"] in revised_monitors:
+            props["rv"], props["rvk"] = revised_monitors[row["asset_uid"]]
         for k, v in optional_map.items():
             if v is not None:
                 props[k] = v
@@ -767,6 +777,8 @@ def export_web_bundles(
     ent_path = out / "entity_index.json"
     ent_path.write_text(json.dumps(ent_index, separators=(",", ":")), encoding="utf-8")
     outputs["entity_index_json"] = str(ent_path)
+
+    outputs.update(write_timestamp_revisions(revisions, out))
 
     # Counts for the "How the data is checked" panel (after transport bundles are copied)
     checks_path = out / "data_checks.json"

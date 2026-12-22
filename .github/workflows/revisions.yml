@@ -1,0 +1,37 @@
+name: Store revised discharge times
+
+# Finds discharge times that company feeds changed after first reporting them,
+# and adds them to revisions-YYYY-MM.parquet in the monthly snapshot release.
+# The site build holds only 14 days of polls, so this keeps the older ones.
+# Runs overlap by several days: a missed run is filled in by the next one.
+
+on:
+  schedule:
+    - cron: "40 3 * * *"
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Days of polls to scan (use more to fill in earlier history)"
+        default: "7"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: timestamp-revisions
+  cancel-in-progress: false
+
+jobs:
+  revisions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - name: Scan recent polls and update the history
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DAYS: ${{ inputs.days || '7' }}
+        run: |
+          uv run csodata pull-snapshots --backend gh-release --repo "${{ github.repository }}" --days "$DAYS"
+          uv run csodata revisions --push --repo "${{ github.repository }}"

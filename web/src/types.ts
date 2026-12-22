@@ -3,7 +3,7 @@ export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 export type TracerMode = "bacteria" | "persistent" | "spill_count" | "annual_2025";
 export type CoastalScopeMode = "direct" | "upstream_hours" | "upstream_km" | "full_basin";
-export type MapColorMode = "status" | "fault_reason" | "vintage" | "sensor_type";
+export type MapColorMode = "status" | "fault_reason" | "vintage" | "sensor_type" | "revised";
 
 export interface CoastalScopeConfig {
   enabled: boolean;
@@ -64,6 +64,8 @@ export interface OutfallProps {
   cdm?: number | null; // coordinate difference vs permit register (m)
   scn?: string | null; // Welsh Senedd constituency
   ao?: string[] | null; // AONB / National Landscape names (<= 200 m)
+  rv?: number; // Revised discharge times on record
+  rvk?: string; // Effect of the latest one: shorter, longer, moved, withdrawn
 }
 
 export interface OutfallFeature {

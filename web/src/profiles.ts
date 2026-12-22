@@ -21,6 +21,7 @@ import {
   ledgerCoverage,
 } from "./format";
 import { explainBtn } from "./popover";
+import { loadRevisions, monitorRevisionsHtml } from "./revisions";
 import { renderSortableTable } from "./table";
 import type {
   CompanyHistoryShard,
@@ -247,6 +248,8 @@ export function renderMonitorProfile(opts: {
         <span class="card-hint"><span class="tier-tag">Derived</span> Reconstructed from 15-minute polls</span>
       </div>
       <div id="profile-events-table"></div>
+      <h3 class="profile-section-head">Revised times ${explainBtn("timestamp_revisions")} <span class="tier-tag">Derived</span></h3>
+      <div id="profile-revisions"><p class="muted-inline">Loading revised times&hellip;</p></div>
     </div>
 
     <div class="table-card">
@@ -308,6 +311,13 @@ export function renderMonitorProfile(opts: {
         { key: "dur", label: "Duration", align: "right", sortValue: (r) => r[2] ?? -1, render: (r) => minutesAsHours(r[2]) },
         { key: "wc", label: "Weather", explainKey: "weather_attribution", sortValue: (r) => r[3] ?? "", render: (r) => (r[3] ? escapeHtml(WEATHER_LABELS[r[3]] ?? r[3]) : "&mdash;") },
       ],
+    });
+  }
+
+  const revisionsEl = document.getElementById("profile-revisions");
+  if (revisionsEl) {
+    void loadRevisions().then((b) => {
+      revisionsEl.innerHTML = monitorRevisionsHtml(b, uid);
     });
   }
 

@@ -234,3 +234,41 @@ def pull_from_gh_release(
         total_rows += tbl.num_rows
 
     return total_rows
+
+
+def pull_revision_files(dest: Path, repo: str | None = None) -> list[Path]:
+    """Download every monthly revision file from the snapshot releases.
+
+    Raises CalledProcessError if a release or an existing file cannot be read,
+    so a caller never mistakes a failed download for an empty history.
+    """
+    repo_args = ["--repo", repo] if repo else []
+    dest.mkdir(parents=True, exist_ok=True)
+
+    def _gh(*args: str) -> str:
+        return subprocess.run(
+            ["gh", *args, *repo_args], capture_output=True, text=True, check=True
+        ).stdout
+
+    tags = _gh("release", "list", "--limit", "500", "--json", "tagName", "--jq", ".[].tagName")
+    pulled: list[Path] = []
+    for tag in sorted(t for t in tags.split() if t.startswith("snapshots-")):
+        name = f"revisions-{tag.removeprefix('snapshots-')}.parquet"
+        assets = _gh("release", "view", tag, "--json", "assets", "--jq", ".assets[].name")
+        if name not in assets.split():
+            continue
+        path = dest / name
+        _gh("release", "download", tag, "-p", name, "-O", str(path), "--clobber")
+        pulled.append(path)
+    return pulled
+
+
+def push_revision_files(paths: list[Path], repo: str | None = None) -> None:
+    """Upload monthly revision files to the snapshot release of the same month."""
+    repo_args = ["--repo", repo] if repo else []
+    for path in paths:
+        tag = f"snapshots-{path.stem.removeprefix('revisions-')}"
+        _ensure_gh_release(tag, repo_args)
+        subprocess.run(
+            ["gh", "release", "upload", tag, str(path), "--clobber", *repo_args], check=True
+        )
