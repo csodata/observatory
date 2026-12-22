@@ -51,7 +51,7 @@ Draw order, top to bottom, and the weight each gets:
 4. Offline: hollow ring
 5. Not discharging: small, neutral, low contrast. Clustered
 6. Clusters: neutral fill, count label in default text
-7. Modelled layers (river load, coastal plume field, model particles): modelled ramp, below all observed points, reduced opacity, dashed outlines where shapes are drawn. The coastal plume field is a hatched raster drawn only on water cells of the 100 m shoreline mask (see [plume-model.md](plume-model.md)); no modelled layer may draw on land
+7. Modelled layers (river load, coastal plume field, model particles): modelled ramp, below all observed points, reduced opacity, dashed outlines where shapes are drawn. The coastal plume field is a hatched raster drawn only on water cells of the 100 m shoreline mask (see [plume-model.md](plume-model.md)). Zoomed out, where a cell covers less than two screen pixels, the hatch cannot be made out and is left off at the same average strength. No modelled layer may draw on land
 8. Rain (observed, Met Office radar): a smoothed picture of the 5 km grid, below the modelled layers. Rain may cover land
 9. Base map
 

@@ -3,7 +3,7 @@ import {
   loadPlumeField,
   loadPlumeParticles,
   paintWindow,
-  PLUME_SUPERSAMPLE,
+  plumeScale,
   resolveRamp,
   type PlumeField,
 } from "./plumeField";
@@ -61,8 +61,8 @@ const PATH_TIDAL_LABEL = "path-to-sea-tidal-label";
 const PATH_MOUTH = "path-to-sea-mouth";
 const PLUME_PUFFS = "coastal-plumes-puffs";
 const PLUME_FIELD_PREFIX = "coastal-plume-field-";
-const TRANSPARENT_PIXEL =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+/** Not 1: MapLibre keeps the filter it picks for a square image, which later draws black. */
+const PLUME_EMPTY_WIDTH = 2;
 const FORCING_TIER_LABELS: Record<string, string> = {
   amm15: "Met Office AMM15 shelf model (1.5 km)",
   open_meteo: "Open-Meteo point currents (coarse)",
@@ -185,7 +185,8 @@ export class ObservatoryMap {
   private plumeParticles: Array<Array<[number, number, number]>> | null = null;
   private plumeParticlesRequested = false;
   private plumeFieldLayerCount = 0;
-  private plumeCanvas: HTMLCanvasElement | null = null;
+  /** One canvas per field window, PLUME_EMPTY_WIDTH by 1 while it has nothing to show. */
+  private plumeCanvases: HTMLCanvasElement[] = [];
   /** Per window: key of what is currently drawn ("" = transparent). */
   private plumeDrawn: string[] = [];
   private protectedWatersData: ProtectedWatersGeoJSON | null = null;
@@ -1192,7 +1193,7 @@ export class ObservatoryMap {
     }
   }
 
-  /** Add one image source + raster layer per field window (idempotent, survives style reloads). */
+  /** Add one canvas source + raster layer per field window (idempotent, survives style reloads). */
   private syncPlumeFieldLayers(): void {
     const field = this.plumeField;
     if (!field || !this.map.getSource(PLUME_SRC)) return;
@@ -1201,10 +1202,17 @@ export class ObservatoryMap {
       this.transportState.showPlumes && this.transportState.tracerMode !== "annual_2025";
     for (let i = 0; i < n; i++) {
       const id = `${PLUME_FIELD_PREFIX}${i}`;
+      if (!this.plumeCanvases[i]) {
+        const canvas = document.createElement("canvas");
+        canvas.width = PLUME_EMPTY_WIDTH;
+        canvas.height = 1;
+        this.plumeCanvases[i] = canvas;
+      }
       if (!this.map.getSource(id)) {
         this.map.addSource(id, {
-          type: "image",
-          url: TRANSPARENT_PIXEL,
+          type: "canvas",
+          canvas: this.plumeCanvases[i],
+          animate: false,
           coordinates: field.windowCoordinates(i),
         });
       }
@@ -1229,7 +1237,7 @@ export class ObservatoryMap {
     this.plumeDrawn = new Array(n).fill("");
   }
 
-  /** Paint the active frame of the field into each window's image source. */
+  /** Paint the active frame of the field into each window's canvas. */
   private renderPlumeField(): void {
     const field = this.plumeField;
     if (!field || this.plumeFieldLayerCount === 0) return;
@@ -1261,62 +1269,61 @@ export class ObservatoryMap {
       [0.68, pal.model3],
       [1, pal.model4],
     ]);
-    if (!this.plumeCanvas) this.plumeCanvas = document.createElement("canvas");
-    const canvas = this.plumeCanvas;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    // Paint only windows in view (plus a margin) that have values; clear the rest once.
+    // Zoomed far out, one image pixel per cell is already finer than the screen.
+    const worldPx = 512 * 2 ** this.map.getZoom() * this.map.getPixelRatio();
+    const cellPx = (field.header.dlon / 360) * worldPx;
+    // Paint only windows in view (plus a margin) that have values. Empty the rest:
+    // that frees their memory, and stops an old hour showing when the map moves.
     const bounds = this.map.getBounds();
     const padLon = (bounds.getEast() - bounds.getWest()) * 0.25;
     const padLat = (bounds.getNorth() - bounds.getSouth()) * 0.25;
     const frameKey = `${frameIdx}:${cumulative ? 1 : 0}:${tracer}:${document.documentElement.dataset.theme ?? ""}`;
     field.header.windows.forEach((win, i) => {
       const src = this.map.getSource(`${PLUME_FIELD_PREFIX}${i}`) as
-        | maplibregl.ImageSource
+        | maplibregl.CanvasSource
         | undefined;
       if (!src) return;
+      const canvas = this.plumeCanvases[i];
       const [[west, north], , [east, south]] = field.windowCoordinates(i);
       const inView =
         east >= bounds.getWest() - padLon &&
         west <= bounds.getEast() + padLon &&
         north >= bounds.getSouth() - padLat &&
         south <= bounds.getNorth() + padLat;
-      const values = dense[i];
-      let hasValue = false;
-      if (inView) {
-        for (let k = 0; k < values.length; k++) {
-          if (values[k] > 0) {
-            hasValue = true;
-            break;
-          }
-        }
+      const cells = field.filledCells(i);
+      if (!inView || cells.length === 0) {
+        if (canvas.height === 1) return;
+        canvas.width = PLUME_EMPTY_WIDTH;
+        canvas.height = 1;
+        this.plumeDrawn[i] = "";
+      } else {
+        const scale = plumeScale(cellPx, win);
+        const key = `${frameKey}:${scale}`;
+        if (this.plumeDrawn[i] === key) return;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        this.plumeDrawn[i] = key;
+        const width = win.w * scale;
+        const height = win.h * scale;
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== height) canvas.height = height;
+        const image = ctx.createImageData(width, height);
+        paintWindow(
+          dense[i],
+          cells,
+          win.w,
+          scale,
+          vRef,
+          ramp,
+          image,
+          Math.round(win.lon0 / field.header.dlon),
+          Math.round(-win.lat1 / field.header.dlat)
+        );
+        ctx.putImageData(image, 0, 0);
       }
-      if (!inView || !hasValue) {
-        // Off-screen windows keep their last image until they come into view.
-        if (inView && this.plumeDrawn[i] !== "") {
-          src.updateImage({ url: TRANSPARENT_PIXEL, coordinates: field.windowCoordinates(i) });
-          this.plumeDrawn[i] = "";
-        }
-        return;
-      }
-      if (this.plumeDrawn[i] === frameKey) return;
-      this.plumeDrawn[i] = frameKey;
-      const ss = PLUME_SUPERSAMPLE;
-      canvas.width = win.w * ss;
-      canvas.height = win.h * ss;
-      const image = ctx.createImageData(win.w * ss, win.h * ss);
-      paintWindow(
-        dense[i],
-        win.w,
-        win.h,
-        vRef,
-        ramp,
-        image,
-        Math.round(win.lon0 / field.header.dlon),
-        Math.round(-win.lat1 / field.header.dlat)
-      );
-      ctx.putImageData(image, 0, 0);
-      src.updateImage({ url: canvas.toDataURL("image/png"), coordinates: field.windowCoordinates(i) });
+      // MapLibre copies a still canvas when its source is played and paused.
+      src.play?.();
+      src.pause?.();
     });
   }
 
