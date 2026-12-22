@@ -3451,22 +3451,45 @@ input[type="search"] {
   border-style: dashed;
 }
 
-.legend-rain-row {
-  gap: 2px;
+.legend-rain {
+  display: grid;
+  gap: 0.15rem;
 }
-.legend-rain-swatch {
-  display: inline-block;
-  width: 12px;
-  height: 12px;
-  border-radius: 2px;
+/* Log scale from 0.1 to 10 mm. The stops match rainRamp() in rainRadar.ts. */
+.legend-rain-bar {
+  height: 10px;
+  border-radius: 3px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--rain-1) 15%,
+    var(--rain-2) 50%,
+    var(--rain-3) 74%,
+    var(--rain-4) 85%
+  );
 }
-.legend-rain-row > span:last-child {
-  margin-left: 0.4rem;
+.legend-rain-labels {
+  position: relative;
+  height: 1.1em;
+  font-size: 0.68rem;
+  color: var(--muted);
 }
-.legend-rain-1 { background: var(--rain-1); }
-.legend-rain-2 { background: var(--rain-2); }
-.legend-rain-3 { background: var(--rain-3); }
-.legend-rain-4 { background: var(--rain-4); }
+.legend-rain-labels > span {
+  position: absolute;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+.legend-rain-labels > span:nth-child(1) { left: 0; transform: none; }
+.legend-rain-labels > span:nth-child(2) { left: 35%; }
+.legend-rain-labels > span:nth-child(3) { left: 65%; }
+.legend-rain-labels > span:nth-child(4) { right: 0; transform: none; }
+.legend-rain-credit {
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+.legend-rain-note {
+  font-weight: 600;
+}
 
 /* "How the data is checked" panel */
 .data-checks-table th[scope="row"] {

@@ -52,6 +52,10 @@ export class PlumeField {
   readonly header: PlumeFieldHeader;
   private readonly frames: SparseCells[][];
   private dense: Float32Array[] = [];
+  /** Cells of `dense` above zero, so that clearing and painting skip the empty sea. */
+  private filled: Uint32Array[] = [];
+  private filledCount: number[] = [];
+  private computedKey = "";
   private cumulativeMax: Record<PlumeTracer, number | null> = { persistent: null, bacteria: null };
 
   constructor(header: PlumeFieldHeader, frames: SparseCells[][]) {
@@ -79,6 +83,7 @@ export class PlumeField {
       }
     }
     this.cumulativeMax.bacteria = null;
+    this.computedKey = "";
   }
 
   /** Corner coordinates for a window, in MapLibre image-source order (NW, NE, SE, SW). */
@@ -100,8 +105,17 @@ export class PlumeField {
     const wins = this.header.windows;
     if (this.dense.length !== wins.length) {
       this.dense = wins.map((w) => new Float32Array(w.w * w.h));
+      this.filled = wins.map(() => new Uint32Array(1024));
+      this.filledCount = wins.map(() => 0);
     }
-    for (const d of this.dense) d.fill(0);
+    const key = `${idx}:${cumulative ? 1 : 0}:${tracer}`;
+    if (key === this.computedKey) return this.dense;
+    this.computedKey = key;
+    for (let wi = 0; wi < wins.length; wi++) {
+      const out = this.dense[wi];
+      for (const c of this.filledCells(wi)) out[c] = 0;
+      this.filledCount[wi] = 0;
+    }
     const start = cumulative ? 0 : idx;
     for (let f = start; f <= idx; f++) {
       const frame = this.frames[f];
@@ -111,10 +125,29 @@ export class PlumeField {
         const out = this.dense[wi];
         const vals = tracer === "bacteria" ? cells.bact : cells.pers;
         if (!vals) continue;
-        for (let k = 0; k < cells.idx.length; k++) out[cells.idx[k]] += vals[k];
+        let filled = this.filled[wi];
+        let n = this.filledCount[wi];
+        if (n + cells.idx.length > filled.length) {
+          filled = new Uint32Array(Math.min(out.length, 2 * (n + cells.idx.length)));
+          filled.set(this.filledCells(wi));
+          this.filled[wi] = filled;
+        }
+        for (let k = 0; k < cells.idx.length; k++) {
+          const v = vals[k];
+          if (v <= 0) continue;
+          const c = cells.idx[k];
+          if (out[c] === 0) filled[n++] = c;
+          out[c] += v;
+        }
+        this.filledCount[wi] = n;
       }
     }
     return this.dense;
+  }
+
+  /** Indices of the cells above zero in a window of the last computed field. */
+  filledCells(i: number): Uint32Array {
+    return this.filled[i].subarray(0, this.filledCount[i]);
   }
 
   /** Reference value for colour scaling: fixed over the whole timeline for a mode. */
@@ -170,7 +203,7 @@ async function inflate(buf: ArrayBuffer): Promise<ArrayBuffer> {
   return new Response(stream).arrayBuffer();
 }
 
-async function fetchInflated(url: string): Promise<ArrayBuffer | null> {
+export async function fetchInflated(url: string): Promise<ArrayBuffer | null> {
   try {
     const res = await fetch(url);
     if (!res.ok) return null;
@@ -294,48 +327,63 @@ export function resolveRamp(ramp: PlumeRamp): Array<[number, [number, number, nu
 }
 
 /**
- * Image pixels per grid cell along each axis. The hatch is drawn on these
- * sub-pixels so its lines are a fraction of a cell wide: drawn per cell, a
- * 1-cell hatch line reads as diagonal banding in the data at close zoom.
+ * Image pixels per grid cell along each axis when zoomed in. The hatch is drawn
+ * on these sub-pixels so its lines are a fraction of a cell wide: drawn per
+ * cell, a 1-cell hatch line reads as diagonal banding in the data at close zoom.
  */
-export const PLUME_SUPERSAMPLE = 3;
+const PLUME_SUPERSAMPLE = 3;
+/** Screen pixels a cell must cover before its hatch can be made out. */
+const HATCH_MIN_CELL_PX = 2;
+
+/**
+ * Image pixels per grid cell for a window whose cells cover `cellPx` screen pixels.
+ *
+ * MapLibre expects mipmaps for square power-of-two images and draws them black
+ * without, so a window of that size always gets the finer image.
+ */
+export function plumeScale(cellPx: number, win: PlumeFieldWindow): number {
+  const powerOfTwoSquare = win.w === win.h && (win.w & (win.w - 1)) === 0;
+  return cellPx >= HATCH_MIN_CELL_PX || powerOfTwoSquare ? PLUME_SUPERSAMPLE : 1;
+}
+
 /** Hatch period in sub-pixels (5 / 3 ≈ 1.7 cells, lines 1/3 of a cell wide). */
 const HATCH_SPACING = 5;
 const BASE_OPACITY = 0.75;
 const HATCH_BOOST = 1.35;
+/** Average strength of a hatched cell, used where the lines are too fine to draw. */
+const HATCH_MEAN = (HATCH_SPACING - 1 + HATCH_BOOST) / HATCH_SPACING;
 /** Below this share of the log range a pixel is left transparent. */
 const VISIBLE_FLOOR = 0.02;
 /** Colour range in decades below the reference maximum. */
 const COLOUR_DECADES = 2.5;
 
 /**
- * Paint one window's values into an ImageData using the modelled ramp, with a
- * fine diagonal hatch (modelled-tier styling) and reduced opacity.
+ * Paint one window's values into a blank ImageData using the modelled ramp, with
+ * a fine diagonal hatch (modelled-tier styling) and reduced opacity.
  *
- * `image` must be `width * PLUME_SUPERSAMPLE` by `height * PLUME_SUPERSAMPLE`.
+ * `cells` lists the cells to paint. `image` must be `scale` times `width` pixels
+ * across, with `scale` from `plumeScale`; at 1 the hatch is left out.
  * `originCol` and `originRow` are the window's offset on the global grid, so
  * hatch lines run on unbroken across window edges.
  */
 export function paintWindow(
   values: Float32Array,
+  cells: Uint32Array,
   width: number,
-  height: number,
+  scale: number,
   vRef: number,
   ramp: Array<[number, [number, number, number, number]]>,
   image: ImageData,
-  originCol = 0,
-  originRow = 0
+  originCol: number,
+  originRow: number
 ): void {
-  const s = PLUME_SUPERSAMPLE;
+  const s = scale;
   const px = image.data;
   const stride = width * s;
-  px.fill(0);
   // Phase of the hatch at this window's top-left sub-pixel.
   const phase0 = (((originCol + originRow) * s) % HATCH_SPACING + HATCH_SPACING) % HATCH_SPACING;
-  for (let i = 0; i < values.length; i++) {
-    const v = values[i];
-    if (v <= 0) continue;
-    const t = Math.min(1, Math.max(0, (Math.log10(v / vRef) + COLOUR_DECADES) / COLOUR_DECADES));
+  for (const i of cells) {
+    const t = Math.min(1, Math.max(0, (Math.log10(values[i] / vRef) + COLOUR_DECADES) / COLOUR_DECADES));
     if (t < VISIBLE_FLOOR) continue;
     let k = 1;
     while (k < ramp.length - 1 && ramp[k][0] < t) k++;
@@ -348,6 +396,14 @@ export function paintWindow(
     const a = (c0[3] + (c1[3] - c0[3]) * f) * BASE_OPACITY;
     // Keep faint tails visible enough to read the extent.
     const floor = 40 * BASE_OPACITY;
+    if (s === 1) {
+      const o = i * 4;
+      px[o] = r;
+      px[o + 1] = g;
+      px[o + 2] = b;
+      px[o + 3] = Math.min(255, Math.max(a * HATCH_MEAN, floor));
+      continue;
+    }
     const aPlain = Math.min(255, Math.max(a, floor));
     const aHatch = Math.min(255, Math.max(a * HATCH_BOOST, floor));
     const x = i % width;
@@ -364,5 +420,4 @@ export function paintWindow(
       }
     }
   }
-  void height;
 }

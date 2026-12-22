@@ -63,6 +63,13 @@ from csodata.ingest.legacy_beachbuoy import (
     import_legacy_beachbuoy,
 )
 from csodata.ingest.poller import poll_companies
+from csodata.ingest.radar import (
+    MAX_MAP_BYTES,
+    RAIN_RADAR_FILE,
+    encode_rain_radar,
+    parse_hour,
+    sync_radar_hours,
+)
 from csodata.ingest.reconstructor import reconstruct_all_live_events
 from csodata.ingest.rivers import (
     download_orn_v2,
@@ -747,6 +754,45 @@ def model_transport(
         f"mask {plume_res.get('mask_source', '')}; "
         f"{plume_res.get('land_cells_nonzero', 0)} non-zero land cells."
     )
+
+
+@app.command("sync-radar")
+def sync_radar(
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Build the map's rain layer from Met Office radar, for the hours on the transport timeline."""
+    import json
+
+    import httpx
+
+    exports_dir = data_dir / "exports"
+    out_path = exports_dir / RAIN_RADAR_FILE
+    tl_path = exports_dir / "transport_timeline.json"
+    if not tl_path.exists():
+        console.print("[red]No transport timeline.[/red] Run model-transport first.")
+        raise typer.Exit(1)
+    timestamps = [str(t) for t in json.loads(tl_path.read_text(encoding="utf-8"))["timestamps"]]
+
+    async def _sync():
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            return await sync_radar_hours(
+                client, [parse_hour(t) for t in timestamps], data_dir / "cache" / "radar"
+            )
+
+    hours, fetched = asyncio.run(_sync())
+    if not hours:
+        # An old file would show rain from other hours, so leave none.
+        out_path.unlink(missing_ok=True)
+        console.print("[red]No radar for any hour on the timeline.[/red]")
+        raise typer.Exit(1)
+    raw = encode_rain_radar(timestamps, hours)
+    out_path.write_bytes(raw)
+    console.print(
+        f"[green]Rain radar:[/green] {len(hours)} of {len(timestamps)} hours "
+        f"({fetched} fetched), {len(raw) / 1000:,.0f} KB"
+    )
+    if len(raw) > MAX_MAP_BYTES:
+        console.print(f"[yellow]Over the {MAX_MAP_BYTES / 1e6:.0f} MB limit for the map layer.[/yellow]")
 
 
 @app.command("sync-protected-waters")

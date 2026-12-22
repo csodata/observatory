@@ -37,6 +37,10 @@ export interface DataChecks {
 export const CORRECTIONS_LOG: Array<{ date: string; text: string }> = [
   {
     date: "22 Dec 2026",
+    text: "Rain on the map timeline now comes from Met Office radar on a grid of about 5 km. It replaces model rainfall at points one degree apart, drawn as rectangles of about 110 by 70 km. Weather classes for each discharge still use the model rainfall.",
+  },
+  {
+    date: "22 Dec 2026",
     text: "Discharges that followed one another between polls were sometimes merged into one, which lost the earlier discharge. In polls from 19 to 22 Dec 2026 the corrected rule finds 32,336 discharges where the old rule found 28,754. Where the feed moved on before showing a stop time, the stop is estimated from the last poll that still showed the discharge.",
   },
   {

@@ -283,6 +283,7 @@ source = { editable = "." }
 dependencies = [
     { name = "boto3" },
     { name = "duckdb" },
+    { name = "h5py" },
     { name = "httpx" },
     { name = "numpy" },
     { name = "pillow" },
@@ -313,6 +314,7 @@ requires-dist = [
     { name = "boto3", specifier = ">=1.35.0" },
     { name = "copernicusmarine", marker = "extra == 'marine'", specifier = ">=2.5" },
     { name = "duckdb", specifier = ">=1.1.0" },
+    { name = "h5py", specifier = ">=3.12" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "numpy", specifier = ">=2.0.0" },
     { name = "pillow", specifier = ">=11.0.0" },
