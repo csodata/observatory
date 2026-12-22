@@ -962,6 +962,7 @@ def archive_release(
     import yaml
 
     from csodata.export.archive import (
+        LICENCE_NOTE,
         build_archive,
         deposit_to_zenodo,
         save_latest,
@@ -975,7 +976,10 @@ def archive_release(
 
         doi_line = "No Zenodo deposit (ZENODO_TOKEN not set)."
         token = os.environ.get("ZENODO_TOKEN", "").strip()
-        if token:
+        if token and os.environ.get("DATA_LICENCES_CONFIRMED", "").strip().lower() != "true":
+            doi_line = "No Zenodo deposit: source licences are still being confirmed (docs/data-licences.md)."
+            console.print(doi_line)
+        elif token:
             citation = yaml.safe_load(Path("CITATION.cff").read_text(encoding="utf-8")) if Path("CITATION.cff").exists() else {}
             latest_id = None
             if latest_file.exists():
@@ -993,7 +997,7 @@ def archive_release(
 
     (out_dir / "RELEASE_NOTES.md").write_text(
         f"Observatory data as served on the public site, {label}.\n\n"
-        f"Dataset version `{result.dataset_version}`, {len(result.files)} files.\n\n{doi_line}\n",
+        f"Dataset version `{result.dataset_version}`, {len(result.files)} files.\n\n{doi_line}\n\n{LICENCE_NOTE}",
         encoding="utf-8",
     )
 

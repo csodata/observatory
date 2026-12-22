@@ -12,6 +12,7 @@ The design language and working approach for the UK Storm Overflow Observatory w
 | [review-checklist.md](review-checklist.md) | Before merging any change to `web/` |
 | [assessment-2026-12.md](assessment-2026-12.md) | Understanding the current gaps and the improvement roadmap |
 | [ux-review-2026-12-21.md](ux-review-2026-12-21.md) | Structural usability findings, the next roadmap and task friction |
+| [literature-plan-2026-12-22.md](literature-plan-2026-12-22.md) | Research-based plan for data quality, model validation and public communication (proposal) |
 
 The first six are standing rules. The assessment and the UX review are dated snapshots; when its roadmap items land, record that in the assessment rather than editing the rules to match old behaviour.
 
