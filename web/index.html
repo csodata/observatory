@@ -550,12 +550,15 @@
 
                 <div class="key-group legend-model-group">
                   <div class="key-row">
-                    <label><input type="checkbox" id="toggle-timeline-rain" checked /><span>Rain at the timeline hour (observed)</span></label>
+                    <label><input type="checkbox" id="toggle-timeline-rain" checked /><span>Rain in the timeline hour (radar, observed)</span></label>
                     <button type="button" class="explain-btn" data-explain-key="timeline_rainfall" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain timeline rainfall">i</button>
                   </div>
-                  <div class="legend-row legend-rain-row">
-                    <span class="legend-rain-swatch legend-rain-1"></span><span class="legend-rain-swatch legend-rain-2"></span><span class="legend-rain-swatch legend-rain-3"></span><span class="legend-rain-swatch legend-rain-4"></span>
-                    <span>0.1&ndash;0.5, 0.5&ndash;2, 2&ndash;5, &ge;5 mm/h</span>
+                  <div class="legend-rain">
+                    <div class="legend-rain-bar" aria-hidden="true"></div>
+                    <div class="legend-rain-labels"><span>0.1</span><span>0.5</span><span>2</span><span>5 mm or more</span></div>
+                    <div>Rain in the hour, 5 km grid, smoothed</div>
+                    <div class="legend-rain-credit">Contains Met Office radar data, CC BY-SA 4.0</div>
+                    <div id="rain-hour-note" class="legend-rain-note hidden" role="status"></div>
                   </div>
                 </div>
 
@@ -818,8 +821,11 @@
             <article class="info-card" id="method-rainfall-context">
               <h3>9. Synchronised Rainfall &amp; Met Office Annual Rainfall Context</h3>
               <p>
-                The 72-hour replay pairs modelled river and coastal transport with hourly gridded
-                rainfall (<code>rainfall_timeline.json</code>). Multi-year UK trends are paired with
+                The 72-hour replay pairs modelled river and coastal transport with hourly
+                rainfall from the Met Office 1 km radar, averaged to a grid of about 5 km
+                (<code>rain_radar.bin</code>). Each hour is the mean of four radar scans, 15 minutes
+                apart. The map smooths the picture between grid cells and fades between hours. The
+                values in the file are not smoothed or faded. Multi-year UK trends are paired with
                 the official Met Office HadUK-Grid annual UK rainfall series expressed as a
                 percentage of the 1991&ndash;2020 30-year baseline (OGL v3), so drier years such as
                 2025 are not misread as infrastructure improvement.
@@ -916,6 +922,7 @@
             <a href="./data/monitor_hardware.json" download>monitor_hardware.json</a> &middot;
             <a href="./data/protected_waters.geojson" download>protected_waters.geojson</a> &middot;
             <a href="./data/rainfall_timeline.json" download>rainfall_timeline.json</a> &middot;
+            <a href="./data/rain_radar.bin" download>rain_radar.bin</a> &middot;
             <a href="./data/notable_events.json" download>notable_events.json</a> &middot;
             <a href="./data/monitor_activity.json" download>monitor_activity.json</a> &middot;
             <a href="./data/entity_index.json" download>entity_index.json</a> &middot;
@@ -1022,7 +1029,7 @@ duckdb data/csodata.duckdb -c "
           </ul>
           <h3>Weather and sea</h3>
           <ul class="ref-list">
-            <li>Rainfall radar and 2 km model: Met Office, Creative Commons Attribution-ShareAlike 4.0.</li>
+            <li>Rain on the map timeline: British Crown copyright, the Met Office, UK radar composite, <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">Creative Commons Attribution-ShareAlike 4.0</a>. Changed: averaged by hour to a grid of about 5 km.</li>
             <li>Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>: Creative Commons Attribution 4.0.</li>
             <li>Sea currents: generated using E.U. Copernicus Marine Service Information.</li>
           </ul>

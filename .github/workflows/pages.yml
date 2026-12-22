@@ -67,6 +67,15 @@ jobs:
           key: ea-flow-${{ github.run_id }}
           restore-keys: |
             ea-flow-
+      # Hourly rain grids worked out from Met Office radar. Only hours not in this cache
+      # are fetched: four 0.6 MB files per new hour, against 290 from cold.
+      - name: Restore rain radar cache
+        uses: actions/cache/restore@v6
+        with:
+          path: data/cache/radar
+          key: radar-${{ github.run_id }}
+          restore-keys: |
+            radar-
       - name: Ensure disk headroom for first-time ORN extraction
         run: |
           if [ ! -f data/cache/orn_v2_slim.gpkg ]; then
@@ -93,6 +102,8 @@ jobs:
           uv run csodata analyze --days 7 || true
           uv run csodata model-transport --hours 72 \
             || echo "::warning title=Transport model failed::model-transport exited non-zero; the site deploys without updated river and coastal plume layers."
+          uv run csodata sync-radar \
+            || echo "::warning title=Rain radar not loaded::the site deploys without the rain layer on the map timeline."
           uv run csodata coastal-study || true
           uv run csodata train-anomaly --company thames_water --days 90 || true
           uv run csodata export-web
@@ -119,6 +130,17 @@ jobs:
         with:
           path: data/cache/ea_flow
           key: ${{ steps.flowkey.outputs.key }}
+      - name: Name rain radar cache for this hour
+        id: radarkey
+        if: always()
+        run: echo "key=radar-$(date -u +%Y%m%d%H)" >> "$GITHUB_OUTPUT"
+      - name: Save rain radar cache
+        if: always() && hashFiles('data/cache/radar/*.npz') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: data/cache/radar
+          key: ${{ steps.radarkey.outputs.key }}
       - name: Build static web observatory
         working-directory: web
         env:

@@ -304,13 +304,6 @@ export interface CompanyHistoryShard {
   assets: Record<string, OutfallHistoryEntry>;
 }
 
-export interface RainfallTimeline {
-  timestamps: string[];
-  cell_size_deg: number;
-  cells: Array<[number, number, string, string]>; // [lat, lon, station_id, provider]
-  frames: Array<Array<[number, number]>>; // [cell_idx, rain_mm]
-}
-
 export interface NotableEvent {
   id: string;
   category: "dry_day_spill" | "offline_while_discharging" | "prolonged_coastal" | "peak_wet_window";

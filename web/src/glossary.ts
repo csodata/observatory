@@ -337,7 +337,7 @@ export const GLOSSARY = {
     summary:
       "Shows what each colour and shape on the map means. Use the same rows to change what colour shows and to turn layers on or off.",
     formula:
-      "Monitors use the latest poll, at the time shown in the header. Spread estimate layers and rain use the hour on the timeline (`transport_timeline.json`, `rainfall_timeline.json`), which is rounded to the hour and can trail the latest poll.",
+      "Monitors use the latest poll, at the time shown in the header. Spread estimate layers and rain use the hour on the timeline (`transport_timeline.json`, `rain_radar.bin`), which is rounded to the hour and can trail the latest poll.",
     caveat:
       "Each layer has its own data time. Spread estimate layers appear only when the map shows the spread estimate.",
   },
@@ -442,13 +442,13 @@ export const GLOSSARY = {
     methodAnchor: "method-bitemporal",
   },
   timeline_rainfall: {
-    title: "Synchronised timeline rainfall",
+    title: "Rain on the timeline",
     summary:
-      "Hourly 1-degree gridded precipitation aligned to the 72-hour transport timeline so you can compare rainfall bands against discharging monitors and modelled river loads.",
+      "How much rain fell in the hour ending at the timeline time, from Met Office weather radar. Compare it with the monitors discharging in that hour.",
     formula:
-      "Hourly rainfall_mm >= 0.1 mm from env_timeseries (Open-Meteo / EA gauges) rendered as 1-degree grid cells below monitor points (Observed / Gridded).",
+      "Mean rain rate of the four radar scans in the hour (at least three), averaged from 1 km pixels to a grid of about 5 km. Rain of 0.1 mm or less is not drawn. The picture is smoothed between cells and fades between hours; the values in `rain_radar.bin` are neither smoothed nor faded.",
     caveat:
-      "1-degree grid cells smooth localized convective downpours; check local EA rain gauges for asset-level confirmation.",
+      "Radar estimates rain from echoes and can differ from a gauge on the ground. Scans are 15 minutes apart, so a short shower can be missed, and a 5 km average hides local peaks. Areas beyond radar cover, including part of Shetland, are blank, which does not mean dry. Weather classes for each discharge use a different, coarser rainfall source.",
     methodAnchor: "method-rainfall-context",
   },
   notable_forensic_events: {

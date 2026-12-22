@@ -90,7 +90,7 @@ Serves T2.3, T4.2.
 1. **Use Met Office 1 km radar as the main source** (F3), cross-checked against the nearest working EA gauge. Store distance and completeness per event. Fall back to the 2 km forecast model where radar is missing, and label which source was used.
 2. Backfill rainfall for the dates of existing events (F4). The open radar archive holds two years, so older events need another source or stay "not enough rainfall data".
 3. Grade each dry-day label by completeness and by agreement between radar and gauge.
-4. Replace the rain rectangles on the map, as set out below (F12).
+4. Replace the rain rectangles on the map, as set out below (F12). **Built 22 December 2026** as `csodata sync-radar` and `rain_radar.bin`: 619 KB for 73 hours on a 5 km grid.
 
 #### Rainfall sources checked
 

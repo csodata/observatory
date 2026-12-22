@@ -52,7 +52,8 @@ Draw order, top to bottom, and the weight each gets:
 5. Not discharging: small, neutral, low contrast. Clustered
 6. Clusters: neutral fill, count label in default text
 7. Modelled layers (river load, coastal plume field, model particles): modelled ramp, below all observed points, reduced opacity, dashed outlines where shapes are drawn. The coastal plume field is a hatched raster drawn only on water cells of the 100 m shoreline mask (see [plume-model.md](plume-model.md)); no modelled layer may draw on land
-8. Base map
+8. Rain (observed, Met Office radar): a smoothed picture of the 5 km grid, below the modelled layers. Rain may cover land
+9. Base map
 
 Observed points always draw above modelled layers, so a model estimate never hides a measurement.
 
@@ -61,6 +62,15 @@ Observed points always draw above modelled layers, so a model estimate never hid
 - Monitor-state points use a shared circle radius. Size may encode a separately keyed measure only when the control and key explicitly state that measure; do not use size to imply that a discharging monitor is more spatially extensive.
 - Do not encode by size and colour at once for the same variable.
 - Base map labels must remain legible above model layers; reduce model opacity rather than hide labels.
+
+### Rain
+
+Rain is drawn only in model mode, for the hour on the timeline.
+
+- Draw it as a smooth image. Do not draw grid cells: hard edges that switch each hour read as events.
+- Cross-fade between hours for no longer than the gap between them, and not at all under `prefers-reduced-motion`. The fade is visual only. Never show an in-between value as a figure.
+- Dry areas are clear. Hours without radar are clear too, and the key says "No radar data for this hour". Missing is never shown or worded as dry.
+- Rain uses the `--rain-*` ramp, never a status colour. The key gives the scale in mm, the grid size and the Met Office credit.
 
 ### Revised times colour mode
 

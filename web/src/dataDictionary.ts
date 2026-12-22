@@ -23,6 +23,8 @@ const FILES: FileEntry[] = [
   { file: "legacy_reaudit.json", what: "Re-audit of Southern Water's 2020–23 Beachbuoy record.", tier: "Derived" },
   { file: "coastal_study.json", what: "Solent coastal case study, 2020–23.", tier: "Derived" },
   { file: "transport_timeline.json, plume_field*.bin", what: "72 h river and coastal spread estimates.", tier: "Modelled" },
+  { file: "rain_radar.bin", what: "Rain in each hour of the timeline on a grid of about 5 km, averaged from the Met Office 1 km radar. Deflate-compressed: a 4-byte header length, a JSON header that gives the grid and the value scale, then one byte per cell per hour. CC BY-SA 4.0, British Crown copyright, the Met Office.", tier: "Observed" },
+  { file: "rainfall_timeline.json", what: "Hourly model rainfall at whole-degree points (Open-Meteo), as used for the weather class of each discharge. Not drawn on the map.", tier: "Modelled" },
   { file: "protected_waters.geojson", what: "Designated bathing and shellfish waters.", tier: "Reported" },
 ];
 

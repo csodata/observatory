@@ -79,6 +79,7 @@ import {
   computeNearbySummary,
   formatNearbyHtml,
 } from "./search";
+import { loadRainRadar, type RainRadar } from "./rainRadar";
 import { renderSortableTable } from "./table";
 import { initTheme, onThemeChange } from "./theme";
 import type {
@@ -105,7 +106,6 @@ import type {
   OutfallProps,
   ProtectedWaterProps,
   ProtectedWatersGeoJSON,
-  RainfallTimeline,
   RiverNetworkGeoJSON,
   RiverReachProps,
   SummaryStats,
@@ -153,7 +153,7 @@ let outfallsPromise: Promise<OutfallGeoJSON> | null = null;
 let ensureOutfallsFn: (() => Promise<OutfallGeoJSON>) | null = null;
 let outfallsLoadFailed = false;
 let loadedProtectedWaters: ProtectedWatersGeoJSON | null = null;
-let loadedRainfallTimeline: RainfallTimeline | null = null;
+let rainRadarRequest: Promise<RainRadar | null> | null = null;
 let loadedNotableEvents: NotableEventsBundle | null = null;
 let loadedMonitorActivity: MonitorActivityBundle | null = null;
 let loadedEntityIndex: EntityIndexBundle | null = null;
@@ -3974,27 +3974,48 @@ async function boot(): Promise<void> {
     });
     if (showProtectedWaters) void syncProtectedWatersLayer();
 
-    // Synchronised 72h rainfall grid layer
-    const ensureRainfallTimelineLoaded = async (): Promise<void> => {
-      if (loadedRainfallTimeline) return;
-      try {
-        const res = await fetch("./data/rainfall_timeline.json");
-        if (!res.ok) return;
-        const rt: RainfallTimeline = await res.json();
-        loadedRainfallTimeline = rt;
-        map.setRainfallTimelineData(rt);
-      } catch {
-        // ignore offline fetch failure
-      }
+    // Radar rain for the timeline hour. The file is fetched the first time rain is drawn.
+    const rainNote = document.getElementById("rain-hour-note");
+    const setRainNote = (text: string) => {
+      if (!rainNote || rainNote.textContent === text) return;
+      rainNote.textContent = text;
+      rainNote.classList.toggle("hidden", text === "");
     };
+    let rainUnavailable = false;
+    map.setRainStatusHandler((status) => {
+      setRainNote(
+        rainUnavailable
+          ? "Rain radar could not be loaded"
+          : status === "loading"
+            ? "Loading rain radar"
+            : status === "no_radar"
+              ? "No radar data for this hour"
+              : status === "yearly"
+                ? "Rain is hourly, so it is not shown for the full year"
+                : ""
+      );
+    });
     const syncTimelineRainLayer = async () => {
       const box = document.getElementById("toggle-timeline-rain") as HTMLInputElement | null;
       if (box) box.checked = showTimelineRain;
-      if (showTimelineRain) {
-        await ensureRainfallTimelineLoaded();
+      // Rain is drawn for the timeline hour, so it belongs to model mode.
+      const visible = () => showTimelineRain && mapMode === "model";
+      map.setShowTimelineRain(visible());
+      if (!visible()) {
+        setRainNote("");
+        return;
       }
-      // The rain grid is drawn for the timeline hour, so it belongs to model mode.
-      map.setShowTimelineRain(showTimelineRain && mapMode === "model");
+      if (rainRadarRequest) return;
+      rainUnavailable = false;
+      rainRadarRequest = loadRainRadar("./data/rain_radar.bin");
+      const radar = await rainRadarRequest;
+      if (radar) {
+        map.setRainRadar(radar);
+      } else {
+        rainRadarRequest = null; // try again next time rain is switched on
+        rainUnavailable = true;
+        map.setShowTimelineRain(visible());
+      }
     };
     syncTimelineRainFn = () => void syncTimelineRainLayer();
     document.getElementById("toggle-timeline-rain")?.addEventListener("change", () => {

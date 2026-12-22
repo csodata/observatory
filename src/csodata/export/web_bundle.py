@@ -716,6 +716,7 @@ def export_web_bundles(
         ("plume_field.bin", "plume_field_bin"),
         ("plume_field_bact.bin", "plume_field_bact_bin"),
         ("plume_particles.bin", "plume_particles_bin"),
+        ("rain_radar.bin", "rain_radar_bin"),
         ("wwtw_forensics.json", "wwtw_forensics_json"),
     ):
         src_f = store.root_dir / "exports" / fname

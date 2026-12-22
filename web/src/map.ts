@@ -7,6 +7,7 @@ import {
   resolveRamp,
   type PlumeField,
 } from "./plumeField";
+import { RainCanvas, rainRamp, type RainRadar } from "./rainRadar";
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
@@ -26,7 +27,6 @@ import type {
   OutfallProps,
   ProtectedWaterProps,
   ProtectedWatersGeoJSON,
-  RainfallTimeline,
   ResolvedTheme,
   RiverNetworkGeoJSON,
   RiverReachFeature,
@@ -80,7 +80,9 @@ const SEARCH_PIN_SRC = "search-pin-src";
 const SEARCH_PIN_RING = "search-pin-ring";
 const SEARCH_PIN_DOT = "search-pin-dot";
 const TIMELINE_RAIN_SRC = "timeline-rain-src";
-const TIMELINE_RAIN_FILL = "timeline-rain-fill";
+const TIMELINE_RAIN_LAYER = "timeline-rain-layer";
+/** Longest cross-fade between two hours of rain. */
+const RAIN_FADE_MS = 250;
 const RAIN_STATION_LINK_SRC = "rain-station-link-src";
 const RAIN_STATION_LINK_LINE = "rain-station-link-line";
 const RAIN_STATION_LINK_DOT = "rain-station-link-dot";
@@ -131,6 +133,9 @@ interface MapPalette {
 }
 
 const EMPTY_FC: OutfallGeoJSON = { type: "FeatureCollection", features: [] };
+
+/** What the rain layer has for the hour on the timeline. */
+export type RainStatus = "loading" | "shown" | "no_radar" | "yearly";
 
 export class ObservatoryMap {
   private map: maplibregl.Map;
@@ -187,7 +192,9 @@ export class ObservatoryMap {
   private showProtectedWaters = false;
   private searchPinFC: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
   private onSelectProtectedWater?: (props: ProtectedWaterProps) => void;
-  private rainfallTimelineData: RainfallTimeline | null = null;
+  private rainRadar: RainRadar | null = null;
+  private rainCanvas: RainCanvas | null = null;
+  private onRainStatus: ((status: RainStatus) => void) | null = null;
   private showTimelineRain = true;
   private lastOutfallFrameKey = "";
   /** Zoom a flight to an outfall is heading for, so a sheet opening mid-flight keeps it. */
@@ -733,46 +740,14 @@ export class ObservatoryMap {
       type: "geojson",
       data: this.searchPinFC as unknown as GeoJSON.GeoJSON,
     });
-    this.map.addSource(TIMELINE_RAIN_SRC, {
-      type: "geojson",
-      data: EMPTY_FC as unknown as GeoJSON.GeoJSON,
-    });
     this.map.addSource(RAIN_STATION_LINK_SRC, {
       type: "geojson",
       data: this.rainStationLinkFC as unknown as GeoJSON.GeoJSON,
     });
 
     const cssRain = getComputedStyle(document.documentElement);
-    const r1 = cssRain.getPropertyValue("--rain-1").trim() || "transparent";
-    const r2 = cssRain.getPropertyValue("--rain-2").trim() || "transparent";
-    const r3 = cssRain.getPropertyValue("--rain-3").trim() || "transparent";
-    const r4 = cssRain.getPropertyValue("--rain-4").trim() || "transparent";
     const rainAccent = cssRain.getPropertyValue("--accent").trim() || "currentColor";
     const rainStroke = cssRain.getPropertyValue("--protected-stroke").trim() || "transparent";
-
-    this.map.addLayer({
-      id: TIMELINE_RAIN_FILL,
-      type: "fill",
-      source: TIMELINE_RAIN_SRC,
-      layout: { visibility: this.showTimelineRain ? "visible" : "none" },
-      paint: {
-        // Dry cells (under 0.1 mm/h) draw nothing; tinting them read as rain.
-        "fill-color": [
-          "step",
-          ["coalesce", ["get", "mm"], 0],
-          "transparent",
-          0.1,
-          r1,
-          0.5,
-          r2,
-          2.0,
-          r3,
-          5.0,
-          r4,
-        ],
-        "fill-opacity": 0.85,
-      },
-    });
 
     this.map.addLayer({
       id: RAIN_STATION_LINK_LINE,
@@ -1689,30 +1664,26 @@ export class ObservatoryMap {
     src?.setData(EMPTY_FC as unknown as GeoJSON.GeoJSON);
   }
 
-  setRainfallTimelineData(data: RainfallTimeline): void {
-    this.rainfallTimelineData = data;
+  /** Called with what the rain layer can show whenever the hour or the layer changes. */
+  setRainStatusHandler(handler: (status: RainStatus) => void): void {
+    this.onRainStatus = handler;
+  }
+
+  setRainRadar(radar: RainRadar): void {
+    this.rainRadar = radar;
+    this.rainCanvas = new RainCanvas(radar, (moving) => {
+      const src = this.map.getSource(TIMELINE_RAIN_SRC) as maplibregl.CanvasSource | undefined;
+      // MapLibre copies the canvas only while the source plays; pausing copies it once more.
+      src?.play?.();
+      if (!moving) src?.pause?.();
+      this.map.triggerRepaint();
+    });
     this.syncTimelineRainFrame();
   }
 
   setShowTimelineRain(visible: boolean): void {
     this.showTimelineRain = visible;
-    if (!visible) {
-      const src = this.map.getSource(TIMELINE_RAIN_SRC) as
-        | maplibregl.GeoJSONSource
-        | undefined;
-      src?.setData(EMPTY_FC as unknown as GeoJSON.GeoJSON);
-    }
-    // Not gated on isStyleLoaded(), for the reason given in setColorMode().
-    if (this.map.getLayer(TIMELINE_RAIN_FILL)) {
-      this.map.setLayoutProperty(
-        TIMELINE_RAIN_FILL,
-        "visibility",
-        visible ? "visible" : "none"
-      );
-    }
-    if (visible) {
-      this.syncTimelineRainFrame();
-    }
+    this.syncTimelineRainFrame();
   }
 
   private syncTimelineOutfalls(): void {
@@ -1795,42 +1766,44 @@ export class ObservatoryMap {
   }
 
   private syncTimelineRainFrame(): void {
-    const src = this.map.getSource(TIMELINE_RAIN_SRC) as maplibregl.GeoJSONSource | undefined;
-    if (!src) return;
-    if (!this.showTimelineRain || !this.rainfallTimelineData) {
-      src.setData(EMPTY_FC as unknown as GeoJSON.GeoJSON);
-      return;
+    const { frameIdx, tracerMode } = this.transportState;
+    const iso = this.timelineData?.timestamps[frameIdx];
+    const radar = this.rainRadar;
+    const rain = this.rainCanvas;
+    const yearly = tracerMode === "annual_2025";
+    const frame = radar && iso && !yearly ? radar.frameAt(iso) : null;
+    const show = this.showTimelineRain && radar !== null && rain !== null;
+    if (this.showTimelineRain && iso) {
+      this.onRainStatus?.(!radar ? "loading" : yearly ? "yearly" : frame === null ? "no_radar" : "shown");
     }
-    const frames = this.rainfallTimelineData.frames;
-    if (!frames.length) {
-      src.setData(EMPTY_FC as unknown as GeoJSON.GeoJSON);
-      return;
+    if (this.map.getLayer(TIMELINE_RAIN_LAYER)) {
+      this.map.setLayoutProperty(TIMELINE_RAIN_LAYER, "visibility", show ? "visible" : "none");
     }
-    const idx = Math.max(0, Math.min(frames.length - 1, this.transportState.frameIdx));
-    const half = (this.rainfallTimelineData.cell_size_deg || 1.0) / 2;
-    const features: GeoJSON.Feature[] = [];
-    for (const [cellIdx, mm] of frames[idx] ?? []) {
-      const cell = this.rainfallTimelineData.cells[cellIdx];
-      if (!cell) continue;
-      const [lat, lon] = cell;
-      features.push({
-        type: "Feature",
-        geometry: {
-          type: "Polygon",
-          coordinates: [
-            [
-              [lon - half, lat - half],
-              [lon + half, lat - half],
-              [lon + half, lat + half],
-              [lon - half, lat + half],
-              [lon - half, lat - half],
-            ],
-          ],
-        },
-        properties: { mm },
+    // Wait for the other layers, so that rain goes in underneath them.
+    if (!show || !this.map.getLayer(RAIN_STATION_LINK_LINE)) return;
+    if (!this.map.getSource(TIMELINE_RAIN_SRC)) {
+      this.map.addSource(TIMELINE_RAIN_SRC, {
+        type: "canvas",
+        canvas: rain.canvas,
+        animate: false,
+        coordinates: radar.coordinates,
       });
+      this.map.addLayer(
+        {
+          id: TIMELINE_RAIN_LAYER,
+          type: "raster",
+          source: TIMELINE_RAIN_SRC,
+          paint: { "raster-fade-duration": 0, "raster-opacity": 0.85 },
+        },
+        RAIN_STATION_LINK_LINE
+      );
     }
-    src.setData({ type: "FeatureCollection", features } as unknown as GeoJSON.GeoJSON);
+    rain.show(
+      frame,
+      this.theme,
+      rainRamp(getComputedStyle(document.documentElement)),
+      this.motionDuration(RAIN_FADE_MS)
+    );
   }
 
   /**

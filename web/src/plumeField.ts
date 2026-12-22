@@ -170,7 +170,7 @@ async function inflate(buf: ArrayBuffer): Promise<ArrayBuffer> {
   return new Response(stream).arrayBuffer();
 }
 
-async function fetchInflated(url: string): Promise<ArrayBuffer | null> {
+export async function fetchInflated(url: string): Promise<ArrayBuffer | null> {
   try {
     const res = await fetch(url);
     if (!res.ok) return null;
