@@ -22,7 +22,7 @@ uv run csodata build-water-mask /path/to/land-polygons-split-4326/land_polygons.
 
 The mask ships in the package as `src/csodata/export/assets/gb_land_100m.npz` (about 0.7 MB, ODbL), so scheduled builds need no download. To refresh it from a newer OSM extract, run the command with `--package` and commit the file. A local rebuild in `data/cache/water_mask/` takes precedence over the packaged copy. Only if both are missing does the model fall back to the 1 km generalised coastline, and the export then reports `mask_source: generalised_coastline_1km`. A test fails if the packaged mask is missing.
 
-Known limit: OSM draws the coastline across some estuary mouths and maps the upper tidal reaches as river water. The Thames above about Southend, for example, counts as land in the mask. There the [river transport model](river-model.md) carries the load to its sea outlet, and the coastal model takes over from that outlet.
+Known limit: OSM draws the coastline across some estuary mouths and maps the upper tidal reaches as river water. The Thames above about Southend, for example, counts as land in the mask. There the [river transport model](river-model.md) carries the load to its mouth, and the coastal model takes over from there. River mouths are corrected against this mask (see [River mouths](river-model.md#river-mouths)).
 
 **Missing islands.** The extract leaves out an island whose coastline is broken on the day it is made. Anglesey is absent from the 16 Dec 2026 extract, so until 22 Dec 2026 the model treated it as sea and could draw plumes over it. The live OSM coastline of Anglesey closes, and was last edited on 19 Dec 2026, so a break that has since been repaired is the likely cause. The packaged mask now takes Anglesey from a separate Overpass query for `natural=coastline`, added with `--islands`. This changed no cell outside Anglesey. `build-water-mask` now writes nothing if any of 24 checkpoints (`LAND_CHECKPOINTS`) falls in water, and a test holds the packaged mask to the same list.
 
@@ -53,6 +53,21 @@ uv run csodata build-water-mask land_polygons.shp --islands anglesey_coastline.j
 Values are 63 log-spaced levels over 2.5 decades (about 10% steps), stored as differences from the neighbouring cell because that compresses far better. The always-loaded timeline JSON keeps only the last hour's particles, for the hero image. A pixel is drawn only if its centre and all four corners fall in water cells that no shoreline passes through, so a drawn pixel never covers land. The cost is a gap of up to about 100 m between the plume and the shore, visible from about zoom 13. `land_cells_nonzero` must be 0. The browser sums hours for cumulative mode, and every addend is already masked. Values more than 2.5 decades below the run maximum are not exported. That matches the colour range, but cumulative mode slightly under-reads faint, persistent tails.
 
 Measured on the 21 Dec 2026 lakehouse (704 sources, 73 hourly frames, Open-Meteo tier): `model-transport` took 179 s in total, `plume_field.bin` is 7.0 MB, and decoding it in the browser takes about 0.2 s. Rendering is limited to windows in view that have values, so a timeline step takes about 50 ms.
+
+## Effect of the corrected river mouths
+
+Run on the 21 Dec 2026 lakehouse for the 72 h to 19 Dec 2026, 13:00 GMT (AMM15 currents, `land_cells_nonzero` 0), twice before and twice after the correction with different random seeds. Values are the 72 h exposure index at the water's nearest cell.
+
+| Water | Before | After |
+| --- | --- | --- |
+| Formby | 0.24, 0.20 | 3.63, 3.43 |
+| Blackpool (four beaches) | 0.46, 0.48 | 2.05, 1.99 |
+| Spittal | 0.27, 0.31 | 2.05, 1.96 |
+| Southampton Water and central Solent | 1.34, 1.50 | 4.67, 4.11 |
+| Sandy Bay, Exmouth | 2.06, 2.41 | 1.26, 1.36 |
+| Exmouth | 0.59, 0.61 | 0.62, 0.68 |
+
+Of 183 waters listed in all four runs, 16 changed by more than 25% beyond both seeds. Exmouth did not. Its index point lies inside the estuary beside two overflows that dominate it, so the river's share only rose from 0% to 7%. A separate test with a steady release and no wind gave a much larger rise off Exmouth beach itself.
 
 ## Scheduled builds
 

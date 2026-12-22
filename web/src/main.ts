@@ -1202,6 +1202,24 @@ function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null, 
         <span>0.1&ndash;0.5, 0.5&ndash;2, 2&ndash;5, &ge;5 mm/h</span>
       </div>
     </div>
+    <div id="legend-path-group" class="${mapInstance?.hasPathToSea() ? "" : "hidden"}">
+      <div class="legend-group-head">
+        <span>Path to the sea (model estimate)</span>
+        <button type="button" class="explain-btn" data-explain-key="river_mouth" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain path to the sea">i</button>
+      </div>
+      <div class="legend-row">
+        <span class="legend-line legend-line-path"></span>
+        <span>River, flows one way</span>
+      </div>
+      <div class="legend-row">
+        <span class="legend-line legend-line-path-tidal"></span>
+        <span>Tidal, moves both ways</span>
+      </div>
+      <div class="legend-row">
+        <span class="legend-dot legend-dot-path"></span>
+        <span>River mouth</span>
+      </div>
+    </div>
     <div id="legend-protected-group" class="${protectedWatersVisible ? "" : "hidden"}">
       <div class="legend-group-head">
         <span>Protected waters (reported)</span>

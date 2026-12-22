@@ -23,6 +23,7 @@ from csodata.analytics.coastal_study import run_coastal_deep_dive
 from csodata.analytics.monthly_report import generate_monthly_report
 from csodata.analytics.pipeline import run_forensic_analysis
 from csodata.analytics.receptors import classify_all_assets
+from csodata.analytics.river_mouths import apply_river_mouths
 from csodata.analytics.river_transport import (
     ROUTING_LOOKBACK_HOURS,
     build_outfall_frames,
@@ -457,6 +458,7 @@ def sync_rivers(
             riv_stats = ingest_orn_v2(store, orn_path, os_gpkg_path=os_path)
         else:
             riv_stats = ingest_os_open_rivers(store, os_path)
+        mouth_stats = apply_river_mouths(store)
         snap_stats = snap_assets_to_rivers(store)
 
     reach_pct = (
@@ -469,6 +471,7 @@ def sync_rivers(
         f"({riv_stats.reachable_links:,} / {reach_pct}% sea-connected, "
         f"{riv_stats.sea_outlets:,} sea outlets, hybrid={riv_stats.hybrid_links_added:,}, "
         f"inland_sinks={riv_stats.inland_sinks:,}), "
+        f"mouths corrected {mouth_stats['applied']:,}/{mouth_stats['mouths']:,}, "
         f"snapped {snap_stats.snapped_total:,}/{snap_stats.eligible_assets:,} eligible outfalls "
         f"(high={snap_stats.snapped_high_conf:,}, med={snap_stats.snapped_medium_conf:,}); "
         f"non-river inland={rec_summary['non_river_inland_assets']:,}."
@@ -529,6 +532,59 @@ def build_water_mask(
     console.print(
         f"[green]Water mask written:[/green] {out} ({grid.shape[1]}x{grid.shape[0]} cells, "
         f"{grid.mean() * 100:.1f}% land)"
+    )
+
+
+@app.command("build-river-mouths")
+def build_river_mouths(
+    official: list[Path] = typer.Option(
+        [],
+        "--official",
+        exists=True,
+        readable=True,
+        help="WGS84 GeoJSON of WFD transitional water bodies (EA or NRW). Repeat for each file.",
+    ),
+    source: str = typer.Option("orn", "--source", help="River network: 'orn' | 'os'."),
+    out: Path | None = typer.Option(None, "--out", help="Output file. Default: the packaged copy."),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Find where each river meets the sea and write the packaged river mouths.
+
+    Reads the supplied network from the cached GeoPackages into a temporary store, so
+    the lakehouse is not changed. Run `sync-rivers` afterwards to apply the result.
+    """
+    import tempfile
+
+    from csodata.analytics.river_mouths import (
+        PACKAGED_MOUTHS_PATH,
+        build_shore_grids,
+        find_river_mouths,
+        rasterise_official,
+        save_mouths,
+    )
+    from csodata.analytics.water_mask import find_mask_path, load_mask
+
+    mask_path = find_mask_path(data_dir)
+    mask = load_mask(mask_path) if mask_path is not None else None
+    if mask is None:
+        raise typer.BadParameter("No shoreline mask found. Run build-water-mask first.")
+    land, cell_m, _source, _coast = mask
+    cache_dir = data_dir / "cache"
+    os_path = download_os_open_rivers(cache_dir=cache_dir)
+    with tempfile.TemporaryDirectory() as tmp, LakehouseStore(Path(tmp)) as store:
+        if source.strip().lower() == "orn":
+            ingest_orn_v2(store, download_orn_v2(cache_dir=cache_dir), os_gpkg_path=os_path)
+        else:
+            ingest_os_open_rivers(store, os_path)
+        grids = build_shore_grids(land, cell_m)
+        body = rasterise_official(official, land.shape, cell_m) if official else None
+        mouths = find_river_mouths(store, grids, body)
+    target = out or PACKAGED_MOUTHS_PATH
+    save_mouths(target, mouths)
+    over_1km = sum(m.main_stem and m.moved_m > 1000.0 for m in mouths)
+    console.print(
+        f"[green]River mouths written:[/green] {target} ({len(mouths):,} mouths, "
+        f"{over_1km:,} rivers moved more than 1 km)"
     )
 
 

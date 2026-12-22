@@ -2,11 +2,11 @@
 
 Evidence tier: **Modelled**. It serves question 3 in [purpose-and-audiences.md](purpose-and-audiences.md): "Which water body does it reach, and is that a bathing or shellfish water?" Its river-mouth output feeds the [coastal plume model](plume-model.md).
 
-Code: `src/csodata/analytics/river_transport.py`, with flow data from `fetch_ea_flow_history` in `src/csodata/ingest/environment.py`.
+Code: `src/csodata/analytics/river_transport.py` and `river_mouths.py`, with flow data from `fetch_ea_flow_history` in `src/csodata/ingest/environment.py`.
 
 ## Method
 
-Each spill that a monitor reports is routed down the OS Open Rivers network from the point where its outfall snaps to a river, link by link, to the sea outlet.
+Each spill that a monitor reports is routed down the OS Open Rivers network from the point where its outfall snaps to a river, link by link, to the river mouth.
 
 **Flow.** Every link gets an ungauged discharge estimate from the length of river upstream of it. EA flow gauges within 600 m of a link midpoint scale those estimates. For each gauge and each hour, the model divides the gauge reading by the estimate for its link and clips the result to 0.2–8. A basin's factor for an hour is the median over its gauges. Links in a basin with no gauge keep the estimate, which is constant.
 
@@ -24,6 +24,31 @@ Each spill that a monitor reports is routed down the OS Open Rivers network from
 **Spread, decay and dilution.** Arrivals are spread by a Gaussian whose width grows with the square root of travel time. The E. coli tracer decays with a T90 of 24 h over each parcel's own travel time. Dilution is the ratio of source to downstream discharge, each taken as its median over the run.
 
 Water released more than 96 h before the window start is not routed.
+
+## River mouths
+
+The supplied river network draws some rivers on past their mouths. The Exe line ended 2 km seaward of the Exmouth narrows, past outfall SBB00736, so the whole river load was released in open sea. `river_mouths.py` finds a mouth on each branch by walking upstream from the supplied end over the 100 m shoreline mask:
+
+| Rule | Mouth | Mouths |
+| --- | --- | --- |
+| `narrows` | The first water that a circle of 1 km radius cannot enter: behind a spit, in a harbour, or between banks | 204 |
+| `shoreline` | The point where the line crosses the shore from open water | 186 |
+| `official` | The seaward limit of the official transitional water body. Used where a line runs more than 4 km through open water, which means a wide outer estuary | 8 |
+
+A crossing counts only if the river stays landward for 75% of the next kilometre, so a single sandbank cell is not taken for the shore. Moves under 100 m are ignored. Of 398 mouths, 355 are on main stems and 43 are on streams that joined seaward of the main mouth. 63 rivers move by more than 1 km.
+
+Official boundaries alone would not have fixed the Exe. Its water body includes the approach channel and reaches to 0.2 km from the supplied end.
+
+Every move over 300 m on a river with at least 40 km of channel upstream was checked by eye on 22 Dec 2026 (83 rivers). Two keep their supplied ends through `MOUTH_OVERRIDES`: Chichester Channel, which already ended at the harbour entrance, and the Clyde, which has no narrows to choose.
+
+`sync-rivers` trims the network to the mouths before outfalls are snapped, so routing, distances, the map path and the basin markers all agree. The mouths ship in `src/csodata/export/assets/river_mouths_gb.json`. Rebuild them after a new river network or shoreline mask, with the official polygons saved as WGS84 GeoJSON:
+
+```bash
+uv run csodata build-river-mouths --official ea_transitional.geojson --official nrw_transitional.geojson
+uv run csodata sync-rivers
+```
+
+Sources for the polygons: Environment Agency "WFD Transitional and Coastal Water Bodies Cycle 3" and Natural Resources Wales "WFD Transitional Waterbodies Cycle 3", both OGL v3.0. There is no equivalent for Scotland yet, so long lines there keep their supplied ends.
 
 ## Flow data
 
@@ -51,6 +76,7 @@ On the 21 Dec 2026 lakehouse (4,809 spill events, run ending 19 Dec 2026 13:00 G
 ## Known limits
 
 - **Tidal reaches** drift seaward only. A real estuary carries water in and out on each tide.
+- **Mouths inside enclosed water.** Rivers whose supplied line stops short of the sea, such as the Tay, still end there.
 - **Ungauged basins** use a constant flow estimated from upstream river length, with no rainfall, slope or soil.
 - **One factor per basin.** A gauge on a tributary can pull the main river's flow the wrong way, and the other way round.
 - **Flow before the history** is held at the first reading, and flow after the last reading is held at that reading.

@@ -85,7 +85,7 @@ export const GLOSSARY = {
     summary:
       "Controls which river mouths count as feeding a designated Bathing or Shellfish Water. Set to 0 km for basins that directly contain a designated outfall, or 0.5–10 km to include nearby river mouths within tidal excursion.",
     formula:
-      "0 km = basin contains ≥1 designated outfall; >0 km = nearest designated Bathing/Shellfish Water centroid within d_mouth km of the OS Open Rivers sea outlet.",
+      "0 km = basin contains ≥1 designated outfall; >0 km = nearest designated Bathing/Shellfish Water centroid within d_mouth km of the river mouth.",
     methodAnchor: "method-transport",
   },
   flag_high_spiller: {
@@ -248,6 +248,16 @@ export const GLOSSARY = {
       "Classified from WFD Waterbody IDs (GB1=River, GB2=Drain, GB3=Lake, GB4=Groundwater, GB5=Estuary, GB6=Coastal, GB7=Canal) + receiving-water rules.",
     caveat:
       "Groundwater soakaways, canals, and lakes are excluded from 1D gravity river routing.",
+    methodAnchor: "method-transport",
+  },
+  river_mouth: {
+    title: "Path to the sea and river mouth",
+    summary:
+      "The route a discharge is estimated to take from a monitor or river reach to the sea. The line is dashed below the tidal limit, where the tide carries water both up and down the river.",
+    formula:
+      "Tidal limit = where the reach type changes from inlandRiver to tidalRiver (OS Open Rivers, normal tidal limit). River mouth = the first point on the way upstream from the end of the supplied river line that is behind a spit, between banks or in a harbour, meaning that a circle of 1 km radius does not fit in the water there. Lines that run more than 4 km through open water end at the official estuary boundary instead (WFD transitional water body).",
+    caveat:
+      "The mouth is found from a 100 m shoreline map, so it can be a few hundred metres out. The model still moves water one way through tidal reaches, so it gets water to the sea too soon in long estuaries.",
     methodAnchor: "method-transport",
   },
   river_transport_model: {
