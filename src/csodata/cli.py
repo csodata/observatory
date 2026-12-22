@@ -30,6 +30,13 @@ from csodata.analytics.river_transport import (
     run_river_transport,
 )
 from csodata.analytics.spatial_and_capacity import run_paper1_supplements
+from csodata.analytics.timestamp_revisions import (
+    combine,
+    history_dir,
+    read_history,
+    scan_revisions,
+    write_history,
+)
 from csodata.analytics.wwtw_forensics import (
     build_wwtw_forensics_bundle,
     run_wwtw_forensics,
@@ -74,7 +81,13 @@ from csodata.ingest.wwtw_flows import (
 )
 from csodata.ml.anomaly import train_and_score_company
 from csodata.storage import LakehouseStore
-from csodata.sync import pull_from_gh_release, sync_to_gh_release, sync_to_s3
+from csodata.sync import (
+    pull_from_gh_release,
+    pull_revision_files,
+    push_revision_files,
+    sync_to_gh_release,
+    sync_to_s3,
+)
 
 app = typer.Typer(
     name="csodata",
@@ -339,6 +352,29 @@ def pull_snapshots(
     with LakehouseStore(data_dir) as store:
         rows = pull_from_gh_release(store, repo=repo or None, days=days)
     console.print(f"[green]Pulled {rows:,} archived observation rows into DuckDB.[/green]")
+
+
+@app.command()
+def revisions(
+    pull: bool = typer.Option(False, "--pull", help="First download the stored history from GitHub Releases."),
+    push: bool = typer.Option(False, "--push", help="Upload changed monthly files. Implies --pull."),
+    repo: str = typer.Option("", "--repo", help="GitHub repo owner/name."),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Find discharge times that feeds changed, and add them to the monthly history files."""
+    with LakehouseStore(data_dir) as store:
+        directory = history_dir(store)
+        if pull or push:
+            # A failed download stops here, so an upload can never replace the history.
+            pull_revision_files(directory, repo=repo or None)
+        history = combine(read_history(directory), scan_revisions(store))
+        changed = write_history(directory, history)
+    if push:
+        push_revision_files(changed, repo=repo or None)
+    console.print(
+        f"[green]{len(history.rows):,} revised times on record; "
+        f"{len(changed)} monthly file(s) changed{' and uploaded' if push else ''}.[/green]"
+    )
 
 
 @app.command("monthly-report")

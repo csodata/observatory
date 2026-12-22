@@ -36,6 +36,14 @@ export interface DataChecks {
 /** Corrections to how the data is processed or shown, newest first. */
 export const CORRECTIONS_LOG: Array<{ date: string; text: string }> = [
   {
+    date: "22 Dec 2026",
+    text: "Discharges that followed one another between polls were sometimes merged into one, which lost the earlier discharge. In polls from 19 to 22 Dec 2026 the corrected rule finds 32,336 discharges where the old rule found 28,754. Where the feed moved on before showing a stop time, the stop is estimated from the last poll that still showed the discharge.",
+  },
+  {
+    date: "22 Dec 2026",
+    text: "Changes to reported times are now listed as 'Revised times'. The earlier internal count treated late first values and new discharges as changes, so the monthly report's old 'Silent Edits' column should not be used.",
+  },
+  {
     date: "21 Dec 2026",
     text: "Annual returns are matched to monitors by feed ID, or by a permit only when it names exactly one annual-return record. Previously a shared permit took whichever record came first, which could give two monitors the same figures and count them twice in place totals.",
   },

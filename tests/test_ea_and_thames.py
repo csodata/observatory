@@ -251,10 +251,12 @@ def test_generate_monthly_report(tmp_path: Path) -> None:
             [
                 MonitorObservation(
                     asset_uid="southern_water:SWS00001",
-                    observed_at_utc=t0,
+                    observed_at_utc=t0 + timedelta(minutes=15 * i),
                     status_code=StatusCode.DISCHARGING,
-                    snapshot_id="s1",
+                    latest_event_start_utc=t0 - timedelta(hours=i),
+                    snapshot_id=f"s{i}",
                 )
+                for i in range(2)
             ]
         )
         store.upsert_spill_events(
@@ -267,7 +269,6 @@ def test_generate_monthly_report(tmp_path: Path) -> None:
                     duration_mins=900.0,
                     weather_class="dry_day",
                     tidal_cycles_spanned=1.21,
-                    status_history_json='[{"mutation": "end_utc"}]',
                 )
             ]
         )
@@ -276,6 +277,6 @@ def test_generate_monthly_report(tmp_path: Path) -> None:
         assert report.exists()
         txt = report.read_text(encoding="utf-8")
         assert "Monthly Forensic CSO Audit — 2026-12" in txt
-        assert "| southern_water | 1 | 1 | 1 | 0 | 1 | 15.0 | 1 | 1 | 1 |" in txt
+        assert "| southern_water | 1 | 2 | 2 | 0 | 1 | 15.0 | 1 | 1 | 1 |" in txt
         idx = (out_dir / "README.md").read_text(encoding="utf-8")
         assert "[2026-12](2026-12.md)" in idx

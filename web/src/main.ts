@@ -35,6 +35,15 @@ import { renderPlacesView } from "./entities";
 import { mountGlobalSearch, type GlobalResult } from "./globalSearch";
 import { renderDataDictionary } from "./dataDictionary";
 import { renderDataChecksPanel, type DataChecks } from "./dataChecks";
+import {
+  latestEffects,
+  loadRevisions,
+  monitorRevisionsHtml,
+  renderRevisionsPanel,
+  revisionLegendHtml,
+  type RevisionBundle,
+  type RevisionPeriod,
+} from "./revisions";
 import { renderUkCoastView } from "./coastUk";
 import {
   readCompareList,
@@ -753,7 +762,12 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
         ? `<p class="footnote" style="margin-top:0.55rem">${escapeHtml(COMPANY_LABELS[props.c] ?? props.c)} does not publish a live historical events API; reconstructed live events cover only this ledger's observation window${shard.ledger_start_utc ? ` (from ${escapeHtml(formatUkDateTime(shard.ledger_start_utc))})` : ""}. Annual returns above provide 2021&ndash;2025 totals.</p>`
         : "";
 
-      spillsPane.innerHTML = eaHtml + calHtml + evHtml + coverageNote;
+      const revHtml = `<h4 style="margin:0.75rem 0 0.35rem">Revised times <span class="tier-tag">Derived</span> ${explainBtn("timestamp_revisions")}</h4><div id="drawer-revisions"><p class="muted-inline">Loading revised times&hellip;</p></div>`;
+      spillsPane.innerHTML = eaHtml + calHtml + evHtml + revHtml + coverageNote;
+      void loadRevisions().then((b) => {
+        const el = document.getElementById("drawer-revisions");
+        if (el && selectedOutfallUid === props.u) el.innerHTML = monitorRevisionsHtml(b, props.u);
+      });
       wireChartInteractivity(spillsPane);
     }
 
@@ -1147,7 +1161,7 @@ function renderCompanyTable(
   });
 }
 
-function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null): void {
+function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null, revisedHtml = ""): void {
   const body = document.getElementById("legend-body");
   if (!body) return;
 
@@ -1223,6 +1237,11 @@ function renderMapLegend(mode: MapColorMode, hw: MonitorHardwareSummary | null):
       </div>
       ${baseFooter}
     `;
+    return;
+  }
+
+  if (mode === "revised") {
+    body.innerHTML = `${revisedHtml}${baseFooter}`;
     return;
   }
 
@@ -1650,7 +1669,7 @@ function renderForensicsTab(
       })
     : "";
   root.innerHTML =
-    findingsHtml + `<div id="data-checks-slot"></div>` + faHtml + activityHtml + notableHtml + hwHtml + mlHtml;
+    findingsHtml + `<div id="revisions-slot"></div><div id="data-checks-slot"></div>` + faHtml + activityHtml + notableHtml + hwHtml + mlHtml;
   const actEl = document.getElementById("forensics-activity-chart");
   if (actEl) wireChartInteractivity(actEl);
 
@@ -2874,6 +2893,9 @@ async function boot(): Promise<void> {
   let activeFaultReason = initialRoute.live.faultReason;
   let activeVintageCohort = initialRoute.live.vintageCohort;
   let activeColorMode: MapColorMode = initialRoute.live.colorMode;
+  let revisionPeriod: RevisionPeriod = initialRoute.live.revisionPeriod;
+  // undefined while loading, null if it could not be loaded
+  let loadedRevisions: RevisionBundle | null | undefined;
   let activeStatuses = new Set<DisplayState>(initialRoute.live.statuses);
   let activeQuery = initialRoute.live.query;
   let dryDayOnly = initialRoute.live.dryDayOnly;
@@ -2915,6 +2937,7 @@ async function boot(): Promise<void> {
     colorMode: activeColorMode,
     faultReason: activeFaultReason,
     vintageCohort: activeVintageCohort,
+    revisionPeriod,
     showRivers,
     showPlumes,
     showPuffRings,
@@ -3187,6 +3210,18 @@ async function boot(): Promise<void> {
         );
         const slot = document.getElementById("data-checks-slot");
         if (slot && checks) renderDataChecksPanel(slot, checks as DataChecks, loadedSummaryStats);
+        const revSlot = document.getElementById("revisions-slot");
+        if (revSlot) {
+          void loadRevisions().then((b) =>
+            renderRevisionsPanel(revSlot, b, {
+              onInspect: inspectOutfall,
+              onShowMap: () => {
+                activateTab("live", true);
+                void ensureLiveMapLoaded().then(() => applyMonitorViewFn?.({ colorMode: "revised" }));
+              },
+            })
+          );
+        }
       });
       return;
     }
@@ -3604,6 +3639,15 @@ async function boot(): Promise<void> {
       }
     };
 
+    const drawMapLegend = () => {
+      const { shown, total } = map.revisedCounts();
+      renderMapLegend(
+        activeColorMode,
+        hwSummaryData,
+        revisionLegendHtml(loadedRevisions, revisionPeriod, shown, total)
+      );
+    };
+
     const update = (fitCompany = false) => {
       const res = map.applyFilters(
         {
@@ -3662,6 +3706,7 @@ async function boot(): Promise<void> {
       resetBtn.classList.toggle("hidden", !isFiltered);
       emptyOverlay?.classList.toggle("hidden", res.total > 0);
       renderCompanyTable(stats, activeCompany, setCompany);
+      if (activeColorMode === "revised") drawMapLegend();
     };
 
     const setCompany = (company: string) => {
@@ -3699,8 +3744,30 @@ async function boot(): Promise<void> {
         b.classList.toggle("active", act);
         b.setAttribute("aria-checked", String(act));
       });
-      renderMapLegend(mode, hwSummaryData);
+      document.getElementById("revision-period-row")?.classList.toggle("hidden", mode !== "revised");
+      document.querySelectorAll<HTMLButtonElement>("#revision-period .seg-btn").forEach((b) => {
+        const act = b.dataset.period === revisionPeriod;
+        b.classList.toggle("active", act);
+        b.setAttribute("aria-checked", String(act));
+      });
+      drawMapLegend();
+      if (mode === "revised") {
+        void loadRevisions().then((b) => {
+          loadedRevisions = b;
+          if (activeColorMode !== "revised") return;
+          map.setRevisionEffects(b ? latestEffects(b, revisionPeriod) : new Map());
+          drawMapLegend();
+        });
+      }
     };
+
+    document.querySelectorAll<HTMLButtonElement>("#revision-period .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        revisionPeriod = (btn.dataset.period as RevisionPeriod) ?? "all";
+        setColorModeUi("revised");
+        scheduleUrlSync(true);
+      });
+    });
 
     const resetAll = () => {
       activeCompany = "all";
@@ -4224,6 +4291,7 @@ async function boot(): Promise<void> {
       activeFaultReason = live.faultReason;
       activeVintageCohort = live.vintageCohort;
       activeColorMode = live.colorMode;
+      revisionPeriod = live.revisionPeriod;
       activeStatuses = new Set(live.statuses);
       activeQuery = live.query;
       dryDayOnly = live.dryDayOnly;
@@ -4570,7 +4638,7 @@ async function boot(): Promise<void> {
         }
       }
     });
-        renderMapLegend(activeColorMode, hwSummaryData);
+        if (activeColorMode !== "revised") renderMapLegend(activeColorMode, hwSummaryData);
         if (pendingOpenLiveOpts) {
           const opts = pendingOpenLiveOpts;
           pendingOpenLiveOpts = null;

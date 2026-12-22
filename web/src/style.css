@@ -94,6 +94,10 @@
   --cat-slate: #64748b;
   --cat-slate-light: #94a3b8;
   --cat-slate-dark: #475569;
+  --rev-shorter: #60a5fa;
+  --rev-longer: #d6b38c;
+  --rev-moved: #94a3b8;
+  --rev-withdrawn: #f8fafc;
 }
 
 :root[data-theme="light"] {
@@ -190,6 +194,10 @@
   --cat-slate: #64748b;
   --cat-slate-light: #94a3b8;
   --cat-slate-dark: #475569;
+  --rev-shorter: #1d4ed8;
+  --rev-longer: #7c4a1e;
+  --rev-moved: #475569;
+  --rev-withdrawn: #0f172a;
 }
 
 @media (prefers-color-scheme: light) {
@@ -287,6 +295,10 @@
     --cat-slate: #64748b;
     --cat-slate-light: #94a3b8;
     --cat-slate-dark: #475569;
+    --rev-shorter: #1d4ed8;
+    --rev-longer: #7c4a1e;
+    --rev-moved: #475569;
+    --rev-withdrawn: #0f172a;
   }
 }
 
@@ -3274,4 +3286,74 @@ input[type="search"] {
   .data-checks-table th[scope="row"] {
     white-space: normal;
   }
+}
+
+/* Revised times: map key, monitor table and before/after bars */
+.rev-dot {
+  border: 1px solid var(--map-point-stroke);
+}
+.rev-longer {
+  background: var(--rev-longer);
+}
+.rev-moved {
+  background: var(--rev-moved);
+}
+.rev-none {
+  background: var(--map-muted-unknown);
+  opacity: 0.6;
+}
+.rev-shorter,
+.rev-withdrawn {
+  background: transparent;
+  border-width: 2.5px;
+}
+.rev-shorter {
+  border-color: var(--rev-shorter);
+}
+.rev-withdrawn {
+  border-color: var(--rev-withdrawn);
+}
+.legend-note {
+  margin: 0.35rem 0;
+  font-size: 0.8125rem;
+  max-width: 34ch;
+}
+.rev-items {
+  list-style: none;
+  margin: 0.35rem 0;
+  padding: 0;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+.rev-items li {
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.rev-label {
+  display: inline-block;
+  min-width: 3.8em;
+  color: var(--muted);
+}
+.rev-bars {
+  display: block;
+  width: 100%;
+  max-width: 260px;
+  height: 22px;
+  margin-top: 0.25rem;
+}
+.rev-bar-old {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.2;
+}
+.rev-bar-new {
+  fill: var(--accent);
+}
+.rev-bar-none {
+  stroke: var(--muted);
+  stroke-dasharray: 3 3;
+}
+.rev-list .table-scroll {
+  max-height: 420px;
+  overflow: auto;
 }

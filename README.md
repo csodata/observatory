@@ -7,7 +7,8 @@ A reproducible, near-zero-cost Python lakehouse and static web observatory for a
 ## Key Capabilities
 
 - **All 11 UK WaSCs (Live + Bitemporal Archiving):** Concurrent async polling across Southern, Thames, Wessex, South West, Anglian, United Utilities, Severn Trent, Yorkshire, Northumbrian, Welsh (Dŵr Cymru), and Scottish Water into immutable SHA-256-hashed Parquet snapshots + DuckDB.
-- **Deterministic Event Reconstruction:** Captures `0→1→0` spills, short spills missed between polls via advancing `LatestEventStart`/`LatestEventEnd`, offline (`-1`) interruptions, and silent retrospective timestamp edits.
+- **Deterministic Event Reconstruction:** Captures `0→1→0` spills, short spills missed between polls via advancing `LatestEventStart`/`LatestEventEnd`, and offline (`-1`) interruptions.
+- **Revised Times:** Lists discharge times that a company feed changed after first reporting them (`timestamp_revisions.json` and `.csv`, from `csodata revisions`), with company, location, and the first and revised times.
 - **Legacy Beachbuoy Rescue & Forensic Re-Audit:** Losslessly normalizes the 2020–2023 `csodata/tools` archive (`21,025` raw rows → `21,022` unique events, `26,994` receptor-impact rows), fixing the `+46.8%` `historicSpillsList` double-count, `Europe/London` DST bugs, and multi-day diurnal smearing.
 - **Regulatory, Dry-Day & Coastal/Tidal Analytics:** Exact EA 12/24-hour spill block counting, dry-day / infiltration-tail attribution (EA & Open-Meteo), M2 tidal-cycle persistence (`12.42h`), storm-blackout detection, and ML false-positive / false-negative scoring.
 - **Zero-Server Static Web Observatory (`web/`):** Vite + TypeScript + MapLibre GL JS dashboard deployable to GitHub Pages or Cloudflare Pages at zero cost.

@@ -16,6 +16,7 @@ import {
   SENSOR_TYPE_COLORS,
   VINTAGE_COHORT_COLORS,
 } from "./format";
+import { REVISION_EFFECT_COLORS, REVISION_RING_EFFECTS, type RevisionEffect } from "./revisions";
 import type {
   CoastalScopeConfig,
   DisplayState,
@@ -144,6 +145,7 @@ export class ObservatoryMap {
   private clusterRadius = 42;
   private clusterMaxZoom = 9;
   private colorMode: MapColorMode = "status";
+  private revisionEffects = new Map<string, RevisionEffect>();
 
   private riverData: RiverNetworkGeoJSON | null = null;
   private riverByLid = new Map<string, RiverReachFeature>();
@@ -329,6 +331,12 @@ export class ObservatoryMap {
     for (const f of features) {
       const p = f.properties;
       let isHighlight = false;
+      if (this.colorMode === "revised") {
+        const effect = this.revisionEffects.get(p.u);
+        if (effect) active.push({ ...f, properties: { ...p, rvk: effect } });
+        else nonActive.push(f);
+        continue;
+      }
       if (this.colorMode === "fault_reason") {
         isHighlight = Boolean(p.fr);
       } else if (this.colorMode === "sensor_type") {
@@ -394,6 +402,16 @@ export class ObservatoryMap {
     if (this.colorMode === "sensor_type") {
       return this.buildMatchExpr("st", SENSOR_TYPE_COLORS, mutedUnknown);
     }
+    if (this.colorMode === "revised") {
+      if (layer !== "active") return mutedUnknown;
+      const rings = Object.fromEntries(
+        Object.entries(REVISION_EFFECT_COLORS).map(([k, v]) => [
+          k,
+          REVISION_RING_EFFECTS.includes(k as RevisionEffect) ? "var(--map-offline-fill)" : v,
+        ])
+      );
+      return this.buildMatchExpr("rvk", rings, mutedUnknown);
+    }
     if (layer === "active") {
       return [
         "match",
@@ -416,6 +434,53 @@ export class ObservatoryMap {
       readCssToken("--amber"),
       readCssToken("--map-status-idle"),
     ] as maplibregl.ExpressionSpecification;
+  }
+
+  private activeStrokeColor(pal: MapPalette): maplibregl.ExpressionSpecification {
+    if (this.colorMode === "revised") {
+      const strokes = Object.fromEntries(
+        Object.entries(REVISION_EFFECT_COLORS).map(([k, v]) => [
+          k,
+          REVISION_RING_EFFECTS.includes(k as RevisionEffect) ? v : "var(--map-point-stroke)",
+        ])
+      );
+      return this.buildMatchExpr("rvk", strokes, pal.pointStroke);
+    }
+    return [
+      "match",
+      ["coalesce", ["get", "_tl_state"], "discharging"],
+      "off",
+      pal.pointStroke,
+      "recent_48h",
+      pal.pointStroke,
+      this.colorMode === "status" ? pal.activeStroke : pal.pointStroke,
+    ];
+  }
+
+  private activeStrokeWidth(): maplibregl.ExpressionSpecification | number {
+    if (this.colorMode !== "revised") return 0.7;
+    return ["match", ["get", "rvk"], REVISION_RING_EFFECTS, 2.4, 0.7] as maplibregl.ExpressionSpecification;
+  }
+
+  private activeRadius(): maplibregl.ExpressionSpecification {
+    // Few monitors are marked in this mode, so all of its marks are drawn larger.
+    const [far, near] = this.colorMode === "revised" ? [4.2, 7] : [2.8, 5.8];
+    return ["interpolate", ["linear"], ["zoom"], 5, far, 11, near];
+  }
+
+  /** Monitors to colour in the "revised" mode, with the effect of the latest change. */
+  setRevisionEffects(effects: Map<string, RevisionEffect>): void {
+    this.revisionEffects = effects;
+    if (this.colorMode !== "revised" || !this.map.getSource(CLUSTER_SRC)) return;
+    const { clustered, active } = this.splitFeatures(this.lastFiltered);
+    (this.map.getSource(CLUSTER_SRC) as maplibregl.GeoJSONSource).setData(clustered as unknown as GeoJSON.GeoJSON);
+    (this.map.getSource(ACTIVE_SRC) as maplibregl.GeoJSONSource).setData(active as unknown as GeoJSON.GeoJSON);
+  }
+
+  /** Monitors with a revision, and all monitors, after the current filters. */
+  revisedCounts(): { shown: number; total: number } {
+    const shown = this.lastFiltered.filter((f) => this.revisionEffects.has(f.properties.u)).length;
+    return { shown, total: this.lastFiltered.length };
   }
 
   setColorMode(mode: MapColorMode): void {
@@ -458,16 +523,10 @@ export class ObservatoryMap {
       this.map.setPaintProperty(
         ACTIVE_POINTS,
         "circle-stroke-color",
-        [
-          "match",
-          ["coalesce", ["get", "_tl_state"], "discharging"],
-          "off",
-          pal.pointStroke,
-          "recent_48h",
-          pal.pointStroke,
-          mode === "status" ? pal.activeStroke : pal.pointStroke,
-        ]
+        this.activeStrokeColor(pal)
       );
+      this.map.setPaintProperty(ACTIVE_POINTS, "circle-stroke-width", this.activeStrokeWidth());
+      this.map.setPaintProperty(ACTIVE_POINTS, "circle-radius", this.activeRadius());
     }
     this.syncTimelineOutfalls();
   }
@@ -986,7 +1045,7 @@ export class ObservatoryMap {
       type: "circle",
       source: ACTIVE_SRC,
       paint: {
-        "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 2.8, 11, 5.8],
+        "circle-radius": this.activeRadius(),
         "circle-color": this.getPointColorExpr("active"),
         "circle-opacity": [
           "match",
@@ -997,16 +1056,8 @@ export class ObservatoryMap {
           0.9,
           0.94,
         ],
-        "circle-stroke-width": 0.7,
-        "circle-stroke-color": [
-          "match",
-          ["coalesce", ["get", "_tl_state"], "discharging"],
-          "off",
-          pal.pointStroke,
-          "recent_48h",
-          pal.pointStroke,
-          this.colorMode === "status" ? pal.activeStroke : pal.pointStroke,
-        ],
+        "circle-stroke-width": this.activeStrokeWidth(),
+        "circle-stroke-color": this.activeStrokeColor(pal),
       },
     });
 

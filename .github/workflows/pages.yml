@@ -87,6 +87,9 @@ jobs:
           uv run csodata sync-rivers
           uv run csodata backfill-thames --since-days 90
           uv run csodata reconstruct
+          # Revisions older than the 14 days of polls above come from the stored history.
+          uv run csodata revisions --pull --repo ${{ github.repository }} \
+            || echo "::warning title=Revision history not loaded::the revised-times list covers only the last 14 days of polls in this build."
           uv run csodata analyze --days 7 || true
           uv run csodata model-transport --hours 72 \
             || echo "::warning title=Transport model failed::model-transport exited non-zero; the site deploys without updated river and coastal plume layers."

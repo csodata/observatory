@@ -555,6 +555,15 @@
                   <button type="button" class="seg-btn" role="radio" aria-checked="false" data-color-mode="fault_reason">Faults &lt;90%</button>
                   <button type="button" class="seg-btn" role="radio" aria-checked="false" data-color-mode="vintage">EDM vintage</button>
                   <button type="button" class="seg-btn" role="radio" aria-checked="false" data-color-mode="sensor_type">Sensor (EIR)</button>
+                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-color-mode="revised">Revised times</button>
+                </div>
+                <div id="revision-period-row" class="hidden">
+                  <span class="filter-label" id="revision-period-label">Changes seen (period)</span>
+                  <div class="segmented" id="revision-period" role="radiogroup" aria-labelledby="revision-period-label">
+                    <button type="button" class="seg-btn" role="radio" aria-checked="false" data-period="7d">Last 7 days</button>
+                    <button type="button" class="seg-btn" role="radio" aria-checked="false" data-period="30d">Last 30 days</button>
+                    <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-period="all">All</button>
+                  </div>
                 </div>
               </div>
 
@@ -977,11 +986,21 @@
           </p>
           <div class="card-grid">
             <article class="info-card" id="method-bitemporal">
-              <h3>1. Bitemporal Audit Ledger</h3>
+              <h3>1. Polling history and revised times</h3>
               <p>
-                Most UK water companies now expose only current status and the single latest event.
-                Polling every 15 minutes into SHA-256 hashed Parquet snapshots captures short spills
-                between polls, offline blackouts, and retrospective timestamp mutations.
+                Most UK water companies publish only the current status and the latest discharge.
+                Polling every 15 minutes, and keeping each poll as a SHA-256 hashed Parquet snapshot,
+                records short discharges between polls, offline periods and changes to times already
+                reported.
+              </p>
+              <p>
+                A <strong>revised time</strong> is a start or stop that a feed supplied and later
+                changed by more than 60 seconds, or a discharge it stopped reporting while going back
+                to an older one. A later start is counted as the next discharge, because feeds often
+                publish it 20 to 60 minutes after it began. The feeds do not say why a time changed.
+                See the <a href="#forensics">list by company</a>, the
+                <a href="#live?color=revised">map</a>, or download
+                <a href="./data/timestamp_revisions.csv" download>timestamp_revisions.csv</a>.
               </p>
             </article>
             <article class="info-card" id="method-12-24h">
@@ -1174,6 +1193,8 @@
             <a href="./data/notable_events.json" download>notable_events.json</a> &middot;
             <a href="./data/monitor_activity.json" download>monitor_activity.json</a> &middot;
             <a href="./data/entity_index.json" download>entity_index.json</a> &middot;
+            <a href="./data/timestamp_revisions.json" download>timestamp_revisions.json</a> &middot;
+            <a href="./data/timestamp_revisions.csv" download>timestamp_revisions.csv</a> &middot;
             <a href="./data/wwtw_forensics.json" download>wwtw_forensics.json</a>
           </p>
           <pre class="code-block"><code>uv run csodata poll

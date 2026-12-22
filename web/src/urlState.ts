@@ -6,6 +6,7 @@ import type {
   MapColorMode,
   TracerMode,
 } from "./types";
+import type { RevisionPeriod } from "./revisions";
 
 export type TabId =
   | "overview"
@@ -49,6 +50,7 @@ export interface LiveUrlState {
   colorMode: MapColorMode;
   faultReason: string;
   vintageCohort: string;
+  revisionPeriod: RevisionPeriod;
   showRivers: boolean;
   showPlumes: boolean;
   showPuffRings: boolean;
@@ -161,6 +163,7 @@ export const VALID_COLOR_MODES = new Set<MapColorMode>([
   "fault_reason",
   "vintage",
   "sensor_type",
+  "revised",
 ]);
 
 export const VALID_TRACER_MODES = new Set<TracerMode>([
@@ -205,6 +208,7 @@ export function createDefaultLiveState(): LiveUrlState {
     colorMode: "status",
     faultReason: "all",
     vintageCohort: "all",
+    revisionPeriod: "all",
     showRivers: true,
     showPlumes: true,
     showPuffRings: false,
@@ -413,6 +417,11 @@ export function parseRoute(hash: string): ParsedRoute {
       live.vintageCohort = vintage;
     }
 
+    const period = params.get("period")?.trim();
+    if (live.colorMode === "revised" && (period === "7d" || period === "30d")) {
+      live.revisionPeriod = period;
+    }
+
     if (params.get("rivers") === "0") live.showRivers = false;
     if (params.get("plumes") === "0") live.showPlumes = false;
     if (params.get("puffs") === "1") live.showPuffRings = true;
@@ -550,6 +559,7 @@ export function serializeRoute(tab: TabId, state: FullRouteState): string {
     if (l.colorMode === "vintage" && l.vintageCohort && l.vintageCohort !== "all") {
       qs.set("vintage", l.vintageCohort);
     }
+    if (l.colorMode === "revised" && l.revisionPeriod !== "all") qs.set("period", l.revisionPeriod);
 
     if (l.mapMode === "model") qs.set("mode", "model");
     if (!l.showRivers) qs.set("rivers", "0");

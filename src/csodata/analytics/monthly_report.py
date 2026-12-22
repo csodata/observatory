@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from csodata.analytics.timestamp_revisions import scan_revisions
 from csodata.storage import LakehouseStore
 
 
@@ -91,8 +93,7 @@ def generate_monthly_report(
             COUNT(*) AS reconstructed_events,
             ROUND(SUM(COALESCE(e.duration_mins, 0.0)) / 60.0, 1) AS total_hours,
             SUM(CASE WHEN e.weather_class = 'dry_day' THEN 1 ELSE 0 END) AS dry_day_events,
-            SUM(CASE WHEN COALESCE(e.tidal_cycles_spanned, 0.0) >= 1.0 THEN 1 ELSE 0 END) AS coastal_multi_tidal,
-            SUM(CASE WHEN e.status_history_json LIKE '%"mutation"%' THEN 1 ELSE 0 END) AS silent_mutations
+            SUM(CASE WHEN COALESCE(e.tidal_cycles_spanned, 0.0) >= 1.0 THEN 1 ELSE 0 END) AS coastal_multi_tidal
         FROM spill_events e
         JOIN assets a ON e.asset_uid = a.asset_uid
         WHERE strftime(e.start_utc AT TIME ZONE 'UTC', '%Y-%m') = ?
@@ -102,6 +103,11 @@ def generate_monthly_report(
         [ym],
     )
     events_by_company = {r["company"]: r for r in events_df.to_dicts()}
+    revised = Counter(
+        r.company
+        for r in scan_revisions(store).revisions
+        if r.reversed_at_utc is None and r.observed_at_utc.strftime("%Y-%m") == ym
+    )
 
     generated_at = datetime.now(UTC).isoformat()
     lines = [
@@ -117,7 +123,7 @@ def generate_monthly_report(
         "",
         "## Per-Company Breakdown",
         "",
-        "| Company | Assets | Obs | Discharging Obs | Offline Obs | Events | Hours | Dry-Day | >=1 Tidal Cycle | Silent Edits |",
+        "| Company | Assets | Obs | Discharging Obs | Offline Obs | Events | Hours | Dry-Day | >=1 Tidal Cycle | Revised times |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
 
@@ -131,7 +137,7 @@ def generate_monthly_report(
             f"{float(ev.get('total_hours') or 0.0):,.1f} | "
             f"{int(ev.get('dry_day_events') or 0):,} | "
             f"{int(ev.get('coastal_multi_tidal') or 0):,} | "
-            f"{int(ev.get('silent_mutations') or 0):,} |"
+            f"{revised[comp]:,} |"
         )
 
     report_path = out_dir / f"{ym}.md"
