@@ -38,9 +38,11 @@ uv run csodata build-water-mask land_polygons.shp --islands anglesey_coastline.j
 | `open_meteo` | Open-Meteo marine point currents on 0.25° cells | Coarse. Wind drift 3%. The synthetic tide is used only for hours with no current, so tides are no longer counted twice. |
 | `synthetic` | M2 + S2 alongshore tide | Used offline or when no current data exists. |
 
-**Transport.** Particles, 8 per source-hour, move in 15-minute substeps (RK2 advection) with a random walk of K_h = 12 m²/s. Within 500 m of land the cross-shore diffusivity ramps down to 10% at the waterline. Surf-zone alongshore exchange far exceeds cross-shore exchange (Grant et al. 2005). The Visser (1997) drift term stops particles piling up where diffusivity is low. A step that would cross land is reflected about the shore normal; if the reflection is blocked too, the particle stays put. This is standard practice in Lagrangian codes such as PyLag. Mass is conserved, and contacts are counted as `shoreline_contacts`.
+**Transport.** Particles, 8 per source-hour on the map and 96 for the index of nearby waters (see [Random noise](#random-noise)), move in 15-minute substeps (RK2 advection) with a random walk of K_h = 12 m²/s. Within 500 m of land the cross-shore diffusivity ramps down to 10% at the waterline. Surf-zone alongshore exchange far exceeds cross-shore exchange (Grant et al. 2005). The Visser (1997) drift term stops particles piling up where diffusivity is low. A step that would cross land is reflected about the shore normal; if the reflection is blocked too, the particle stays put. This is standard practice in Lagrangian codes such as PyLag. Mass is conserved, and contacts are counted as `shoreline_contacts`.
 
-**Field.** Particle mass is deposited on water cells and smoothed by no-flux diffusion: about 200 m for particles under 6 h old (100 m grid), about 600 m after (200 m grid). Flux only moves between adjacent water cells, so mass cannot cross a spit or peninsula. This is a barrier-aware density estimate in the sense of in-water path distance (Stachelek and Madden 2015), not a Euclidean kernel. Bathing and shellfish water exposure is read from the nearest water cell within 1 km.
+**Field.** Particle mass is deposited on water cells and smoothed by no-flux diffusion: about 200 m for particles under 6 h old (100 m grid), about 600 m after (200 m grid). Flux only moves between adjacent water cells, so mass cannot cross a spit or peninsula. This is a barrier-aware density estimate in the sense of in-water path distance (Stachelek and Madden 2015), not a Euclidean kernel. Bathing and shellfish water exposure is the field value at the nearest water cell within 1 km.
+
+**Exposure index.** The field is linear in particle mass and the smoothing is symmetric, so its value at one cell is a weighted sum over nearby particles. The weights come from smoothing a unit mass placed in that cell. This gives the same index as the full field (within the export's rounding for the 200 waters listed on 22 Dec 2026) for about 1% of the work, so extra particles for the index cost only their transport. Sources are ranked in `top_sources` by the same weights, that is, by their share of the index. Until 22 Dec 2026 they were ranked by particle mass within 1 km.
 
 **Export.** Three deflate-compressed files on a WGS84 grid (0.0015° × 0.0009°, about 100 m):
 
@@ -68,6 +70,37 @@ Run on the 21 Dec 2026 lakehouse for the 72 h to 19 Dec 2026, 13:00 GMT (AMM15 c
 | Exmouth | 0.59, 0.61 | 0.62, 0.68 |
 
 Of 183 waters listed in all four runs, 16 changed by more than 25% beyond both seeds. Exmouth did not. Its index point lies inside the estuary beside two overflows that dominate it, so the river's share only rose from 0% to 7%. A separate test with a steady release and no wind gave a much larger rise off Exmouth beach itself.
+
+These runs used 8 particles per source-hour, so part of each difference is random. Changing only the seed moved 47 of the 183 waters by more than 25% before the correction and 60 after. The index now uses more particles: see [Random noise](#random-noise).
+
+Pixels on the joins between 50 km field tiles used to be dropped by both tiles, which left a gap about 100 m wide. The corrected Exe plume crosses one of these joins, at easting 300,000. Each pixel is now drawn by the tile that holds its centre.
+
+## Random noise
+
+The model moves particles at random, so the index changes a little when only the random seed changes. The target, set on 22 Dec 2026, is that a change of seed moves the index by less than 25% for at least 95% of waters with an index over 0.05.
+
+Each setting was run with four seeds (20261221, 7, 101, 202), which gives six pairs of runs. A change is the larger value divided by the smaller, minus 1. Values are the share of waters within 25%: the average over the six pairs, then the lowest pair.
+
+| Particles per source-hour, sources near a water | 72 h to 19 Dec, AMM15 (114 waters) | Same hours, synthetic tide (121 waters) | 72 h to 16 Dec, synthetic tide (21 waters) |
+| --- | --- | --- | --- |
+| 8 (before) | 75.4%, 72.8% | 77.5%, 74.4% | 84.9%, 71.4% |
+| 64 | 95.6%, 93.0% | 97.1%, 95.0% | 92.9%, 85.7% |
+| **96 (used)** | 98.4%, 97.4% | 98.9%, 98.3% | 98.4%, 95.2% |
+| 128 | 99.3%, 98.2% | 98.5%, 97.5% | 99.2%, 95.2% |
+
+96 is the cheapest setting tested that meets the target for every pair in all three cases. With it, a change of seed moves the index by about 3% at the median water, against 9% to 11% before.
+
+Measured on the 21 Dec 2026 lakehouse (AMM15, 706 sources): `model-transport --hours 72` took 187 s, against a target of 5 minutes. CPU time rose from 152 s to 183 s and peak memory from 4.4 GB to 5.5 GB.
+
+Options compared:
+
+- **More particles for every source, through the full field.** Same stability, but the field step slows too, memory for the hourly particle positions rises about eightfold at 64 particles (0.13 GB to 1.06 GB), and the map files would change.
+- **More particles for sources near a water (used).** On the 19 Dec run, all but 0.1% of the index at every water over 0.05 came from sources within 20 km. Sources with a bathing or shellfish water in that range, 69% of them, release 96. The others release 8.
+- **Averaging several seeds for the index only.** The particles do not affect each other, so 12 seeds of 8 are the same as one run of 96, with no saving.
+
+The extra particles are not drawn and are not counted in `shoreline_contacts`. Sources are sorted by ID before the run, so the same inputs and seed always use the same random numbers.
+
+**What still varies.** Small values are noisier. Pooling the three cases, 97% of comparisons stay within 25% for an index of 0.05 to 0.2, 91% for 0.01 to 0.05, and 69% for 0.001 to 0.01. Do not compare an index below 0.05 between builds. A few waters above 0.05 can still move by more than 25%, mostly where few particles arrive: Lowestoft (North of Claremont Pier), Swans E and Shaldon in these runs. This measures random noise only, not the error in the currents, the discharge or the method.
 
 ## Scheduled builds
 
