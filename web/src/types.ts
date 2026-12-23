@@ -205,14 +205,21 @@ export interface CoastalStudy {
   }>;
   solent_bwq_linkage: {
     total_samples_2021_2023: number;
+    /** Why there are none, when there are none. */
+    no_samples_reason: string | null;
+    waters: number;
+    waters_without_a_spill_record: string[];
     post_spill_48h_samples: number;
     baseline_samples: number;
+    /** `_is_limit`: the laboratory reported "less than" this value. */
     post_spill_median_ecoli: number | null;
+    post_spill_median_ecoli_is_limit: boolean;
     baseline_median_ecoli: number | null;
-    post_spill_mean_ecoli: number | null;
-    baseline_mean_ecoli: number | null;
+    baseline_median_ecoli_is_limit: boolean;
     post_spill_median_enterococci: number | null;
+    post_spill_median_enterococci_is_limit: boolean;
     baseline_median_enterococci: number | null;
+    baseline_median_enterococci_is_limit: boolean;
   };
 }
 

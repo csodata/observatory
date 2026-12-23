@@ -296,10 +296,11 @@ export const GLOSSARY = {
   solent_bwq: {
     title: "Solent bathing water samples",
     summary:
-      "Compares EA Bathing Water E. coli and enterococci samples taken ≤48h after a genuine spill against baseline samples (>48h).",
-    formula: "Median cfu/100 ml for post-spill (≤48h) vs. baseline samples across 2021–2023.",
+      "Compares bacteria in Environment Agency samples taken during or soon after a recorded discharge with samples taken at other times.",
+    formula:
+      "Median E. coli and intestinal enterococci, cfu/100 ml, at 14 bathing waters, 2021–2023. After a discharge = a discharge that Southern Water classed as genuine at the same bathing water started before the sample and ended no more than 48 h before it. Each sample counts once, using its latest record. “<10” means the laboratory reported fewer than 10.",
     caveat:
-      "If n = 0, no cached EA Bathing Water samples were available for this static build (API rate-limit / offline build).",
+      "The waters are pooled. Some have no sample after a discharge, and most have fewer than 10. Samples are one moment each, about 10 to 20 a year per water. Rain, rivers and other sources also raise counts, and only discharges in the Southern Water record are known. The source does not state the time zone of its samples, so they are read as UK time.",
     methodAnchor: "method-tidal",
   },
   morning_peak: {

@@ -29,14 +29,13 @@ def test_bwq_spill_linkage_48h_window() -> None:
     samples = [
         {
             "bathing_water": "Felpham",
-            "sample_time_utc": (t0 + timedelta(hours=12)).isoformat(),
+            "sample_time": (t0 + timedelta(hours=12)).isoformat(),
             "ecoli": 420.0,
-            "intestinalEnterococci": 110.0,
             "enterococci": 110.0,
         },
         {
             "bathing_water": "Felpham",
-            "sample_time_utc": (t0 + timedelta(days=10)).isoformat(),
+            "sample_time": (t0 + timedelta(days=10)).isoformat(),
             "ecoli": 18.0,
             "enterococci": 5.0,
         },
