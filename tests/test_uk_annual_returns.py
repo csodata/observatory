@@ -10,6 +10,7 @@ import pytest
 from csodata.export.data_checks import build_data_checks
 from csodata.export.entity_index import build_entity_index
 from csodata.export.web_bundle import build_ea_trends
+from csodata.ingest.bathing_waters import OfficialWaters
 from csodata.ingest.ea_registry import (
     apply_ea_crosswalk,
     parse_ea_return_record,
@@ -385,7 +386,7 @@ def test_scottish_events_above_366_stay_out_of_12_24h_figures(tmp_path: Path) ->
         # 100 days with data is not "working under 50% of the year"
         assert (place["low_reporting_lt50"], place["working_known"]) == (0, 0)
 
-        checks = build_data_checks(store, tmp_path, now)
+        checks = build_data_checks(store, tmp_path, now, OfficialWaters([]))
         assert checks["annual_return_records"] == {
             "2025": {"environment_agency": 1, "scottish_water": 1}
         }
