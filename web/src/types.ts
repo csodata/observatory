@@ -371,6 +371,8 @@ export interface EntitySummary {
   linked_rivers?: string[];
   /** Set when the name is a pre-2024 Westminster boundary (Welsh Water records). */
   boundary?: "pre-2024";
+  /** Set when separate rivers share this name: how many the figures add together. */
+  separate_rivers?: number;
 }
 
 export interface EntityIndexBundle {

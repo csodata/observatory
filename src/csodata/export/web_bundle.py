@@ -780,7 +780,9 @@ def export_web_bundles(
 
     # Export Phase 3 per-entity summary index
     ent_index = build_entity_index(
-        store, protected_cache_path=store.root_dir / "cache" / "protected_waters.json"
+        store,
+        protected_cache_path=store.root_dir / "cache" / "protected_waters.json",
+        river_paths=paths,
     )
     ent_path = out / "entity_index.json"
     ent_path.write_text(json.dumps(ent_index, separators=(",", ":")), encoding="utf-8")

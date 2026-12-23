@@ -187,12 +187,12 @@ const ONE_STATUS: Record<DisplayState, string> = {
   not_discharging: "is not discharging",
 };
 
-export function upstreamCardHtml(title: string, count: number, tableId: string): string {
+export function upstreamCardHtml(kind: UpstreamKind, title: string, count: number, tableId: string): string {
   return `
     <div class="table-card">
       <div class="card-head">
         <h2 class="profile-h2">${escapeHtml(title)} (${count.toLocaleString()})</h2>
-        <span class="card-hint"><span class="tier-tag">Derived</span> Discharging first, then nearest along the river</span>
+        <span class="card-hint"><span class="tier-tag">Derived</span> Discharging first, then ${kind === "river" ? "nearest to the sea" : "nearest along the river"}</span>
       </div>
       <div id="${tableId}"></div>
     </div>`;

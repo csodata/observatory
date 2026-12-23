@@ -11,8 +11,16 @@ from typing import Any
 
 from csodata.export.annual_returns import AnnualReturnIndex
 from csodata.export.constituency_names import ConstituencyResolver, senedd_2026_for
+from csodata.export.river_paths import build_river_paths, shared_river_names
 from csodata.ingest.protected_waters import load_cached_protected_waters
 from csodata.storage import LakehouseStore
+
+# A river needs this many monitors to be ranked (RANK_MIN_MONITORS in web/src/entities.ts) and
+# to be sure of a page.
+RIVER_PAGE_MIN_MONITORS = 3
+# The rivers with the most hours per monitor have a page whatever their size, as they did
+# before the rule above, so links to them keep working.
+RIVER_PAGES_BY_HOURS = 300
 
 
 def slugify_entity(name: str) -> str:
@@ -49,6 +57,7 @@ def _infer_country(companies: set[str], avg_lat: float) -> str:
 def build_entity_index(
     store: LakehouseStore,
     protected_cache_path: Path | None = None,
+    river_paths: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build aggregated, rankable summaries across 6 entity types for entity_index.json."""
     now_utc = datetime.now(UTC)
@@ -243,6 +252,13 @@ def build_entity_index(
             except Exception:  # noqa: BLE001
                 pass
 
+    river_of = dict(
+        store.conn.execute(
+            "SELECT asset_uid, river_name FROM asset_river_snap WHERE river_name IS NOT NULL"
+        ).fetchall()
+    )
+    shared_names = shared_river_names(river_paths or build_river_paths(store), river_of)
+
     grouped: dict[str, list[dict[str, Any]]] = {
         "constituency": [],
         "senedd": [],
@@ -296,16 +312,25 @@ def build_entity_index(
             entry["boundary"] = "pre-2024"
         if kind == "beach" and nk in bw_class_by_key:
             entry["classification"] = bw_class_by_key[nk]
+        if kind == "river" and nk in shared_names:
+            entry["separate_rivers"] = shared_names[nk]
         if b["rivers"] and kind != "river":
             entry["linked_rivers"] = sorted(b["rivers"])[:6]
         grouped[kind].append(entry)
 
-    # Sort each kind by latest_hours_per_monitor desc, cap rivers to top 300 to keep JSON compact
+    # Sort each kind by latest_hours_per_monitor desc
     for kind in grouped:
         grouped[kind].sort(
             key=lambda e: (-e["latest_hours_per_monitor"], -e["latest_hours"], e["name"])
         )
-    grouped["river"] = grouped["river"][:300]
+    # Rivers are grouped by name. Where separate rivers share one, a page would add them
+    # together, so those get no new page until each can be told apart.
+    grouped["river"] = [
+        e
+        for rank, e in enumerate(grouped["river"])
+        if rank < RIVER_PAGES_BY_HOURS
+        or (e["assets"] >= RIVER_PAGE_MIN_MONITORS and "separate_rivers" not in e)
+    ]
 
     return {
         "generated_at_utc": now_utc.isoformat(),

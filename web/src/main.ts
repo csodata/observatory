@@ -2990,6 +2990,12 @@ async function boot(): Promise<void> {
           openEntityViewFn = (kind, name) => {
             const list = loadedEntityIndex?.entities[kind] ?? [];
             const match = list.find((e) => e.name.toLowerCase() === name.trim().toLowerCase());
+            // Some rivers have no page (small ones, and names that separate rivers share).
+            // The map shows their monitors where they are.
+            if (!match && kind === "river") {
+              openLiveWithOpts({ query: name });
+              return;
+            }
             activateTab("places", false);
             mountPlaces({
               kind,

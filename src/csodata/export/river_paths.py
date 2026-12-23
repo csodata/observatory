@@ -18,7 +18,7 @@ Layout of ``river_paths.json``:
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -160,3 +160,21 @@ def build_river_paths(store: LakehouseStore, monitors: Iterable[str] | None = No
         "rivers": rivers,
         "mouths": mouths,
     }
+
+
+def shared_river_names(paths: dict[str, Any], river_of: Mapping[str, str]) -> dict[str, int]:
+    """River names (lower case) carried by more than one separate river, and by how many.
+
+    ``river_of`` gives the river each monitor is on. Two stretches are one river when one flows
+    into the other. The Derwents that join the Trent and the Ouse never meet under that name,
+    so they are two.
+    """
+    names, rivers = paths["names"], paths["rivers"]
+    found: dict[str, set[int]] = defaultdict(set)
+    for uid, at in zip(paths["monitors"], paths["river"], strict=True):
+        name = river_of.get(uid, "").strip().lower()
+        while at >= 0 and names[rivers[at][0]].strip().lower() != name:
+            at = rivers[at][1]
+        if at >= 0:
+            found[name].add(at)
+    return {name: len(ids) for name, ids in found.items() if len(ids) > 1}

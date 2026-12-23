@@ -243,7 +243,7 @@ export function renderMonitorProfile(opts: {
       <table class="drawer-table profile-table">${whereRows}</table>
     </div>
 
-    ${upstream?.length ? upstreamCardHtml("Upstream overflows", upstream.length, "profile-upstream-table") : ""}
+    ${upstream?.length ? upstreamCardHtml("monitor", "Upstream overflows", upstream.length, "profile-upstream-table") : ""}
 
     <div class="chart-card">
       <div class="card-head">

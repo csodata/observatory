@@ -53,6 +53,7 @@ const KIND_SINGULAR: Record<EntityKind, string> = {
 };
 
 /** Smallest monitor count for an area to enter the default per-monitor ranking. */
+/** For rivers, keep in step with RIVER_PAGE_MIN_MONITORS in entity_index.py. */
 const RANK_MIN_MONITORS: Partial<Record<EntityKind, number>> = {
   constituency: 5,
   senedd: 5,
@@ -253,6 +254,7 @@ export function renderPlacesView(opts: {
               <p class="footnote" style="margin:0.2rem 0 0">
                 ${escapeHtml(KIND_SINGULAR[selected.kind])} &middot; ${escapeHtml(selected.country)}
                 ${selected.boundary === "pre-2024" ? ` &middot; Pre-2024 boundary name, as recorded by the water company. Not comparable with current constituencies.` : ""}
+                ${selected.separate_rivers ? ` &middot; ${selected.separate_rivers} separate rivers have this name, and this page adds them together` : ""}
                 ${selected.classification ? ` &middot; Annual classification: ${escapeHtml(selected.classification)} (regulatory grade, not live water safety)` : ""}
                 &middot; ${selected.assets.toLocaleString()} monitored storm overflows
               </p>
@@ -290,8 +292,9 @@ export function renderPlacesView(opts: {
         </div>
 
         ${
-          upstreamRows.length
+          upstreamKind && upstreamRows.length
             ? upstreamCardHtml(
+                upstreamKind,
                 upstreamKind === "river"
                   ? `Overflows on rivers that flow into ${selected.name}`
                   : `Overflows upstream of ${selected.name}`,
@@ -551,6 +554,11 @@ export function renderPlacesView(opts: {
           </p>`
         : "";
 
+    const riverNote =
+      state.kind === "river"
+        ? `<p class="footnote" style="margin:0.5rem 0 0">Names that separate rivers share, such as River Avon, have no page yet. The live map finds them by name.</p>`
+        : "";
+
     const emptyHint =
       state.kind === "aonb" || state.kind === "senedd"
         ? `No ${KIND_LABELS[state.kind]} boundaries are loaded yet. Run \`uv run csodata sync-boundaries\` then \`uv run csodata export-web\` to populate this view.`
@@ -577,6 +585,7 @@ export function renderPlacesView(opts: {
         </div>
         <div id="places-index-table"></div>
         ${smallNote}
+        ${riverNote}
         ${supersededNote}
       </div>
     `;
@@ -608,7 +617,9 @@ export function renderPlacesView(opts: {
     });
 
     renderSortableTable<EntitySummary>(document.getElementById("places-index-table")!, {
-      rows: filtered.slice(0, 250),
+      rows: filtered,
+      limit: 250,
+      limitNoun: KIND_LABELS[state.kind].toLowerCase(),
       initialSort: { key: "hours_per_monitor", dir: "desc" },
       emptyMessage: emptyHint,
       onRowClick: (e) => {

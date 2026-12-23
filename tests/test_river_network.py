@@ -6,6 +6,8 @@ import sqlite3
 import struct
 from pathlib import Path
 
+import pytest
+
 from csodata.ingest.rivers import (
     estimate_reach_velocity_ms,
     ingest_orn_v2,
@@ -515,3 +517,42 @@ def test_river_paths_list_everything_upstream_as_one_run(tmp_path: Path) -> None
         only = build_river_paths(store, monitors=["yw:above_town", "yw:town"])
         assert only["monitors"] == ["yw:town", "yw:above_town"]
         assert only["next"] == [-1, 0]
+
+
+def test_rivers_with_enough_monitors_get_a_page_unless_the_name_is_shared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from csodata.export import entity_index
+    from csodata.export.river_paths import build_river_paths, shared_river_names
+
+    monkeypatch.setattr(entity_index, "RIVER_PAGES_BY_HOURS", 0)
+    with _humber_store(tmp_path) as store:
+        store.conn.execute("UPDATE assets SET lat = 54.0, lon = -1.5")
+        # Two rivers of one name that never meet under it: one joins the Trent, the other the Ouse.
+        for lid, into in (("derwent_a", "trent"), ("derwent_b", "ouse")):
+            store.conn.execute(
+                "INSERT INTO river_links SELECT * REPLACE (? AS link_id, ? AS next_link_id, 'River Derwent' AS watercourse_name)"
+                " FROM river_links WHERE link_id = 'trent'",
+                [lid, into],
+            )
+        for i, lid in enumerate(["derwent_a", "derwent_a", "derwent_b", "derwent_b"]):
+            store.conn.execute("INSERT INTO assets SELECT * REPLACE (? AS asset_uid) FROM assets WHERE asset_uid = 'st:burton'", [f"d{i}"])
+            store.conn.execute(
+                "INSERT INTO asset_river_snap SELECT * REPLACE (? AS asset_uid, ? AS link_id, 'River Derwent' AS river_name)"
+                " FROM asset_river_snap WHERE asset_uid = 'st:burton'",
+                [f"d{i}", lid],
+            )
+
+        names = {u: n for u, n in store.conn.execute("SELECT asset_uid, river_name FROM asset_river_snap").fetchall()}
+        assert shared_river_names(build_river_paths(store), names) == {"river derwent": 2}
+
+        # The Nidd has four monitors. The Trent has one. The Derwents have four, on two rivers.
+        rivers = entity_index.build_entity_index(store)["entities"]["river"]
+        assert [r["name"] for r in rivers] == ["River Nidd"]
+
+        # Pages kept from before the rule say how many rivers they add together.
+        monkeypatch.setattr(entity_index, "RIVER_PAGES_BY_HOURS", 300)
+        rivers = {r["name"]: r for r in entity_index.build_entity_index(store)["entities"]["river"]}
+        assert set(rivers) == {"River Nidd", "River Trent", "River Derwent"}
+        assert rivers["River Derwent"]["separate_rivers"] == 2
+        assert "separate_rivers" not in rivers["River Nidd"]
