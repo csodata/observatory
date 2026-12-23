@@ -1011,10 +1011,16 @@ def sync_protected_waters_cmd(
         async with httpx.AsyncClient(timeout=30.0, headers=headers, follow_redirects=True) as client:
             return {
                 "EA bathing waters": await refresh_source_copy(
-                    cache_dir / ENGLAND.file, lambda: fetch_official_list(client, ENGLAND), max_age
+                    cache_dir / ENGLAND.file,
+                    lambda: fetch_official_list(client, ENGLAND),
+                    max_age,
+                    packaged=ENGLAND.packaged,
                 ),
                 "NRW bathing waters": await refresh_source_copy(
-                    cache_dir / WALES.file, lambda: fetch_official_list(client, WALES), max_age
+                    cache_dir / WALES.file,
+                    lambda: fetch_official_list(client, WALES),
+                    max_age,
+                    packaged=WALES.packaged,
                 ),
                 "Met Office UK rainfall by year": await refresh_source_copy(
                     cache_dir / "met_office_uk_rainfall.json",
@@ -1037,6 +1043,40 @@ def sync_protected_waters_cmd(
     )
     if any(copy.error for copy in copies.values()):
         raise typer.Exit(1)
+
+
+@app.command("package-bathing-waters")
+def package_bathing_waters_cmd() -> None:
+    """Fetch the EA and NRW bathing water lists into the package, for builds that cannot.
+
+    Not part of the site build. Run it once a year, when the new grades are out. If either
+    source fails, neither copy changes.
+    """
+    import httpx
+
+    from csodata.ingest.bathing_waters import (
+        BATHING_WATER_LISTS,
+        fetch_official_list,
+        write_packaged_list,
+    )
+
+    async def _fetch() -> list[list[dict]]:
+        headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
+        async with httpx.AsyncClient(timeout=30.0, headers=headers, follow_redirects=True) as client:
+            return [await fetch_official_list(client, lst) for lst in BATHING_WATER_LISTS]
+
+    try:
+        lists = asyncio.run(_fetch())
+    except (httpx.HTTPError, ValueError) as exc:
+        console.print(f"[red]Nothing written:[/red] {escape(f'{type(exc).__name__}: {exc}')}")
+        raise typer.Exit(1) from exc
+    if not all(lists):
+        console.print("[red]Nothing written:[/red] a source gave an empty list.")
+        raise typer.Exit(1)
+    for lst, rows in zip(BATHING_WATER_LISTS, lists, strict=True):
+        write_packaged_list(lst, rows)
+        years = sorted({r["classification_year"] for r in rows if r["classification_year"]})
+        console.print(f"[green]{lst.country}:[/green] {len(rows):,} waters, grades for {years}, in {lst.packaged}")
 
 
 @app.command("import-consents")

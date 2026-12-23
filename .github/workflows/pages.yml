@@ -97,7 +97,7 @@ jobs:
           path: data/exports/anomaly_report.json
           key: anomaly-report-v1-${{ steps.today.outputs.date }}
       # EA and NRW bathing water grades, and Met Office UK rainfall by year. Each source is asked
-      # again once its last request is a day old, or at the next build if there is no copy.
+      # again once its last request is a day old. The package has a copy of each for when it refuses.
       - name: Restore bathing water and UK rainfall cache
         uses: actions/cache/restore@v6
         with:
@@ -140,7 +140,7 @@ jobs:
           # After the models, which use only the bathing waters that records name. This step
           # also gives one to coastal and Welsh monitors within 2 km that have none.
           uv run csodata sync-protected-waters --max-age-hours 24 \
-            || echo "::warning title=Bathing water grades or UK rainfall not refreshed::the site deploys with the last copy fetched. If there is none, that nation's bathing waters have no grade, or rainfall comes from the packaged figures. The log says which source failed."
+            || echo "::warning title=Bathing water grades or UK rainfall not refreshed::the site deploys with the last copy fetched, or the one kept in the package. The log says which source failed and how old the copy is."
           # Reads rainfall and bathing water samples kept in the package. Makes no requests.
           uv run csodata coastal-study \
             || echo "::warning title=Coastal study failed::the site deploys without the Solent coastal case study. The log above gives the reason."

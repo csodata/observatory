@@ -369,6 +369,8 @@ export interface EntitySummary {
   name: string;
   country: string;
   classification?: string;
+  /** Year of the annual assessment that gave the classification. */
+  classification_year?: number;
   /** Older or local names that records use for a bathing water. */
   other_names?: string[];
   /** False when a bathing water's name is on neither official list. Absent when not known. */
@@ -415,6 +417,7 @@ export interface ProtectedWaterProps {
   kind: "bathing" | "shellfish";
   name: string;
   classification: string;
+  classification_year?: number | null;
   country: string;
   outfalls: number;
   discharging: number;

@@ -28,7 +28,7 @@ const FILES: FileEntry[] = [
   { file: "transport_earlier.json, plume_*_earlier.bin, rain_radar_earlier.bin", what: "The same layers for the hours before those 72, up to 8 days in all and no earlier than the first poll (19 Dec 2026). 'reach_totals' is the load that had passed each river stretch by the end of them.", tier: "Modelled" },
   { file: "rain_radar.bin", what: "Rain in each hour of the timeline on a grid of about 5 km, averaged from the Met Office 1 km radar. Deflate-compressed: a 4-byte header length, a JSON header that gives the grid and the value scale, then one byte per cell per hour. CC BY-SA 4.0, British Crown copyright, the Met Office.", tier: "Observed" },
   { file: "rainfall_timeline.json", what: "Hourly model rainfall at whole-degree points (Open-Meteo), as used for the weather class of each discharge. Not drawn on the map.", tier: "Modelled" },
-  { file: "protected_waters.geojson", what: "Bathing waters on the Environment Agency and Natural Resources Wales lists, with annual classification, and shellfish waters. A bathing water that only company records name is marked 'Not designated'.", tier: "Reported" },
+  { file: "protected_waters.geojson", what: "Bathing waters on the Environment Agency and Natural Resources Wales lists, with annual classification and its year ('classification_year'), and shellfish waters. A bathing water that only company records name is marked 'Not designated'.", tier: "Reported" },
 ];
 
 const OUTFALL_FIELDS: Array<[string, string]> = [

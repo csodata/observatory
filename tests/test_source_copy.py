@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx
 
-from csodata.ingest.source_copy import read_source_copy, refresh_source_copy
+from csodata.ingest.source_copy import read_newest_copy, read_source_copy, refresh_source_copy
 
 DAY = timedelta(hours=24)
 T0 = datetime(2026, 12, 23, 9, 0, tzinfo=UTC)
@@ -101,3 +101,24 @@ async def test_undated_or_broken_copy(tmp_path: Path) -> None:
     for text in ("{", '"text"', '{"rows": 3}', "null"):
         path.write_text(text, encoding="utf-8")
         assert read_source_copy(path).rows == []
+
+
+async def test_newer_of_the_fetched_and_packaged_copies_is_used(tmp_path: Path) -> None:
+    path, packaged = tmp_path / "copy.json", tmp_path / "packaged.json"
+    packaged.write_text(json.dumps({"fetched_at": T0.isoformat(), "rows": [{"name": "packaged"}]}))
+    refused = Source(_http_error(429))
+
+    copy = await refresh_source_copy(path, refused, DAY, now=T0 + DAY, packaged=packaged)
+    assert (copy.rows, copy.fetched_at, copy.error) == ([{"name": "packaged"}], T0, "HTTP 429")
+    await refresh_source_copy(path, refused, DAY, now=T0 + 1.5 * DAY, packaged=packaged)
+    assert refused.asked == 1
+
+    # A renewed packaged copy replaces the one kept from the failed request.
+    renewed = {"fetched_at": (T0 + 2 * DAY).isoformat(), "rows": [{"name": "renewed"}]}
+    packaged.write_text(json.dumps(renewed))
+    assert read_newest_copy(path, packaged).rows == [{"name": "renewed"}]
+
+    # An answer from the source is newer still.
+    await refresh_source_copy(path, Source([{"name": "fetched"}]), DAY, now=T0 + 3 * DAY, packaged=packaged)
+    assert read_newest_copy(path, packaged).rows == [{"name": "fetched"}]
+    assert read_newest_copy(path, tmp_path / "none.json").rows == [{"name": "fetched"}]
