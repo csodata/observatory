@@ -25,7 +25,7 @@ from csodata.analytics.coastal_plume import (
     simulate_coastal_plumes,
     worker_count,
 )
-from csodata.analytics.coastal_study import run_coastal_deep_dive
+from csodata.analytics.coastal_study import describe_bwq_linkage, run_coastal_deep_dive
 from csodata.analytics.monthly_report import generate_monthly_report
 from csodata.analytics.pipeline import run_forensic_analysis
 from csodata.analytics.receptors import classify_all_assets
@@ -54,6 +54,12 @@ from csodata.analytics.wwtw_forensics import (
 from csodata.export.fair import export_fair_bundle
 from csodata.export.web_bundle import export_web_bundles
 from csodata.ingest.adapters import ADAPTERS
+from csodata.ingest.bathing_samples import (
+    SAMPLES_ASSET,
+    fetch_solent_samples,
+    load_samples,
+    write_samples,
+)
 from csodata.ingest.consents import (
     sync_ea_consented_discharges,
     sync_nrw_consented_discharges,
@@ -88,8 +94,14 @@ from csodata.ingest.rivers import (
     ingest_os_open_rivers,
     snap_assets_to_rivers,
 )
+from csodata.ingest.sector_rain import (
+    RAIN_ASSET,
+    fetch_sector_rain,
+    load_sector_rain,
+    write_sector_rain,
+)
 from csodata.ingest.sensors import apply_sensor_crosswalk, import_sensor_csv
-from csodata.ingest.source_copy import SourceCopy, refresh_source_copy
+from csodata.ingest.source_copy import SourceCopy, read_source_copy, refresh_source_copy
 from csodata.ingest.thames_history import backfill_thames_history
 from csodata.ingest.wwtw_flows import (
     fetch_ea_hydrology_wq_samples,
@@ -425,15 +437,16 @@ def monthly_report(
 
 @app.command("coastal-study")
 def coastal_study(
-    offline: bool = typer.Option(False, "--offline", help="Use cached ERA5/BWQ files only."),
     out_md: Path = typer.Option(Path("reports/solent_coastal_deep_dive.md"), "--out-md"),
     data_dir: Path = typer.Option(Path("data"), "--data-dir"),
 ) -> None:
-    """Run Track 3: Solent & Southern Coast 2020-2023 ERA5, tidal & E. coli deep-dive."""
+    """Run Track 3: Solent & Southern Coast 2020-2023 rainfall, tidal & E. coli deep-dive.
+
+    Uses rainfall and samples kept in the package, and makes no requests.
+    """
     with LakehouseStore(data_dir) as store:
         res = run_coastal_deep_dive(
             store,
-            fetch_live=not offline,
             out_md=out_md,
             out_json=data_dir / "exports" / "coastal_study.json",
         )
@@ -442,6 +455,75 @@ def coastal_study(
         f"'non-impacting' >=1 tidal cycle={res['non_impacting_ge_1_tidal_cycle_pct']}%, "
         f"report={out_md}"
     )
+    linkage = res["solent_bwq_linkage"]
+    colour = "green" if linkage["total_samples_2021_2023"] else "yellow"
+    console.print(f"[{colour}]Bathing water samples:[/{colour}] {escape(describe_bwq_linkage(linkage))}")
+
+
+@app.command("sync-sector-rain")
+def sync_sector_rain_cmd(
+    refresh: bool = typer.Option(False, "--refresh", help="Fetch again even if the file is held."),
+    out: Path = typer.Option(RAIN_ASSET, "--out", help="Defaults to the file in the package."),
+) -> None:
+    """Fetch the 2020-2023 Open-Meteo rainfall for the coastal study, once. Not part of the site build."""
+    import httpx
+
+    if not refresh:
+        try:
+            load_sector_rain(out)
+        except ValueError:
+            pass
+        else:
+            console.print(f"Rainfall held in {out}. Nothing requested.")
+            return
+
+    async def _fetch() -> dict[str, list[float]]:
+        headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
+        async with httpx.AsyncClient(timeout=45.0, headers=headers, follow_redirects=True) as client:
+            return await fetch_sector_rain(client)
+
+    try:
+        series = asyncio.run(_fetch())
+    except (httpx.HTTPError, ValueError) as exc:
+        console.print(f"[red]Rainfall not fetched, nothing written:[/red] {escape(f'{type(exc).__name__}: {exc}')}")
+        raise typer.Exit(1) from exc
+    write_sector_rain(series, out)
+    console.print(f"[green]Rainfall for {len(series)} sectors written to {out}[/green]")
+
+
+@app.command("sync-solent-samples")
+def sync_solent_samples_cmd(
+    refresh: bool = typer.Option(False, "--refresh", help="Fetch again even if the file is held."),
+    out: Path = typer.Option(SAMPLES_ASSET, "--out", help="Defaults to the file in the package."),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Fetch the 2021-2023 Environment Agency samples for the Solent study, once.
+
+    Not part of the site build. Needs the list of waters that sync-protected-waters keeps.
+    """
+    import httpx
+
+    held, _ = load_samples(out)
+    if held and not refresh:
+        console.print(f"{len(held):,} samples held in {out}. Nothing requested.")
+        return
+    waters = read_source_copy(data_dir / "cache" / "protected_waters.json").rows
+    if not waters:
+        console.print("[red]No list of bathing waters held. Run sync-protected-waters first.[/red]")
+        raise typer.Exit(1)
+
+    async def _fetch() -> list[dict]:
+        headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
+        async with httpx.AsyncClient(timeout=35.0, headers=headers, follow_redirects=True) as client:
+            return await fetch_solent_samples(client, waters)
+
+    try:
+        rows = asyncio.run(_fetch())
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        console.print(f"[red]Samples not fetched, nothing written:[/red] {escape(f'{type(exc).__name__}: {exc}')}")
+        raise typer.Exit(1) from exc
+    write_samples(rows, out)
+    console.print(f"[green]{len(rows):,} samples written to {out}[/green]")
 
 
 @app.command("sync-rivers")

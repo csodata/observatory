@@ -48,3 +48,7 @@ def test_every_bathing_water_list_is_cached() -> None:
     keys = " ".join(s["with"]["key"] for s in _steps() if "actions/cache/save@" in s.get("uses", ""))
     for lst in BATHING_WATER_LISTS:
         assert f"data/cache/{lst.file}" in cached and f"data/cache/{lst.file}" in keys
+def test_a_failed_coastal_study_is_not_hidden() -> None:
+    script = next(s["run"] for s in _steps() if "csodata coastal-study" in s.get("run", ""))
+    line = next(x for x in script.replace("\\\n", " ").splitlines() if "csodata coastal-study" in x)
+    assert '|| echo "::warning' in line

@@ -372,31 +372,3 @@ async def test_a_failed_feed_is_asked_for_again(tmp_path: Path) -> None:
 def test_longer_rain_file_has_a_limit_in_proportion() -> None:
     assert radar.max_map_bytes(73) == radar.max_map_bytes(10) == radar.MAX_MAP_BYTES
     assert radar.max_map_bytes(120) == pytest.approx(radar.MAX_MAP_BYTES * 120 / 73, abs=1)
-
-
-# -- coastal study inputs ----------------------------------------------------
-
-
-@pytest.mark.parametrize("fails", [False, True])
-async def test_only_a_full_set_of_samples_is_kept(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
-) -> None:
-    from csodata.analytics import coastal_study as study
-
-    async def no_wait(_: float) -> None:
-        return None
-
-    async def fake_get(client: object, url: str, params: dict) -> dict | None:
-        if url.endswith("bathing-water.json"):
-            names = ("SOUTHSEA EAST", "RYDE")
-            return {"result": {"items": [{"name": n, "_about": n} for n in names]}}
-        if fails and params["bwq_bathingWater"] == "RYDE":
-            return None
-        when = {"inXSDDateTime": {"_value": "2022-06-01T09:00:00"}}
-        return {"result": {"items": [{"sampleDateTime": when, "escherichiaColiCount": 10}]}}
-
-    monkeypatch.setattr(study.asyncio, "sleep", no_wait)
-    monkeypatch.setattr(study, "_get_json_polite", fake_get)
-    path = tmp_path / "samples.json"
-    assert len(await study._fetch_solent_bwq_samples(path)) == (1 if fails else 2)
-    assert path.exists() is not fails

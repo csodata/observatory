@@ -2010,17 +2010,15 @@ function renderCoastalStudy(
   let mode: CoastalMode = initial.mode;
 
   const bwq = data.solent_bwq_linkage;
-  const hasBwq = bwq.total_samples_2021_2023 > 0;
   const ge2Sub =
     data.non_impacting_ge_2_cycle_hours !== null && data.non_impacting_ge_2_cycle_hours !== undefined
       ? `${Math.round(data.non_impacting_ge_2_cycle_hours).toLocaleString()} hrs total`
       : "Each &ge;24.8 hrs duration";
 
-  const bwqValueHtml = hasBwq
-    ? `<div class="kpi-value">${bwq.post_spill_median_ecoli ?? "&mdash;"} vs ${bwq.baseline_median_ecoli ?? "&mdash;"} <span class="kpi-unit">cfu/100ml</span></div>
-       <div class="kpi-sub">n = ${bwq.post_spill_48h_samples} post-spill / ${bwq.baseline_samples} baseline</div>`
-    : `<div class="kpi-value kpi-muted">No EA samples cached</div>
-       <div class="kpi-sub">n = 0 samples (2021&ndash;2023)</div>`;
+  const bwqHintHtml =
+    bwq.total_samples_2021_2023 > 0
+      ? `${tierTag("Derived")} Median count, cfu/100 ml. ${bwq.total_samples_2021_2023.toLocaleString()} Environment Agency samples at ${bwq.waters} bathing waters from Felpham to Sandown, May to September, 2021&ndash;2023. Rain washes in bacteria from other sources too, so this does not show that discharges caused the difference. A low count does not show that the water was safe.`
+      : `<strong>No bathing water samples in this build.</strong> The comparison of Environment Agency samples from 2021&ndash;2023 is missing because their file could not be used. This says nothing about water quality.`;
 
   root.innerHTML = `
     <div class="card-head" style="margin-bottom:0.75rem">
@@ -2049,10 +2047,6 @@ function renderCoastalStudy(
         <div class="kpi-value">${data.non_impacting_ge_2_tidal_cycles.toLocaleString()} events</div>
         <div class="kpi-sub">${ge2Sub}</div>
       </div>
-      <div class="kpi">
-        <div class="kpi-label">Solent E. coli (&le;48h vs Base) ${explainBtn("solent_bwq")}</div>
-        ${bwqValueHtml}
-      </div>
     </div>
 
     <div class="chart-card">
@@ -2065,6 +2059,12 @@ function renderCoastalStudy(
         </div>
       </div>
       <div id="coastal-diurnal-box"></div>
+    </div>
+
+    <div class="table-card" id="coastal-samples">
+      <h2>Bacteria in bathing water samples after a discharge ${explainBtn("solent_bwq")}</h2>
+      <p class="card-hint">${bwqHintHtml}</p>
+      <div id="coastal-samples-table"></div>
     </div>
 
     <div class="table-card">
@@ -2129,6 +2129,36 @@ function renderCoastalStudy(
     syncCoastalPills();
     draw();
   };
+
+  if (bwq.total_samples_2021_2023 > 0) {
+    const count = (value: number | null, isLimit: boolean) =>
+      value === null ? "&mdash;" : `${isLimit ? "&lt;" : ""}${value.toLocaleString()}`;
+    renderSortableTable(document.getElementById("coastal-samples-table")!, {
+      rows: [
+        {
+          when: "During a recorded discharge, or up to 48 h after",
+          n: bwq.post_spill_48h_samples,
+          ecoli: count(bwq.post_spill_median_ecoli, bwq.post_spill_median_ecoli_is_limit),
+          enterococci: count(bwq.post_spill_median_enterococci, bwq.post_spill_median_enterococci_is_limit),
+        },
+        {
+          when: "No recorded discharge in the 48 h before",
+          n: bwq.baseline_samples,
+          ecoli: count(bwq.baseline_median_ecoli, bwq.baseline_median_ecoli_is_limit),
+          enterococci: count(bwq.baseline_median_enterococci, bwq.baseline_median_enterococci_is_limit),
+        },
+      ],
+      columns: [
+        {
+          key: "when",
+          label: "Sample taken",
+          render: (r) => `${r.when} <span class="muted-inline">(${r.n.toLocaleString()} samples)</span>`,
+        },
+        { key: "ecoli", label: "E. coli", align: "right", render: (r) => r.ecoli },
+        { key: "enterococci", label: "Enterococci", align: "right", render: (r) => r.enterococci },
+      ],
+    });
+  }
 
   renderSortableTable(document.getElementById("coastal-sectors-table")!, {
     rows: data.sectors,

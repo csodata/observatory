@@ -87,18 +87,6 @@ jobs:
           key: plume-${{ github.run_id }}
           restore-keys: |
             plume-
-      # Hourly rain for 2020 to 2023, which no longer changes.
-      - name: Cache rain for the 2020-23 coastal study
-        uses: actions/cache@v6
-        with:
-          path: data/cache/era5_coastal_2021_2023.json
-          key: era5-coastal-2021-2023-v1
-      # Saved only once every sample has been fetched.
-      - name: Cache bathing-water samples for the 2020-23 coastal study
-        uses: actions/cache@v6
-        with:
-          path: data/cache/solent_bwq_samples_2021_2023.json
-          key: solent-bwq-samples-2021-2023-v1
       # The anomaly model learns from 90 days, so it is trained on the first build of a day.
       - name: Name today's anomaly report
         id: today
@@ -153,7 +141,9 @@ jobs:
           # also gives one to coastal and Welsh monitors within 2 km that have none.
           uv run csodata sync-protected-waters --max-age-hours 24 \
             || echo "::warning title=Bathing water grades or UK rainfall not refreshed::the site deploys with the last copy fetched. If there is none, that nation's bathing waters have no grade, or rainfall comes from the packaged figures. The log says which source failed."
-          uv run csodata coastal-study || true
+          # Reads rainfall and bathing water samples kept in the package. Makes no requests.
+          uv run csodata coastal-study \
+            || echo "::warning title=Coastal study failed::the site deploys without the Solent coastal case study. The log above gives the reason."
           if [ ! -f data/exports/anomaly_report.json ]; then
             uv run csodata train-anomaly --company thames_water --days 90 || true
           fi

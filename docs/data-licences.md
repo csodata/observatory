@@ -46,6 +46,9 @@ Checked 22 December 2026. This records what each source says. It is not legal ad
 The HadUK-Grid row was checked on 23 December 2026. The [CEDA catalogue](https://catalogue.ceda.ac.uk/uuid/4dc8450d889a491ebb20e724debe2dfb) gives OGL v3.0 for the data, and the [Met Office legal page](https://www.metoffice.gov.uk/about-us/legal) gives it for material on its website. The scheduled build fetches the figures about once a day. Six yearly figures are kept in `uk_annual_rainfall.json` for builds that have no fetched copy.
 
 The NRW bathing water row was checked on 23 December 2026. NRW's [metadata record](https://metadata.naturalresources.wales/geonetwork/srv/api/records/NRW_DS116227) puts the data under the Open Government Licence, gives the credit line and names the [service](https://environment.data.gov.uk/wales/bathing-waters/profiles/) that the build reads. The service's own footer gives OGL v3.0 "except where otherwise stated". Its 114 names and 2026 grades are the same as in the [Welsh Government's list](https://www.gov.wales/2026-bathing-water-classifications-html). The build does not use the DataMapWales copy, which on that day still had the 2025 grades.
+The Environment Agency's [bathing water page](https://environment.data.gov.uk/bwq/) gives OGL v3.0, checked on 23 December 2026. 740 of its samples are kept in `solent_bwq_samples_2021_2023.json`, with the licence and credit inside the file.
+
+Hourly Open-Meteo rainfall for six points on the south coast, December 2020 to December 2023, is kept in `sector_rain_2020_2023.json.gz` under CC BY 4.0. The credit, a link and a note of the changes are inside the file.
 
 OS Open Rivers is recorded in the code as OGL v3.0. Its own licence statement was not readable during this check.
 
