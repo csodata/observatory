@@ -53,11 +53,11 @@ export function dataQualityFindings(fa: ForensicAuditSummary, ledger: LedgerCove
     },
     ledger.sufficient
       ? {
-          text: `${num(fa.storm_blackouts_detected)} monitor readings were offline during heavy rain, when a discharge is most likely.`,
+          text: `${num(fa.storm_blackouts_detected)} monitor readings were offline in an hour with at least 2 mm of rain, when a discharge is more likely.`,
           tier: "Derived",
         }
       : {
-          text: `Offline-in-heavy-rain checks are not reported yet. ${ledger.reason}`,
+          text: `Offline readings in rain are not reported yet. ${ledger.reason}`,
           tier: "Derived",
         },
   ];

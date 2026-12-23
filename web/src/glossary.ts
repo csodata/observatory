@@ -8,37 +8,50 @@ export interface GlossaryEntry {
 
 export const GLOSSARY = {
   data_freshness: {
-    title: "Static Snapshot Freshness",
+    title: "How fresh the data is",
     summary:
-      "This observatory is a static build updated on a 6-hour schedule from 15-minute archived water-company telemetry.",
+      "The site is rebuilt after the 15-minute polls of the water company feeds, so each page shows the latest poll in its build.",
     formula:
-      "Latest build timestamp vs. each company's most recent polled observation (click the Snapshot badge for per-company times).",
-    caveat: "Between 6-hour rebuilds, live feeds at individual water companies may have updated.",
+      "Latest poll = observed_at_utc. Build time = generated_at_utc. Select the observed time in the header to see the latest poll of each company.",
+    caveat:
+      "A build takes time and can cover several polls, so a company feed may have changed since.",
     methodAnchor: "method-bitemporal",
   },
   status_discharging: {
-    title: "Active Discharge",
-    summary: "Monitor is currently reporting an active storm overflow discharge.",
-    formula: "Latest polled status_code = 1.",
-    caveat: "Active discharges are never hidden inside map clusters.",
+    title: "Discharging",
+    summary: "The monitor reported a storm overflow discharge at the latest poll.",
+    formula:
+      "status_code = 1 at the latest poll. Discharging monitors are never grouped on the map.",
+    caveat:
+      "The discharge may have stopped since the poll. The monitor does not record how much came out.",
     methodAnchor: "method-bitemporal",
   },
   status_recent_48h: {
-    title: "Recent Discharge (≤48h)",
-    summary: "Monitor is not currently discharging, but ended a spill within the past 48 hours of observation.",
+    title: "Recent discharge (≤48 h)",
+    summary:
+      "The monitor is not discharging, but a discharge ended in the 48 hours before the latest poll.",
     formula: "status_code = 0 AND latest_event_end_utc ≥ (observed_at_utc − 48 hours).",
+    caveat:
+      "Effects on the water can last longer than 48 hours. A discharge that the feed did not report is not counted.",
     methodAnchor: "method-bitemporal",
   },
   status_not_discharging: {
-    title: "Not Discharging",
-    summary: "Monitor is online and had not reported a discharge in the 48 hours prior to observation.",
-    formula: "status_code = 0 AND (no recent event or ended >48 hours before observed_at_utc).",
+    title: "Not discharging",
+    summary:
+      "The monitor was working at the latest poll and had reported no discharge in the 48 hours before it.",
+    formula:
+      "status_code = 0 AND (no latest_event_end_utc, or one more than 48 hours before observed_at_utc).",
+    caveat:
+      "This does not mean the water is safe. It covers this monitor only, not discharges upstream or pollution from other sources.",
+    methodAnchor: "method-bitemporal",
   },
   status_offline: {
-    title: "Offline / No Data",
-    summary: "Monitor telemetry is offline, faulted, or reporting an invalid/missing status.",
+    title: "Offline / no data",
+    summary:
+      "The feed gives no usable status for this monitor, so whether it is discharging is unknown.",
     formula: "status_code = -1 in the latest water-company feed.",
-    caveat: "High offline rates during heavy rain can mask spills (see Storm Blackouts).",
+    caveat:
+      "An offline monitor can miss a discharge, which matters most when it goes offline in rain.",
     methodAnchor: "method-bitemporal",
   },
   monitor_status: {
@@ -52,42 +65,40 @@ export const GLOSSARY = {
     methodAnchor: "method-bitemporal",
   },
   map_clusters: {
-    title: "Clustered Monitors (Supercluster)",
+    title: "Grouped monitors",
     summary:
-      "MapLibre groups nearby non-active monitors using Supercluster's greedy screen-space algorithm to keep dense areas readable.",
+      "Monitors that sit close together on screen are drawn as one circle with a count, to keep busy areas readable.",
     formula:
-      "Any 2+ non-active monitors within clusterRadius screen pixels (default 42px) merge into one circle at their mean position; clusters expand above clusterMaxZoom (default ≤z9).",
-    caveat:
-      "Active discharges (red with halo) are rendered in a separate unclustered layer and are never merged. Use the Cluster controls to toggle clustering Off or tune radius/zoom.",
+      "Two or more monitors within 42 screen pixels join one circle, up to zoom 9 (Supercluster). Zoom in, or untick the row, to see them one by one.",
+    caveat: "Monitors that are discharging are never grouped, so a circle's count leaves them out.",
   },
   flag_dry_day: {
-    title: "Dry-Day Spill Flag",
+    title: "Dry-day discharge",
     summary:
-      "Filters to monitors whose latest reconstructed event began in dry weather, suggesting groundwater infiltration, blockages, or operational faults rather than storm runoff.",
+      "A discharge that began after dry weather. The map filter shows monitors whose latest discharge did. This describes the weather, not the cause.",
     formula:
-      "24h antecedent rain < 0.25 mm AND 48h rain < 0.5 mm AND 5-day Antecedent Precipitation Index (API-5) < 10.0 mm.",
+      "rain_24h < 0.25 mm AND rain_48h < 0.5 mm AND API-5 < 10 mm. API-5 adds up five days of rain, each day back weighted by 0.85.",
     caveat:
-      "Applies to the latest reconstructed event only. Monitors without matched rainfall telemetry are excluded.",
+      "Uses modelled rain, which can be for a point up to about 65 km away, so a local shower can be missed. Hours with no rainfall figure count as dry. Both make dry days look more common. Discharges with no rainfall figures at all are left out.",
     methodAnchor: "method-dry-day",
   },
   flag_coastal: {
-    title: "Bathing / Shellfish Receptor",
+    title: "Bathing or shellfish link",
     summary:
-      "Filters to monitors directly linked to a designated UK Bathing or Shellfish Water (~9% of UK outfalls), and optionally extends upstream along feeding rivers using travel-time (hours) or river-distance (km) ranges.",
+      "Shows monitors recorded as discharging to a designated bathing or shellfish water. It can also add monitors upstream, within a range you choose.",
     formula:
-      "Direct: bathing_water_name IS NOT NULL OR shellfish_water_name IS NOT NULL. Upstream: river mouth within Mouth ≤ km AND upstream reach within selected hours/km.",
+      "Direct: bathing_water_name or shellfish_water_name is set. Upstream: dmk within the chosen mouth distance, and travel time or river distance to the sea within the chosen range.",
     caveat:
-      "Full-basin mode includes ~43% of UK outfalls (including major inland catchments like the Trent and Severn). Use the 12h/24h travel-time or distance sliders to isolate acute faecal-bacteria risk.",
+      "Direct links come from annual returns and company records, so an overflow they leave out is missed. A link does not show that a discharge reaches the water.",
     methodAnchor: "method-transport",
   },
   coastal_upstream_range: {
-    title: "Upstream River Scope (Hours vs. km)",
+    title: "River linkage",
     summary:
-      "Choose how far upstream along rivers feeding Bathing/Shellfish Waters to include CSOs: Direct only, Hydraulic Travel Time (hours to sea), River Distance (km to sea), or Full Basin.",
+      "How far up the rivers that lead to a bathing or shellfish water to include overflows: direct links only, by travel time to the sea, by river distance to the sea, or the whole river.",
     formula:
-      "Travel time = Σ (reach_length / v), where v = clip(0.35 · Q^0.34, 0.15, 1.60) m/s (Leopold–Maddock). E. coli T90 = 24h (~10% survival at 24h).",
-    caveat:
-      "Also filters the Rivers map layer so only the feeding reaches within your chosen range are shown.",
+      "Travel time = Σ (reach length / v), where v = clip(0.35 · Q^0.34, 0.15, 1.60) m/s (Leopold and Maddock). E. coli T90 = 24 h, so about 10% is left after 24 h.",
+    caveat: "Travel time is a model estimate. The range also limits which rivers the map draws.",
     methodAnchor: "method-transport",
   },
   upstream_overflows: {
@@ -111,149 +122,179 @@ export const GLOSSARY = {
     methodAnchor: "method-transport",
   },
   coastal_mouth_range: {
-    title: "Mouth-to-Beach Proximity (0–10 km)",
+    title: "River mouth distance",
     summary:
       "Controls which rivers count as leading to a designated bathing or shellfish water. At 0 km, only rivers that pass an overflow recorded against one. At 0.5 to 10 km, also rivers whose mouth is that close to one.",
     formula:
       "dmk = 0: the river passes an overflow recorded against a designated water. dmk > 0: straight-line km from the river mouth to the nearest overflow recorded against one.",
+    caveat:
+      "The distance is a straight line, so it ignores headlands and currents. A designated water with no overflow recorded against it is missed.",
     methodAnchor: "method-transport",
   },
   flag_high_spiller: {
-    title: "High-Spilling Outfall (≥40 / yr)",
+    title: "40 or more spills a year",
     summary:
-      "Monitors that recorded 40 or more counted spills in the latest annual regulatory return (EA, NRW, or SEPA).",
+      "Monitors with 40 or more counted spills in the latest annual return (EA, NRW or SEPA).",
     formula: "ea_latest_spills (12/24h block method) ≥ 40.",
     caveat: "Scottish Water reports raw event counts rather than EA 12/24h blocks in some returns.",
     methodAnchor: "method-12-24h",
   },
   weather_attribution: {
-    title: "Rainfall Attribution Class",
-    summary:
-      "Classifies each spill onset against antecedent 24h, 48h, and 5-day decayed rainfall (API-5, 0.85 daily decay).",
+    title: "Weather class",
+    summary: "Sorts each discharge by how much rain fell in the days before it began.",
     formula:
-      "Storm: 24h ≥ 2.0 mm · Dry-Day: 24h < 0.25 mm & 48h < 0.5 mm & API-5 < 10 · Infiltration Tail: dry 48h but API-5 ≥ 10 · Low Rain: 0.25–2.0 mm.",
-    caveat: "Unmatched events lack nearby rainfall telemetry in the lookback window.",
+      "Storm: rain_24h ≥ 2.0 mm. Dry day: rain_24h < 0.25 mm, rain_48h < 0.5 mm and API-5 < 10 mm. Infiltration tail: as dry day, but API-5 ≥ 10 mm. Low rain: anything else. API-5 adds up five days of rain, each day back weighted by 0.85.",
+    caveat:
+      "Live discharges use modelled rain (Open-Meteo) at the nearest whole-degree point, up to about 65 km away, so a local shower can be missed. Hours with no rainfall figure count as dry. Both make dry days look more common.",
     methodAnchor: "method-dry-day",
   },
   weather_unknown: {
-    title: "Unmatched Weather Denominator",
+    title: "Unmatched share",
     summary:
-      "Live events where local 15-minute rainfall telemetry could not be matched at spill onset.",
-    formula: "Count of reconstructed live events with weather_class = 'unknown'.",
-    caveat:
-      "Always interpret dry-day and storm counts against the matched subset, not the entire UK fleet.",
+      "Discharges that began when no rainfall figures were held, so they have no weather class.",
+    formula: "Events with weather_class = 'unknown' / all reconstructed events.",
+    caveat: "Read dry-day and storm counts as shares of the matched events, not of all events.",
     methodAnchor: "method-dry-day",
   },
   ea_crosswalk: {
-    title: "UK Annual Return Cross-Walk",
+    title: "Match to annual returns",
     summary:
-      "Matches live water-company monitors to official annual returns from EA (England), NRW (Wales), and SEPA (Scotland).",
-    formula: "Two-pass match on unique ID, permit ID, and normalized site name + coordinates.",
+      "Links each live monitor to its record in the official annual returns from EA (England), NRW (Wales) and SEPA (Scotland).",
+    formula:
+      "First by the same unique ID (England and Scotland), then by the same permit reference (Wales).",
+    caveat:
+      "A monitor whose ID or permit differs between the feed and the return stays unmatched, so its page shows no annual figures.",
     methodAnchor: "method-coverage",
   },
   m2_tidal_cycle: {
-    title: "M2 Tidal Cycle Persistence",
+    title: "Tidal cycles",
     summary:
-      "Checks whether a coastal discharge lasted longer than one principal lunar semi-diurnal tidal cycle (~12.42 hours).",
-    formula: "duration_hours / 12.42. Values ≥ 1.0 span both ebb and flood phases.",
-    caveat: "Events ≥ 1.0 cycle contradict claims that a spill only occurred on an outgoing tide.",
+      "How many full tidal cycles a coastal discharge lasted. One cycle, from high water to high water, is about 12.42 hours.",
+    formula:
+      "duration_hours / 12.42 (the M2 lunar tide). A value of 1 or more covers both the ebb and the flood.",
+    caveat:
+      "A discharge of one cycle or more cannot have run only on an outgoing tide. This does not show where the water went.",
     methodAnchor: "method-tidal",
   },
   storm_blackout: {
-    title: "Storm Blackouts (-1 in Rain)",
+    title: "Offline readings in rain",
     summary:
-      "Detects monitors that went offline (status_code = -1) during significant rainfall (≥5 mm in 24h).",
-    formula: "Offline interval overlapping 24h antecedent rainfall ≥ 5.0 mm.",
+      "Monitor readings that were offline in an hour with at least 2 mm of rain, when a discharge is more likely.",
+    formula:
+      "status_code = -1 AND rain in the same clock hour ≥ 2.0 mm, at the nearest whole-degree model point (Open-Meteo).",
+    caveat:
+      "Counts readings and not monitors, so one monitor can count many times. The rain can be for a point up to about 65 km away. A reading here does not show that a discharge was missed.",
     methodAnchor: "method-bitemporal",
   },
   ml_roc_auc: {
-    title: "Held-Out ROC-AUC",
+    title: "Held-out ROC-AUC",
     summary:
-      "Measures how well the temporal gradient-boosted model separates spilling vs. non-spilling hours on unseen future days.",
-    formula: "Area under the ROC curve on the held-out temporal validation split (0.50 = random, 1.00 = perfect).",
+      "How well the model tells hours with a discharge from hours without one, on later days it was not trained on.",
+    formula: "Area under the ROC curve on the held-out days (0.50 = random, 1.00 = perfect).",
+    caveat:
+      "The model is a pilot on one company. The score measures ranking, and does not say how often a flagged hour is a real fault.",
     methodAnchor: "method-ml",
   },
   ml_brier: {
-    title: "Brier Score",
-    summary:
-      "Measures probability calibration accuracy—how close predicted spill probabilities P(spill) are to observed outcomes.",
-    formula: "Mean squared difference between P(spill) and binary spill state (0.00 = perfect).",
+    title: "Brier score",
+    summary: "How close the predicted chance of a discharge is to what happened. Lower is better.",
+    formula:
+      "Mean squared difference between P(spill) and whether the hour had a discharge (0.00 = perfect).",
+    caveat:
+      "Few hours have a discharge, so a model that always predicts a low chance can also score well.",
     methodAnchor: "method-ml",
   },
   ml_false_positive: {
-    title: "Suspected False-Positive Hours",
+    title: "Suspected false-positive hours",
     summary:
       "Hours where a sensor reported discharging in dry weather despite very low model spill probability.",
     formula: "Reported status = 1 AND rain_24h < 0.25 mm AND model P(spill) < 0.15.",
-    caveat: "Can indicate a stuck sensor or an unpermitted dry-weather discharge; requires field inspection.",
+    caveat:
+      "Can indicate a stuck sensor or an unpermitted dry-weather discharge; requires field inspection.",
     methodAnchor: "method-ml",
   },
   ml_false_negative: {
-    title: "Suspected False-Negative Hours",
+    title: "Suspected false-negative hours",
     summary:
-      "Hours where a sensor reported silent or offline while neighbouring sites spilled heavily or rainfall was high.",
+      "Hours when a monitor reported no discharge while neighbouring sites were discharging, or was offline after heavy rain.",
     formula:
-      "(Reported status = 0 AND ≥50% neighbours spilling AND P(spill) > 0.80) OR (offline in ≥5 mm/24h rain).",
+      "(Not reported as discharging AND P(spill) > 0.80 AND ≥ 50% of neighbours discharging) OR (offline AND rain_24h ≥ 5.0 mm).",
+    caveat:
+      "A model screen and not a finding. The rain is modelled and can be for a point some way off.",
     methodAnchor: "method-ml",
   },
   spills_12_24h: {
-    title: "12/24h Regulatory Spill Counting",
+    title: "Counted spills (12/24 h method)",
     summary:
-      "Standard Environment Agency / NRW counting block rule that compresses raw discharge intervals into counted spill events.",
+      "The rule the Environment Agency and NRW use to turn discharge times into a number of spills.",
     formula:
       "First block covers up to 12 hours from onset (= 1 spill); each subsequent 24-hour block with discharge adds +1 spill.",
-    caveat: "Scottish Water / SEPA returns may report ungrouped event counts rather than 12/24h blocks.",
+    caveat:
+      "Scottish Water / SEPA returns may report ungrouped event counts rather than 12/24h blocks.",
     methodAnchor: "method-12-24h",
   },
   edm_uptime: {
-    title: "Mean EDM Uptime %",
-    summary: "Average percentage of the calendar year that Event Duration Monitors were operational.",
-    formula: "Mean of asset-level edm_operation_pct across reporting assets in the selected scope.",
+    title: "Time monitors were working",
+    summary: "The average share of the year that monitors were working.",
+    formula: "Mean of edm_operation_pct across the monitors in scope that reported it.",
+    caveat:
+      "An average can hide single monitors that worked for little of the year. Monitors with no figure are left out.",
     methodAnchor: "method-coverage",
   },
   coverage_shift_2023: {
-    title: "Why Totals Jump in 2023 & 2025",
+    title: "Why totals jump in 2023 and 2025",
     summary:
-      "Multi-year UK totals reflect both weather and major regulatory reporting expansions—especially Wales in 2023 and Scotland in 2025.",
+      "Multi-year UK totals reflect both the weather and more monitors being reported, above all in Wales in 2023 and Scotland in 2025.",
     formula:
-      "Dŵr Cymru Welsh Water grew from 124 → 2,177 assets in 2023; Scottish Water grew from 273 → 1,287 assets in 2025.",
-    caveat: "Use the 'Per Monitor' toggle to compare spill intensity fairly across years.",
+      "Dŵr Cymru Welsh Water grew from 124 to 2,177 monitors in 2023. Scottish Water grew from 273 to 1,287 in 2025.",
+    caveat: "Use the per-monitor view to compare years.",
     methodAnchor: "method-coverage",
   },
   cso_meta_inflation: {
-    title: "historicSpillsList Inflation (+46.8%)",
+    title: "Repeated minutes in historicSpillsList",
     summary:
-      "Legacy Southern Water Beachbuoy JSON duplicated multi-receptor events in its summary list, inflating reported minutes.",
-    formula: "(Original CSO-all-meta minutes − True Genuine outfall minutes) / True Genuine minutes × 100.",
+      "Southern Water's archived Beachbuoy summary list repeats a discharge for each water it could affect, so its total minutes are too high.",
+    formula:
+      "(minutes in the list − genuine minutes after de-duplication) / genuine minutes after de-duplication × 100.",
+    caveat: "Applies to the archived 2020 to 2023 record, not to today's feed.",
     methodAnchor: "method-bitemporal",
   },
   false_alarm_outfalls: {
-    title: "100% False-Alarm Outfalls",
+    title: "Outfalls where every event was a telemetry artefact",
     summary:
-      "Outfalls in the 2020–2023 Beachbuoy archive where every single reported event was later reclassified as 'Not Genuine'.",
+      "Outfalls in the 2020 to 2023 Beachbuoy archive where every reported event is marked 'Not Genuine'.",
     formula: "genuine_events = 0 AND not_genuine_events > 0.",
+    caveat: "Relies on the company's own status for each event, which this audit did not test.",
     methodAnchor: "method-bitemporal",
   },
   ongoing_truncated: {
-    title: "Ongoing Truncated Events",
+    title: "Ongoing when archived",
     summary:
-      "Events whose start/end timestamps were clipped because the discharge was still marked ongoing at archive capture.",
+      "Events still marked as ongoing when the archive was captured, so their times were cut short.",
     formula: "Count of events flagged ongoing_truncated in the deduplicated archive.",
+    caveat: "Their true length is unknown, so their durations are minimums.",
+    methodAnchor: "method-bitemporal",
   },
   year_end_clipped: {
-    title: "Year-End Clipped Events",
-    summary: "Events split or truncated across a 31 Dec / 1 Jan regulatory reporting boundary.",
+    title: "Cut at the year end",
+    summary:
+      "Events split or cut where one reporting year ends and the next begins (31 December and 1 January).",
     formula: "Count of events flagged year_end_truncated in the deduplicated archive.",
+    caveat: "One long discharge can appear as two, which raises counts and shortens durations.",
+    methodAnchor: "method-bitemporal",
   },
   non_impacting_claim: {
-    title: "'Non-Impacting' Tidal Claims",
+    title: "Classed as non-impacting",
     summary:
-      "Southern Water classified 3,933 genuine coastal events as 'Not Impacting' designated bathing/shellfish waters, yet 121 lasted ≥1 full tidal cycle.",
-    formula: "company_claimed_impacting = false AND duration ≥ 12.42h (1 M2 cycle) or ≥ 24.84h (2 cycles).",
+      "Southern Water classed 3,933 genuine coastal events as not affecting designated bathing or shellfish waters. Of these, 121 lasted at least one full tidal cycle.",
+    formula:
+      "company_claimed_impacting = false AND duration ≥ 12.42 h (one M2 cycle) or ≥ 24.84 h (two cycles).",
+    caveat:
+      "Duration alone does not show that a discharge reached a designated water, or that the class was wrong.",
     methodAnchor: "method-tidal",
   },
   solent_bwq: {
-    title: "Solent Bathing Water Quality Linkage",
+    title: "Solent bathing water samples",
     summary:
       "Compares EA Bathing Water E. coli and enterococci samples taken ≤48h after a genuine spill against baseline samples (>48h).",
     formula: "Median cfu/100 ml for post-spill (≤48h) vs. baseline samples across 2021–2023.",
@@ -262,22 +303,21 @@ export const GLOSSARY = {
     methodAnchor: "method-tidal",
   },
   morning_peak: {
-    title: "Morning Behavioral Peak (~09:00 UK)",
+    title: "Morning peak in discharge starts",
     summary:
-      "Normalized to % of daily onsets, both dry-day and storm spills peak sharply around 08:00–10:00 UK local time.",
-    formula: "Hourly onset_count / total daily onsets × 100%, binned in Europe/London (BST/GMT-safe).",
+      "As a share of each day's total, both dry-day and storm discharges most often start at about 09:00 UK time.",
+    formula: "Hourly onset_count / total onsets × 100, in Europe/London time.",
     caveat:
-      "Normalizing by % puts Dry-Day (n=379) and Storm (n=14,599) on the same scale so the 20× volume difference does not hide the shape.",
+      "Shares are used because there are far fewer dry-day discharges (379) than storm ones. This shows when discharges start, not why.",
     methodAnchor: "method-dry-day",
   },
   hydro_receptors: {
-    title: "Hydrological Receptor Taxonomy",
+    title: "Water type",
     summary:
-      "Not all inland CSOs spill into rivers: ~85–90% discharge to rivers/streams or drainage channels, while others go to groundwater/soakaways, impounded canals, lakes/reservoirs, estuaries, or directly to sea.",
+      "The kind of water each overflow discharges to. Most go to rivers, streams or drainage channels. Others go to the ground, canals, lakes, estuaries or straight to the sea.",
     formula:
       "Classified from WFD Waterbody IDs (GB1=River, GB2=Drain, GB3=Lake, GB4=Groundwater, GB5=Estuary, GB6=Coastal, GB7=Canal) + receiving-water rules.",
-    caveat:
-      "Groundwater soakaways, canals, and lakes are excluded from 1D gravity river routing.",
+    caveat: "Overflows to the ground, canals and lakes are left out of the river model.",
     methodAnchor: "method-transport",
   },
   river_mouth: {
@@ -291,21 +331,23 @@ export const GLOSSARY = {
     methodAnchor: "method-transport",
   },
   river_transport_model: {
-    title: "1D River Advection-Dispersion-Decay",
+    title: "River load and routing",
     summary:
-      "Routes active spills down the OS Open Rivers DAG and sums overlapping upstream CSOs by linear superposition. River speed follows hourly EA river-flow gauges (m³/s), so water spilled at high flow reaches the sea sooner than water spilled at low flow.",
+      "Estimates how discharges travel down the river network and adds together those that overlap. Water moves faster when gauges show a river is high.",
     formula:
       "C(r,t) = Σ s_i · min(1, Q_src/Q_r) · exp(−k·T) · P(t − T − lag, σ_t), with v = clip(0.35·Q^0.34, 0.15, 1.60) m/s. Q_r(t) = Q_est,r × the basin median of hourly gauge ÷ estimate ratios, clipped to 0.2–8. Each part of a spill is timed through each reach using the flow when it enters that reach.",
     caveat:
-      "EDMs record binary on/off duration—not flow volume (m³/s) or concentration. Outputs are relative CSO-hour indices, not calibrated mg/L or CFU/100ml. Basins with no EA flow gauge use a constant flow estimated from upstream river length.",
+      "Monitors record when an overflow runs and not how much flows, so results are a relative CSO-hour index, not mg/L or cfu/100 ml. Basins with no EA flow gauge use a constant flow estimated from upstream river length.",
     methodAnchor: "method-transport",
   },
   tracer_modes: {
-    title: "Tracer Modes (Decay vs. Persistent)",
+    title: "What the estimate shows",
     summary:
-      "Switch between faecal bacteria die-off (E. coli T90=24h in rivers, 8h day/30h night at sea), conservative persistent chemicals (k=0, dilution only), active upstream spill count, and 2025 annual cumulative hours.",
+      "Chooses what the model follows: substances that last (persistent), E. coli as it dies off, the number of discharges passing at once, or total hours for 2025.",
     formula:
-      "E. coli: k = ln(10)/24 h⁻¹ · Persistent: k = 0 · Upstream Spills: count of overlapping waves with P ≥ 0.05.",
+      "Persistent: no decay, dilution only. E. coli: 90% die-off (T90) in 24 h in rivers; at sea, 8 h by day and 30 h by night. Spill count: overlapping discharges with P ≥ 0.05. 2025 annual: upstream hours from the annual returns.",
+    caveat:
+      "E. coli dies off faster than many viruses, so a low E. coli estimate does not mean a low risk from viruses.",
     methodAnchor: "method-transport",
   },
   coastal_plume_model: {
@@ -338,18 +380,21 @@ export const GLOSSARY = {
     methodAnchor: "method-transport",
   },
   cumulative_dose: {
-    title: "Cumulative 72h Dose Toggle",
+    title: "Cumulative over the window",
     summary:
-      "Switches the river and plume view between the instantaneous passing pollution wave at the selected hour and the cumulative integrated load up to that hour.",
+      "Adds up the estimated load, hour by hour, to the time on the timeline instead of showing that hour alone.",
     formula: "Cumulative(r, t) = Σ_{τ=0..t} C(r, τ) Δτ (unit-hours of CSO load).",
+    caveat:
+      "A relative index with no physical unit. One short, strong pulse and a long, weak one can give the same total.",
     methodAnchor: "method-transport",
   },
   top_basins: {
-    title: "Top River Basins & Coastal Receptors",
+    title: "River basins",
     summary:
-      "Ranks UK sea-outlet river basins by 72-hour active river-borne CSO load and 2025 cumulative upstream annual hours. Click any row to fly the map to that river mouth.",
+      "River basins ranked by the estimated load from the last 72 hours, with upstream hours from the 2025 annual returns. Select a row to see its river mouth.",
     formula:
       "Max CSOs = peak concurrent overlapping upstream CSOs · 72h Dose = integrated persistent load · 2025 Hrs = sum of upstream annual hours.",
+    caveat: "Loads are totals, so basins with more monitors tend to rank higher.",
     methodAnchor: "method-transport",
   },
   map_dock_controls: {
@@ -382,17 +427,16 @@ export const GLOSSARY = {
     methodAnchor: "method-sensors",
   },
   edm_fault_reason: {
-    title: "EDM <90% Operational Fault Reason",
+    title: "Reason a monitor worked under 90%",
     summary:
       "When an Event Duration Monitor operates for <90% of the reporting year, EA (England) and NRW (Wales) require the water company to select a primary reason (e.g. Sensor failure, Comms failure, or Non-telemetry local data logger).",
     formula:
       "ea_latest_edm_reason from latest annual return; ea_fault_years = distinct years with hardware/sensor/comms/telemetry/power/install/non-telemetry faults.",
-    caveat:
-      "Scottish Water / SEPA returns do not include the EA/NRW <90% fault-reason taxonomy.",
+    caveat: "Scottish Water / SEPA returns do not include the EA/NRW <90% fault-reason taxonomy.",
     methodAnchor: "method-sensors",
   },
   edm_vintage: {
-    title: "EDM Commission Vintage Cohort",
+    title: "Monitor age",
     summary:
       "Groups monitors by when EDM data reporting began (pre-2016 early legacy, 2016–2019 AMP6, 2020–2021 & 2022–2023 AMP7 rollouts, 2024+).",
     formula:
@@ -402,13 +446,12 @@ export const GLOSSARY = {
     methodAnchor: "method-sensors",
   },
   sensor_hardware_eir: {
-    title: "CSO Sensor & Logger Hardware (EIR)",
+    title: "Sensor hardware",
     summary:
       "Physical sensing mechanism (ultrasonic, radar, mechanical float/ballcock, tilt switch, optical probe, pressure transducer, pump-run) is not included in open UK water-company feeds or EA returns.",
     formula:
       "Populated via `uv run csodata import-sensors <csv>` from Environmental Information Regulations (EIR 2004) disclosures keyed by unique_id or permit_ref.",
-    caveat:
-      "Shows 'Undisclosed (EIR required)' until a WaSC hardware inventory CSV is imported.",
+    caveat: "Shows 'Undisclosed (EIR required)' until a WaSC hardware inventory CSV is imported.",
     methodAnchor: "method-sensors",
   },
   uk_annual_rainfall: {
@@ -456,7 +499,7 @@ export const GLOSSARY = {
     summary:
       "Per-monitor historical annual returns (Reported) combined with reconstructed live/backfilled spill events, offline intervals, and daily rainfall pairings (Derived).",
     formula:
-      "Annual returns from ea_annual_returns (2021–2025); recent events from spill_events; daily rainfall from nearest EA gauge or 1-degree Open-Meteo grid cell.",
+      "Annual returns from ea_annual_returns (2021–2025); recent events from spill_events; daily rainfall from Open-Meteo model output at the nearest whole-degree point, or an EA gauge where one is loaded.",
     caveat:
       "Outside Thames Water, most companies do not publish live historical APIs, so reconstructed live history covers only the period observed by this ledger.",
     methodAnchor: "method-bitemporal",
@@ -472,7 +515,7 @@ export const GLOSSARY = {
     methodAnchor: "method-rainfall-context",
   },
   notable_forensic_events: {
-    title: "Notable forensic events",
+    title: "Notable recent events",
     summary:
       "Deterministic shortlist of top dry-day spills, offline-while-discharging interrupts, multi-tidal coastal discharges, and the peak 72-hour river-load window.",
     formula:
@@ -482,7 +525,7 @@ export const GLOSSARY = {
     methodAnchor: "method-dry-day",
   },
   duration_ecdf: {
-    title: "Asset spill duration distribution (ECDF)",
+    title: "Spill duration by monitor (ECDF)",
     summary:
       "Shows the percentage of a company's monitors at or below a given annual spill duration, revealing how heavily total hours are concentrated in the top 10% of outfalls.",
     formula:

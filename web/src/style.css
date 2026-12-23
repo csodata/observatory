@@ -97,6 +97,12 @@
   --rev-longer: #d6b38c;
   --rev-moved: #94a3b8;
   --rev-withdrawn: #f8fafc;
+  /* Weather when a discharge began: blue for rain, sand for dry. Checked for colour blindness and kept clear of the status colours. */
+  --wx-storm: #2f6fed;
+  --wx-low-rain: #3aa8e0;
+  --wx-dry: #a8893a;
+  --wx-tail: #a08af0;
+  --wx-unmatched: var(--border);
 }
 
 :root[data-theme="light"] {
@@ -196,6 +202,11 @@
   --rev-longer: #7c4a1e;
   --rev-moved: #475569;
   --rev-withdrawn: #0f172a;
+  --wx-storm: #1d4ed8;
+  --wx-low-rain: #3c9bd6;
+  --wx-dry: #857421;
+  --wx-tail: #7270e8;
+  --wx-unmatched: var(--border);
 }
 
 @media (prefers-color-scheme: light) {
@@ -296,6 +307,11 @@
     --rev-longer: #7c4a1e;
     --rev-moved: #475569;
     --rev-withdrawn: #0f172a;
+    --wx-storm: #1d4ed8;
+    --wx-low-rain: #3c9bd6;
+    --wx-dry: #857421;
+    --wx-tail: #7270e8;
+    --wx-unmatched: var(--border);
   }
 }
 
@@ -2278,6 +2294,10 @@ body {
 }
 .table-show-all {
   margin-top: 0.6rem;
+}
+.model-series-title {
+  margin: 0;
+  font-size: 0.8125rem;
 }
 .limits-list {
   display: grid;

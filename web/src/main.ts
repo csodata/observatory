@@ -7,7 +7,7 @@ import {
   renderDiurnalComparisonSvg,
   renderEcdfChartSvg,
   renderRainfallContextChartSvg,
-  renderTimeSeriesSvg,
+  renderModelSeriesSvg,
   wireChartInteractivity,
 } from "./charts";
 import {
@@ -21,6 +21,7 @@ import {
   STATUS_META,
   VINTAGE_COHORT_COLORS,
   VINTAGE_COHORT_LABELS,
+  WEATHER_COLORS,
   WEATHER_LABELS,
   companyRegulator,
   escapeHtml,
@@ -752,7 +753,7 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
         : `<p class="muted-inline">No multi-year EA/NRW/SEPA annual return rows matched for this monitor.</p>`;
 
       const calHtml = entry?.dy?.length
-        ? `<h4 style="margin:0.75rem 0 0.35rem">Daily spill &amp; paired rain</h4>${renderDailyRainSpillCalendarSvg(entry.dy)}`
+        ? `<h4 style="margin:0.75rem 0 0.35rem">Daily discharge and rain</h4>${renderDailyRainSpillCalendarSvg(entry.dy)}`
         : "";
 
       const evRows = entry?.ev ?? [];
@@ -885,7 +886,7 @@ function renderReachDrawer(props: RiverReachProps): void {
   const tl = loadedTimeline;
   const feat = loadedRivers?.features.find((f) => f.properties.lid === props.lid);
   const fid = feat?.id;
-  let seriesHtml = `<p class="muted-inline" style="margin:0.4rem 0">No active 72h spills passed this reach.</p>`;
+  let seriesHtml = `<p class="muted-inline" style="margin:0.4rem 0">In the model, too little from the last 72 h passes this stretch to draw a chart. That does not mean the water is clean.</p>`;
 
   if (tl && fid !== undefined) {
     const nFrames = tl.timestamps.length;
@@ -903,19 +904,18 @@ function renderReachDrawer(props: RiverReachProps): void {
     }
     const maxV = Math.max(...vals);
     if (maxV > 0) {
-      const unitLbl =
+      const [title, yUnit] =
         currentTracerMode === "spill_count"
-          ? "CSOs"
+          ? ["Upstream discharges passing, last 72 h", "Discharges at once"]
           : currentTracerMode === "bacteria"
-            ? "E. coli idx"
-            : "Load idx";
-      seriesHtml = renderTimeSeriesSvg({
+            ? ["E. coli passing, last 72 h", "Relative E. coli index (no physical unit)"]
+            : ["Load passing, last 72 h", "Relative CSO-hour index (no physical unit)"];
+      seriesHtml = renderModelSeriesSvg({
         timestamps: tl.timestamps,
         values: vals,
         activeIdx: currentFrameIdx,
-        color: currentTracerMode === "bacteria" ? "var(--amber)" : "var(--red)",
-        title: "Aggregate Upstream Pollution Over Time",
-        yUnit: unitLbl,
+        title,
+        yUnit,
       });
     }
   }
@@ -927,20 +927,20 @@ function renderReachDrawer(props: RiverReachProps): void {
           (c) => `
           <tr>
             <td><button type="button" class="popover-link reach-cso-link" data-uid="${escapeHtml(c.asset_uid)}">${escapeHtml(c.site_name)}</button></td>
-            <td class="num">${c.lag_h.toFixed(1)}h</td>
-            <td class="num">${c.share_pct.toFixed(0)}%</td>
+            <td class="num">${c.lag_h.toFixed(1)}</td>
+            <td class="num">${c.share_pct.toFixed(0)}</td>
           </tr>`
         )
         .join("")
-    : `<tr><td colspan="3" class="muted-inline">No active upstream CSOs in 72h window.</td></tr>`;
+    : `<tr><td colspan="3" class="muted-inline">No upstream overflow adds enough in the last 72 h to list.</td></tr>`;
 
   drawer.innerHTML = `
     <div class="drawer-head">
-      <span class="badge recent_48h">River Reach &middot; Order ${escapeHtml(props.ord)}</span>
+      <span class="scope-badge">River stretch</span>
       <button type="button" class="drawer-close" id="drawer-close" aria-label="Close reach details">&times;</button>
     </div>
     <h3 class="drawer-title">${escapeHtml(props.n)}</h3>
-    <p class="drawer-sub">Basin: ${escapeHtml(props.bn)} &middot; ${props.dk.toFixed(1)} km${props.th !== null && props.th !== undefined ? ` (~${props.th.toFixed(1)}h)` : ""} to sea</p>
+    <p class="drawer-sub">Basin: ${escapeHtml(props.bn)} &middot; stream order ${escapeHtml(props.ord)} &middot; ${props.dk.toFixed(1)} km${props.th !== null && props.th !== undefined ? ` (about ${props.th.toFixed(1)} h)` : ""} to sea</p>
     <div class="drawer-actions">
       <button type="button" class="btn-ghost btn-sm" id="drawer-reach-zoom">Zoom to reach</button>
       <button type="button" class="btn-ghost btn-sm" id="drawer-reach-trace">Trace to sea</button>
@@ -948,14 +948,14 @@ function renderReachDrawer(props: RiverReachProps): void {
     </div>
     <table class="drawer-table">
       ${props.dbw ? `<tr><th>Leads to bathing or shellfish water ${explainBtn("leads_to_water")}</th><td>${escapeHtml(props.dbw)}${leadsToNote(props.dmk) ? ` <span class="muted-inline">(${leadsToNote(props.dmk)})</span>` : ""}</td></tr>` : ""}
-      <tr><th>2025 Upstream Spills</th><td>${escapeHtml((props.as ?? 0).toLocaleString())} (${escapeHtml((props.ah ?? 0).toLocaleString())} hrs)</td></tr>
-      <tr><th>Upstream Outfalls</th><td>${escapeHtml((props.ao ?? 0).toLocaleString())}</td></tr>
-      <tr><th>72h Peak Load</th><td>${props.pkp.toFixed(2)} (max ${props.ms} concurrent CSOs)</td></tr>
+      <tr><th>Upstream spills, 2025</th><td>${escapeHtml((props.as ?? 0).toLocaleString())} (${escapeHtml((props.ah ?? 0).toLocaleString())} h) <span class="tier-tag tier-tag-reported">Reported</span></td></tr>
+      <tr><th>Monitored overflows upstream</th><td>${escapeHtml((props.ao ?? 0).toLocaleString())} <span class="tier-tag">Derived</span></td></tr>
+      <tr><th>Highest load, last 72 h ${explainBtn("river_transport_model")}</th><td>${props.pkp.toFixed(2)} on a relative index${props.ms > 0 ? `, with up to ${props.ms} ${props.ms === 1 ? "discharge" : "discharges"} at once` : ""} <span class="tier-tag tier-tag-model">Model estimate</span></td></tr>
     </table>
     <div style="margin:0.65rem 0">${seriesHtml}</div>
     <div class="table-scroll" style="max-height:170px;overflow-y:auto">
       <table class="mini-table">
-        <thead><tr><th>Upstream CSO</th><th class="num">Lag</th><th class="num">Share</th></tr></thead>
+        <thead><tr><th>Upstream overflow</th><th class="num">Travel time (h)</th><th class="num">Share of load (%)</th></tr></thead>
         <tbody>${contribRows}</tbody>
       </table>
     </div>
@@ -1097,15 +1097,15 @@ function renderFreshnessPill(stats: SummaryStats): void {
       .join("");
     openCustomPopover(
       btn,
-      "Snapshot & Poll Freshness",
+      "How fresh the data is",
       `<p class="popover-summary">Latest observation <strong>${escapeHtml(
         formatUkDateTime(observedIso)
       )}</strong>. Site built <strong>${escapeHtml(
         formatUkDateTime(stats.generated_at_utc)
-      )}</strong>. Scheduled rebuilds run every 6 hours from 15-minute poll archives.</p>
+      )}</strong>. The site is rebuilt after the 15-minute polls. A build takes time and can cover several polls.</p>
       <div class="table-scroll" style="max-height:220px;overflow-y:auto">
         <table class="mini-table">
-          <thead><tr><th>Company</th><th>Latest Observation</th></tr></thead>
+          <thead><tr><th>Company</th><th>Latest observation</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>`
@@ -1251,6 +1251,12 @@ function renderForensicsTab(
     const unknownPct = ((unknown / totalEv) * 100).toFixed(1);
 
     const segPct = (n: number) => `${((n / totalEv) * 100).toFixed(2)}%`;
+    const weatherParts = ["storm", "low_rain", "dry_day", "infiltration_tail", "unknown"].map((key) => ({
+      key,
+      label: WEATHER_LABELS[key],
+      color: WEATHER_COLORS[key],
+      n: fa.weather_breakdown[key] ?? 0,
+    }));
 
     faHtml = `
       <div class="table-card">
@@ -1260,17 +1266,17 @@ function renderForensicsTab(
         </div>
         <div class="kpi-strip">
           <div class="kpi">
-            <div class="kpi-label">UK Cross-Walk Matched ${explainBtn("ea_crosswalk")}</div>
+            <div class="kpi-label">Matched to annual returns ${explainBtn("ea_crosswalk")}</div>
             <div class="kpi-value">${fa.ea_crosswalk_matched.toLocaleString()} (${fa.ea_crosswalk_pct}%)</div>
-            <div class="kpi-sub">of ${fa.total_live_assets.toLocaleString()} live assets</div>
+            <div class="kpi-sub">of ${fa.total_live_assets.toLocaleString()} live monitors</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">Weather Matched ${explainBtn("weather_attribution")}</div>
+            <div class="kpi-label">Events matched to rainfall ${explainBtn("weather_attribution")}</div>
             <div class="kpi-value">${matched.toLocaleString()} (${matchedPct}%)</div>
             <div class="kpi-sub">${unknown.toLocaleString()} unmatched (${unknownPct}%)</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">Dry-Day Events ${explainBtn("flag_dry_day")}</div>
+            <div class="kpi-label">Dry-day events ${explainBtn("flag_dry_day")}</div>
             <div class="kpi-value">${dry.toLocaleString()}</div>
             <div class="kpi-sub">${((dry / Math.max(1, matched)) * 100).toFixed(1)}% of weather-matched</div>
           </div>
@@ -1290,11 +1296,11 @@ function renderForensicsTab(
             <div class="kpi-sub">${((infTail / Math.max(1, matched)) * 100).toFixed(1)}% of weather-matched</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">Coastal &ge;1 Tidal Cycle ${explainBtn("m2_tidal_cycle")}</div>
+            <div class="kpi-label">Coastal events of 1 tidal cycle or more ${explainBtn("m2_tidal_cycle")}</div>
             <div class="kpi-value">${fa.coastal_events_spanning_full_tidal_cycle.toLocaleString()} / ${fa.coastal_events_analyzed.toLocaleString()}</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">Storm Blackouts (-1 in Rain) ${explainBtn("storm_blackout")}</div>
+            <div class="kpi-label">Offline readings in rain ${explainBtn("storm_blackout")}</div>
             <div class="kpi-value">${fa.storm_blackouts_detected.toLocaleString()}</div>
           </div>
           ${(() => {
@@ -1326,22 +1332,14 @@ function renderForensicsTab(
 
         <div class="breakdown-wrap">
           <div class="breakdown-head">
-            <span>Event Weather Denominator (${fa.live_events_analyzed.toLocaleString()} events)</span>
+            <span>Weather when each discharge began (${fa.live_events_analyzed.toLocaleString()} events)</span>
             <span>Unmatched share ${explainBtn("weather_unknown")}</span>
           </div>
-          <div class="stacked-bar" role="img" aria-label="Weather breakdown: ${storm} storm, ${lowRain} low rain, ${dry} dry day, ${infTail} infiltration tail, ${unknown} unmatched">
-            <span style="width:${segPct(storm)};background:var(--accent)" title="Storm: ${storm.toLocaleString()}"></span>
-            <span style="width:${segPct(lowRain)};background:var(--amber)" title="Low Rain: ${lowRain.toLocaleString()}"></span>
-            <span style="width:${segPct(dry)};background:var(--red)" title="Dry-Day: ${dry.toLocaleString()}"></span>
-            <span style="width:${segPct(infTail)};background:var(--teal)" title="Infiltration Tail: ${infTail.toLocaleString()}"></span>
-            <span style="width:${segPct(unknown)};background:var(--border)" title="Unmatched: ${unknown.toLocaleString()}"></span>
+          <div class="stacked-bar" role="img" aria-label="Weather when each discharge began: ${weatherParts.map((w) => `${w.n.toLocaleString()} ${w.label.toLowerCase()}`).join(", ")}">
+            ${weatherParts.map((w) => `<span style="width:${segPct(w.n)};background:${w.color}" title="${w.label}: ${w.n.toLocaleString()}"></span>`).join("")}
           </div>
           <div class="stacked-legend">
-            <span><i class="legend-swatch" style="background:var(--accent)"></i>Storm (${storm.toLocaleString()})</span>
-            <span><i class="legend-swatch" style="background:var(--amber)"></i>Low Rain (${lowRain.toLocaleString()})</span>
-            <span><i class="legend-swatch" style="background:var(--red)"></i>Dry-Day (${dry.toLocaleString()})</span>
-            <span><i class="legend-swatch" style="background:var(--teal)"></i>Infil. Tail (${infTail.toLocaleString()})</span>
-            <span><i class="legend-swatch" style="background:var(--border)"></i>Unmatched (${unknown.toLocaleString()} &middot; ${unknownPct}%)</span>
+            ${weatherParts.map((w) => `<span><i class="legend-swatch" style="background:${w.color}"></i>${w.label} (${w.n.toLocaleString()}${w.key === "unknown" ? ` &middot; ${unknownPct}%` : ""})</span>`).join("")}
           </div>
         </div>
       </div>
@@ -1777,7 +1775,7 @@ function renderReaudit(
         <div class="kpi-value">${Math.round(data.corrected_genuine_outfall_minutes).toLocaleString()} min</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">historicSpillsList Inflation ${explainBtn("cso_meta_inflation")}</div>
+        <div class="kpi-label">Repeated minutes in historicSpillsList ${explainBtn("cso_meta_inflation")}</div>
         <div class="kpi-value">+${data.historic_spills_inflation_pct}%</div>
       </div>
       <div class="kpi">
@@ -1826,7 +1824,7 @@ function renderReaudit(
       container.innerHTML = renderDiurnalChartSvg({
         bins: data.diurnal["Genuine"]["under_24h"],
         metric: "active_minutes",
-        color: "var(--teal)",
+        color: "var(--accent)",
         title: "Genuine Spills (<24h) — Active Minutes by UK Local Hour (Europe/London)",
         yUnit: "Minutes",
       });
@@ -1834,7 +1832,7 @@ function renderReaudit(
       container.innerHTML = renderDiurnalChartSvg({
         bins: data.diurnal["Not Genuine"]["all_durations"],
         metric: "onset_count",
-        color: "var(--red)",
+        color: "var(--cat-slate-light)",
         title: "Not Genuine (False Alarms) — Onset Count by UK Local Hour",
         yUnit: "Onsets",
       });
@@ -1907,7 +1905,7 @@ function renderReaudit(
       },
       {
         key: "ongoing_truncated",
-        label: "Ongoing Truncated",
+        label: "Ongoing when archived",
         align: "right",
         explainKey: "ongoing_truncated",
         sortValue: (s) => s.ongoing_truncated,
@@ -1915,7 +1913,7 @@ function renderReaudit(
       },
       {
         key: "year_end_truncated",
-        label: "Year-End Clipped",
+        label: "Cut at the year end",
         align: "right",
         explainKey: "year_end_clipped",
         sortValue: (s) => s.year_end_truncated,
@@ -2030,17 +2028,17 @@ function renderCoastalStudy(
       box.innerHTML = renderDiurnalComparisonSvg({
         binsA: data.diurnal_dry_day_u24,
         labelA: `Dry-Day (n=${data.genuine_dry_day_count.toLocaleString()})`,
-        colorA: "var(--red)",
+        colorA: WEATHER_COLORS.dry_day,
         binsB: data.diurnal_storm_u24,
         labelB: "Storm (<24h)",
-        colorB: "var(--accent)",
+        colorB: WEATHER_COLORS.storm,
         title: `Dry-Day vs. Storm Onsets (% of daily total) — Both peak at ${data.dry_day_genuine_u24_peak_hour_uk.slice(0, 2)}:00 UK`,
       });
     } else if (mode === "dry") {
       box.innerHTML = renderDiurnalChartSvg({
         bins: data.diurnal_dry_day_u24,
         metric: "onset_count",
-        color: "var(--red)",
+        color: WEATHER_COLORS.dry_day,
         title: `Dry-Day Genuine Spills (<24h) — Onset Peak at ${data.dry_day_genuine_u24_peak_hour_uk.slice(0, 2)}:00 UK`,
         yUnit: "Onsets",
       });
@@ -2048,7 +2046,7 @@ function renderCoastalStudy(
       box.innerHTML = renderDiurnalChartSvg({
         bins: data.diurnal_storm_u24,
         metric: "onset_count",
-        color: "var(--accent)",
+        color: WEATHER_COLORS.storm,
         title: `Storm Genuine Spills (<24h) — Onset Peak at ${data.storm_genuine_u24_peak_hour_uk.slice(0, 2)}:00 UK`,
         yUnit: "Onsets",
       });
@@ -2259,7 +2257,6 @@ function renderEATrends(
       : isPerMon
         ? "12/24h Spills per Monitor"
         : "Audited 12/24h Spills";
-    const color = isHours ? "var(--amber)" : "var(--accent)";
 
     // Detect major (>25%) YoY reporting asset expansion
     let breakBeforeIndex: number | undefined;
@@ -2290,7 +2287,7 @@ function renderEATrends(
     const chartBox = document.getElementById("trend-chart-box")!;
     chartBox.innerHTML = renderBarChartSvg({
       data: chartData,
-      color,
+      color: "var(--accent)",
       title: `${scopeLabel} (${metricLabel}, ${rows[0]?.year ?? 2021}–${rows[rows.length - 1]?.year ?? 2025})`,
       yUnit,
       breakBeforeIndex,
@@ -2348,7 +2345,7 @@ function renderEATrends(
         },
         {
           key: "mean_edm_pct",
-          label: "Mean EDM Uptime %",
+          label: "Time monitors were working (%)",
           align: "right",
           explainKey: "edm_uptime",
           sortValue: (r) => r.mean_edm_pct ?? -1,

@@ -25,11 +25,19 @@ export const STATUS_META: Record<
 };
 
 export const WEATHER_LABELS: Record<string, string> = {
-  dry_day: "Dry-Day",
+  dry_day: "Dry day",
   storm: "Storm",
-  low_rain: "Low Rain",
-  infiltration_tail: "Infiltration Tail",
+  low_rain: "Low rain",
+  infiltration_tail: "Infiltration tail",
   unknown: "Unmatched",
+};
+
+export const WEATHER_COLORS: Record<string, string> = {
+  storm: "var(--wx-storm)",
+  low_rain: "var(--wx-low-rain)",
+  dry_day: "var(--wx-dry)",
+  infiltration_tail: "var(--wx-tail)",
+  unknown: "var(--wx-unmatched)",
 };
 
 export const SECTOR_LABELS: Record<string, string> = {

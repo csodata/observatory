@@ -80,6 +80,8 @@ Clusters are not interactive in the "selected" sense and should use a neutral fi
 
 Use `RECEPTOR_COLORS` and future categorical maps from one source module. Categorical palettes must not contain the status red or amber. Check them for colour-vision deficiency (deuteranopia and protanopia) before merging. Do not exceed eight categories in one view; group the remainder as "Other".
 
+Weather classes use `--wx-*` (`WEATHER_COLORS` in `format.ts`): blues for rain, sand for dry, violet for the infiltration tail. Both theme sets pass the lightness, colour-blindness and contrast checks, and sit apart from the status colours.
+
 ### Modelled ramp
 
 One sequential ramp for all modelled intensity (river load, plume concentration, dose). Suggested: a perceptually uniform single-hue-family ramp such as a blue-to-violet or cividis-like sequence. It shares no hue with the status palette. Add tokens `--model-0` to `--model-4` and use them in `map.ts` paint expressions and in the key.
