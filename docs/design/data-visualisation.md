@@ -38,14 +38,16 @@ The title appears once. Do not repeat the card heading inside the plot.
 - Every chart has a visually hidden summary sentence and a "Show data" toggle revealing the table it was drawn from.
 - Status colours appear in charts only when the series *is* a monitor status count.
 - Modelled series use the modelled ramp and a dashed or hatched style, with "Model estimate" in the legend label.
+- Draw a chart at the width it is shown at, so its text stays 11 px or more on a phone and does not balloon on a desktop. `mountBarChart` in `charts.ts` does this for bar charts. Do not scale a drawing of fixed size.
 
 ### Rainfall beside annual figures
 
-Annual discharge charts on monitor, place and company pages carry a strip of UK rainfall under the years (`rainDiffs` in `renderBarChartSvg`). Hours fall in dry years and rise in wet ones, and [Schellart et al. 2025](https://doi.org/10.2166/wst.2025.105) advise showing rainfall wherever spill figures appear.
+Annual discharge charts on monitor, place and company pages carry a strip of UK rainfall under the years (`rainDiffs` in `mountBarChart`). Hours fall in dry years and rise in wet ones, and [Schellart et al. 2025](https://doi.org/10.2166/wst.2025.105) advise showing rainfall wherever spill figures appear.
 
 - The strip has its own title and baseline. It is never a second y-axis on the discharge plot.
 - It is drawn in muted neutral, because it is context and not the subject.
-- A sentence under the chart gives the latest two years in words, says the figure covers the whole UK, and credits the Met Office. Chart labels are too small to read on a phone.
+- Labels say "9% above" where there is room, and "+9%" in narrow columns.
+- A sentence under the chart gives the latest two years in words, says the figure covers the whole UK, and credits the Met Office.
 - A year with no figure shows "—".
 
 ## Map
