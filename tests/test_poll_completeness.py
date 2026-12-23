@@ -318,6 +318,9 @@ def releases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             ok = wanted.exists()
             if ok:
                 shutil.copy(wanted, rest[rest.index("-O") + 1])
+        elif action == "view" and ok and "--json" in rest:
+            names = "\n".join(f.name for f in folder.iterdir())
+            return subprocess.CompletedProcess(cmd, 0, names, "")
         return subprocess.CompletedProcess(cmd, 0 if ok else 1, "", "")
 
     monkeypatch.setattr("csodata.sync.subprocess.run", gh)

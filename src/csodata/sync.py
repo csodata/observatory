@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,6 +18,9 @@ from csodata.storage import LakehouseStore
 
 # In each monthly release: the record of every monitor, with its last observation.
 MONITOR_LIST = "assets-latest.parquet"
+
+# Seconds to wait before asking GitHub again after a failed request.
+GH_RETRY_WAITS_S = (5.0, 15.0)
 
 
 @dataclass
@@ -139,12 +143,43 @@ def _gh_download(tag: str, name: str, out_path: Path, repo_args: list[str]) -> b
     return dl.returncode == 0 and out_path.exists() and out_path.stat().st_size > 0
 
 
+def _gh_retry(*args: str) -> str:
+    """Output of a gh command that is safe to repeat. Raises RuntimeError after three failures."""
+    for wait in (0.0, *GH_RETRY_WAITS_S):
+        time.sleep(wait)
+        run = subprocess.run(["gh", *args], capture_output=True, text=True)
+        if run.returncode == 0:
+            return run.stdout
+    raise RuntimeError(f"gh {' '.join(args[:3])} failed: {run.stderr.strip()}")
+
+
+def _fetch_stored(
+    tag: str, name: str, stored: set[str], out_path: Path, repo_args: list[str]
+) -> Path | None:
+    """Download a file that an upload is about to replace. None if the release does not have it.
+
+    Raises RuntimeError if the release has the file and it cannot be fetched. Taking that for a
+    missing file would replace everything in it with the latest poll.
+    """
+    out_path.unlink(missing_ok=True)
+    if name not in stored:
+        return None
+    _gh_retry("release", "download", tag, "-p", name, "-O", str(out_path), "--clobber", *repo_args)
+    if not out_path.exists() or out_path.stat().st_size == 0:
+        raise RuntimeError(f"gh release download {tag} gave an empty {name}")
+    return out_path
+
+
 def sync_to_gh_release(
     store: LakehouseStore,
     repo: str | None = None,
     date_str: str | None = None,
 ) -> SyncStats:
-    """Accumulate daily monitor_observations & assets into monthly GitHub Releases."""
+    """Accumulate daily monitor_observations & assets into monthly GitHub Releases.
+
+    Raises before uploading anything if the day's stored polls cannot be read. If only the stored
+    monitor list cannot be read, the polls are uploaded and that list is left as it is.
+    """
     target_date = date_str or datetime.now(UTC).strftime("%Y-%m-%d")
     tag = f"snapshots-{target_date[:7]}"
     obs_name = f"obs-{target_date}.parquet"
@@ -166,15 +201,26 @@ def sync_to_gh_release(
 
     cache_dir = store.root_dir / "cache" / "gh_sync"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    existing_path = cache_dir / f"existing_{obs_name}"
-    if existing_path.exists():
-        existing_path.unlink()
-
-    downloaded = _gh_download(tag, obs_name, existing_path, repo_args)
-    prev_path = existing_path if downloaded else None
-
+    # An upload that broke off leaves a file that is not in the "uploaded" state.
+    finished = '.assets[] | select(.state == "uploaded") | .name'
+    listing = _gh_retry("release", "view", tag, "--json", "assets", "--jq", finished, *repo_args)
+    stored = set(listing.split())
+    prev_path = _fetch_stored(
+        tag, obs_name, stored, cache_dir / f"existing_{obs_name}", repo_args
+    )
     merged_path = cache_dir / obs_name
     merge_observations_parquet(prev_path, new_df, merged_path)
+    uploads = [str(merged_path)]
+
+    # Monitors that only the stored list knows must stay in it.
+    try:
+        list_path = _fetch_stored(
+            tag, MONITOR_LIST, stored, cache_dir / f"existing_{MONITOR_LIST}", repo_args
+        )
+    except RuntimeError:
+        return _upload(tag, obs_name, uploads, repo_args, skipped=1)
+    if list_path:
+        _load_monitor_list(store, list_path)
 
     assets_df = store.query_df(
         """
@@ -190,11 +236,16 @@ def sync_to_gh_release(
     assets_path = cache_dir / MONITOR_LIST
     assets_df.write_parquet(assets_path, compression="zstd")
 
-    subprocess.run(
-        ["gh", "release", "upload", tag, str(merged_path), str(assets_path), "--clobber", *repo_args],
-        check=True,
-    )
-    return SyncStats(backend="gh-release", uploaded=2, skipped=0, target=f"{tag}/{obs_name}")
+    return _upload(tag, obs_name, [*uploads, str(assets_path)], repo_args)
+
+
+def _upload(
+    tag: str, obs_name: str, files: list[str], repo_args: list[str], skipped: int = 0
+) -> SyncStats:
+    # gh deletes the stored files before it sends the new ones, so a failed upload loses them.
+    # The new files hold everything the old ones did, so trying again puts it back.
+    _gh_retry("release", "upload", tag, *files, "--clobber", *repo_args)
+    return SyncStats("gh-release", len(files), skipped, target=f"{tag}/{obs_name}")
 
 
 def pull_from_gh_release(
@@ -251,11 +302,15 @@ def pull_monitor_list(store: LakehouseStore, repo: str | None = None) -> int:
 
     # A new month's release has no list until its first poll is stored.
     now = datetime.now(UTC)
-    since = now - KEEP_MISSING
-    tags = dict.fromkeys(f"snapshots-{t.strftime('%Y-%m')}" for t in (now, since))
+    tags = dict.fromkeys(f"snapshots-{t.strftime('%Y-%m')}" for t in (now, now - KEEP_MISSING))
     if not any(_gh_download(tag, MONITOR_LIST, path, repo_args) for tag in tags):
         return 0
+    return _load_monitor_list(store, path)
 
+
+def _load_monitor_list(store: LakehouseStore, path: Path) -> int:
+    """Add the monitors of a stored list that the store does not have, if listed in the last 48 hours."""
+    since = datetime.now(UTC) - KEEP_MISSING
     tbl = pq.read_table(path)
     if "observed_at_utc" not in tbl.column_names:
         return 0  # Written before the list held observations.
