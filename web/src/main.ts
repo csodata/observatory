@@ -221,6 +221,8 @@ let openCompanyProfileFn: ((company: string) => void) | null = null;
 
 let liveStateGetter: (() => LiveUrlState) | null = null;
 let applyLiveRouteFn: ((live: LiveUrlState) => void) | null = null;
+/** A map link opened from another view before the map has loaded. Applied once it has. */
+let pendingLiveRoute: LiveUrlState | null = null;
 let applyPlacesRouteFn: ((places: PlacesUrlState) => void) | null = null;
 let openEntityViewFn: ((kind: EntityKind, name: string) => void) | null = null;
 let applyTrendsRouteFn: ((trends: TrendsUrlState) => void) | null = null;
@@ -253,6 +255,14 @@ function replaceHashNow(): void {
     } catch {
       // ignore SecurityError if replaceState is rate-limited
     }
+  }
+}
+
+function pushHashNow(): void {
+  try {
+    history.pushState(null, "", getCurrentHash());
+  } catch {
+    // ignore SecurityError if pushState is rate-limited
   }
 }
 
@@ -330,6 +340,7 @@ function closeHeaderMenus(returnFocusTo?: HTMLElement | null): void {
 }
 
 function activateTab(tab: TabId, syncHash = true): void {
+  const changed = tab !== activeTab;
   activeTab = tab;
   closePopover(false);
   closeHeaderMenus();
@@ -374,6 +385,11 @@ function activateTab(tab: TabId, syncHash = true): void {
     ensureTabDataFn?.(tab);
   }
   if (syncHash) {
+    if (changed) {
+      // A new view opens at its top with its own history entry, so Back returns to the last one.
+      window.scrollTo({ top: 0 });
+      pushHashNow();
+    }
     scheduleUrlSync(true);
   }
 }
@@ -2752,7 +2768,8 @@ async function boot(): Promise<void> {
         ensureTabDataFn?.(nextRoute.tab);
       }
       if (nextRoute.tab === "live") {
-        applyLiveRouteFn?.(nextRoute.live);
+        if (applyLiveRouteFn) applyLiveRouteFn(nextRoute.live);
+        else pendingLiveRoute = nextRoute.live;
       } else if (nextRoute.tab === "places") {
         applyPlacesRouteFn?.(nextRoute.places);
       } else if (nextRoute.tab === "trends") {
@@ -2765,7 +2782,7 @@ async function boot(): Promise<void> {
         scrollToMethodAnchor(nextRoute.methods.section);
       }
     } finally {
-      bootHydrating = false;
+      bootHydrating = pendingLiveRoute !== null;
     }
   });
 
@@ -2859,7 +2876,8 @@ async function boot(): Promise<void> {
   let clusterEnabled = initialRoute.live.clusterEnabled;
   let clusterRadius = initialRoute.live.clusterRadius;
   let clusterMaxZoom = initialRoute.live.clusterMaxZoom;
-  const hasInitialCamera = Boolean(initialRoute.live.camera);
+  /** The link gives a map position, so opening its monitor or river must not move the map. */
+  let linkHasCamera = Boolean(initialRoute.live.camera);
   let pendingTimelineTs: string | undefined = initialRoute.live.timestamp;
   let pendingReachLid: string | null = initialRoute.live.reach ?? null;
   let mapMode: MapMode = initialRoute.live.mapMode;
@@ -2999,13 +3017,9 @@ async function boot(): Promise<void> {
               openLiveWithOpts({ query: name });
               return;
             }
-            activateTab("places", false);
-            mountPlaces({
-              kind,
-              slug: match?.slug,
-              norm: placesState.norm,
-            });
-            scheduleUrlSync(true);
+            placesState = { kind, slug: match?.slug, norm: placesState.norm };
+            activateTab("places");
+            mountPlaces(placesState);
           };
 
           mountPlaces(placesState);
@@ -3343,8 +3357,7 @@ async function boot(): Promise<void> {
     }
   };
 
-  // Profiles add a history entry (via hashchange) so Back returns to where
-  // the reader came from. Other views replace the current entry.
+  // Changing the hash adds a history entry, as activateTab does for other views.
   const openProfile = (tab: "monitor" | "company", id: string) => {
     const nextHash = `#${tab}?${new URLSearchParams({ id }).toString()}`;
     window.scrollTo({ top: 0 });
@@ -4162,13 +4175,13 @@ async function boot(): Promise<void> {
     syncTransport();
     update(
       activeCompany !== "all" &&
-        !hasInitialCamera &&
+        !linkHasCamera &&
         !initialRoute.live.outfall &&
         !initialRoute.live.reach
     );
 
     if (initialRoute.live.outfall) {
-      map.focusOutfall(initialRoute.live.outfall, !hasInitialCamera);
+      map.focusOutfall(initialRoute.live.outfall, !linkHasCamera);
     }
 
     let syncScrubberFromRoute: ((syncUrl?: boolean) => void) | null = null;
@@ -4233,6 +4246,7 @@ async function boot(): Promise<void> {
           map.focusReach(live.reach, !live.camera);
         } else {
           pendingReachLid = live.reach;
+          linkHasCamera = Boolean(live.camera);
         }
       } else {
         pendingReachLid = null;
@@ -4240,6 +4254,10 @@ async function boot(): Promise<void> {
       }
     };
 
+    if (pendingLiveRoute) {
+      applyLiveRouteFn(pendingLiveRoute);
+      pendingLiveRoute = null;
+    }
     bootHydrating = false;
 
     // Load river network and transport timeline asynchronously (only once #live is opened)
@@ -4267,7 +4285,7 @@ async function boot(): Promise<void> {
           const lid = pendingReachLid;
           pendingReachLid = null;
           if (!selectedOutfallUid) {
-            map.focusReach(lid, !hasInitialCamera);
+            map.focusReach(lid, !linkHasCamera);
           }
         }
         renderBasinsCard(
