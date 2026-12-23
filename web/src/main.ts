@@ -84,7 +84,7 @@ import {
 } from "./search";
 import { loadRainRadar, type RainRadar } from "./rainRadar";
 import { renderSortableTable } from "./table";
-import { initTheme, onThemeChange } from "./theme";
+import { initTheme, onThemeChange, resolveTheme } from "./theme";
 import { ensureUpstreamIndex, upstreamOfMonitor, type UpstreamIndex } from "./upstream";
 import type {
   AnomalyReport,
@@ -2544,7 +2544,7 @@ function renderEATrends(
 }
 
 async function boot(): Promise<void> {
-  const initialTheme = initTheme();
+  initTheme();
   initPopovers(jumpToMethod);
 
   const initHeaderMenus = () => {
@@ -3514,7 +3514,7 @@ async function boot(): Promise<void> {
       const map = new ObservatoryMap(
         "map",
         renderDrawer,
-        initialTheme,
+        resolveTheme(),
         renderReachDrawer,
         initialRoute.live.camera,
         (cam) => {
