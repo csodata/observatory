@@ -67,6 +67,14 @@ Colour is semantic. Pick the role first, then the token. Never write a hex value
 
 Status hues are used only for monitor status: map points, status chips, status badges, status count KPIs and status count table cells. They are not used for other KPIs, chart series or model layers.
 
+A monitor missing from the latest poll of its company has no current status, whether the feed left it out or could not be read.
+
+- Show it as Offline / no data, with the time its feed last listed it and its status then (`lo`, `los`). Never show it as not discharging, and never drop it without saying so.
+- Where offline monitors are counted for a company or the UK, say how many of them were missing from the poll. The gap may be ours and not the company's.
+- "None discharging" covers only monitors with data: "None of the 14 monitors with data discharging".
+
+*Why (23 Dec 2026):* a Yorkshire Water poll missed 548 of 2,177 monitors, and they vanished from the map without a message.
+
 ### Interaction palette
 
 | Role | Token | Use |

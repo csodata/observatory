@@ -23,7 +23,13 @@ export interface DataChecks {
     senedd_2026_assigned: number;
   };
   designated_waters: { monitors_listing_several_waters: number };
-  observation: { first_poll_utc: string | null; latest_poll_utc: string | null; polls: number };
+  observation: {
+    first_poll_utc: string | null;
+    latest_poll_utc: string | null;
+    polls: number;
+    monitors_missing?: number;
+    monitors_missing_by_company?: Record<string, number>;
+  };
   plume_model: {
     land_cells_nonzero?: number;
     forcing_tier?: string;
@@ -38,6 +44,10 @@ export const CORRECTIONS_LOG: Array<{ date: string; text: string }> = [
   {
     date: "23 Dec 2026",
     text: "Monitor pages named the wrong bathing or shellfish water for thousands of overflows. Every overflow in a river basin was given one designated water from anywhere in that basin. In the 19 Dec 2026 data, 2,883 were said to feed the Nidd at Knaresborough; the corrected rule finds 37. The name now follows the river downstream. The map's bathing and shellfish filter uses the same link, so its results have changed too.",
+  },
+  {
+    date: "23 Dec 2026",
+    text: "A poll could lose monitors without saying so. Some companies empty and reload their feed at each update, and a poll that caught one part way listed some monitors twice and missed others, which left them off the map. One Yorkshire Water poll on 23 Dec 2026 missed 548 of 2,177. Such a poll is now read again. A monitor that is still missing stays on the map as offline / no data, with the time its feed last listed it.",
   },
   {
     date: "22 Dec 2026",
@@ -102,6 +112,9 @@ export function renderDataChecksPanel(
     .map(([k, v]) => `${COMPANY(k)} ${n(v)}`)
     .join(", ");
   const ledger = ledgerCoverage(summary);
+  const missing = Object.entries(c.observation.monitors_missing_by_company ?? {})
+    .map(([k, v]) => `${COMPANY(k)} ${n(v)}`)
+    .join(", ");
   const pm = c.plume_model;
 
   const rows: Array<[string, string, string, EvidenceTier]> = [
@@ -133,6 +146,12 @@ export function renderDataChecksPanel(
       "Observation time and polling history",
       "Times shown as observed are the latest poll. Figures needing at least 24 h of polls say so until there is enough.",
       `${n(c.observation.polls)} polls from ${escapeHtml(formatUkDateTime(c.observation.first_poll_utc))} to ${escapeHtml(formatUkDateTime(c.observation.latest_poll_utc))}. ${ledger.sufficient ? "Enough for offline-after-spill figures." : escapeHtml(ledger.reason)}`,
+      "Observed",
+    ],
+    [
+      "Monitors missing from the latest poll",
+      "A feed that leaves out monitors from the poll before is read up to three times. Those still missing are shown as offline / no data, with their last known status, for 48 h.",
+      `${n(c.observation.monitors_missing)} of ${n(c.monitors)} monitors${missing ? ` (${missing})` : ""}.`,
       "Observed",
     ],
   ];

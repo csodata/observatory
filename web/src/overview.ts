@@ -75,6 +75,11 @@ export function renderOverview(opts: OverviewRenderOptions): void {
   const recent = stats?.total_recent_48h ?? 0;
   const offline = stats?.total_offline ?? 0;
   const notDischarging = Math.max(0, totalMonitors - discharging - recent - offline);
+  const missing = stats?.total_not_in_latest_poll ?? 0;
+  const missingByCompany = (stats?.companies ?? [])
+    .filter((c) => c.not_in_latest_poll)
+    .map((c) => `${COMPANY_LABELS[c.company] ?? c.company} ${c.not_in_latest_poll?.toLocaleString()}`)
+    .join(", ");
   const pct = (n: number) =>
     totalMonitors > 0 ? `${((n / totalMonitors) * 100).toFixed(1)}%` : "—";
 
@@ -299,7 +304,7 @@ export function renderOverview(opts: OverviewRenderOptions): void {
         <div class="kpi">
           <div class="kpi-label">Offline / no data ${explainBtn("status_offline")}</div>
           <div class="kpi-value status-text-offline">${stats ? offline.toLocaleString() : "—"}</div>
-          <div class="kpi-sub">${stats ? `${pct(offline)} of ${totalMonitors.toLocaleString()} monitors` : "Loading snapshot"} &middot; Observed</div>
+          <div class="kpi-sub">${stats ? `${pct(offline)} of ${totalMonitors.toLocaleString()} monitors` : "Loading snapshot"} &middot; Observed${missing > 0 ? ` &middot; ${missing.toLocaleString()} missing from the latest poll` : ""}</div>
         </div>
       </section>
 
@@ -307,7 +312,7 @@ export function renderOverview(opts: OverviewRenderOptions): void {
         <div class="card-head">
           <div>
             <h2 id="ov-company-heading">Live coverage across all 11 UK water companies</h2>
-            <p class="overview-section-sub">Current monitor counts from the latest snapshot. Select a company for its profile, or Map to see it on the live map.</p>
+            <p class="overview-section-sub">Current monitor counts from the latest snapshot. Select a company for its profile, or Map to see it on the live map.${missingByCompany ? ` Offline includes monitors missing from the latest poll: ${escapeHtml(missingByCompany)}.` : ""}</p>
           </div>
           <button type="button" class="btn-ghost btn-sm" id="ov-company-open-map">View all on map</button>
         </div>

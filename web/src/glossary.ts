@@ -48,8 +48,9 @@ export const GLOSSARY = {
   status_offline: {
     title: "Offline / no data",
     summary:
-      "The feed gives no usable status for this monitor, so whether it is discharging is unknown.",
-    formula: "status_code = -1 in the latest water-company feed.",
+      "The feed gives no usable status for this monitor, or left it out of the latest poll, so whether it is discharging is unknown.",
+    formula:
+      "status_code = -1 in the latest poll, or the monitor is not in the latest poll of its company. In that case lo gives the time it was last listed, and los its status then.",
     caveat:
       "An offline monitor can miss a discharge, which matters most when it goes offline in rain.",
     methodAnchor: "method-bitemporal",
@@ -59,7 +60,7 @@ export const GLOSSARY = {
     summary:
       "What each storm overflow monitor last reported to its water company. Select a status to show only those monitors, then select others to add them.",
     formula:
-      "Discharging: status_code = 1. Recent ≤48 h: status_code = 0 and latest_event_end_utc within 48 hours of observed_at_utc. Not discharging: status_code = 0 with no such event. Offline: status_code = -1. Each count applies every filter except status.",
+      "Discharging: status_code = 1. Recent ≤48 h: status_code = 0 and latest_event_end_utc within 48 hours of observed_at_utc. Not discharging: status_code = 0 with no such event. Offline: status_code = -1, or not in the latest poll. Each count applies every filter except status.",
     caveat:
       "Not discharging does not mean the water is safe. Monitors record storm overflow discharges only, and an offline monitor may miss one.",
     methodAnchor: "method-bitemporal",

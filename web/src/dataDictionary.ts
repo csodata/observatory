@@ -38,6 +38,7 @@ const OUTFALL_FIELDS: Array<[string, string]> = [
   ["w", "Receiving water"],
   ["s", "Status: discharging, recent_48h, not_discharging, offline"],
   ["ss", "Time the current status began (UTC)"],
+  ["lo / los", "Only if the latest poll left the monitor out: when its feed last listed it (UTC), and its status then. s is then offline"],
   ["ls / le", "Latest discharge start / stop (UTC)"],
   ["co", "Westminster constituency (2024 boundaries unless marked)"],
   ["bw / sf", "Designated bathing / shellfish water; several are separated by ';'"],

@@ -12,7 +12,11 @@ import boto3
 import polars as pl
 import pyarrow.parquet as pq
 
+from csodata.ingest.poller import KEEP_MISSING
 from csodata.storage import LakehouseStore
+
+# In each monthly release: the record of every monitor, with its last observation.
+MONITOR_LIST = "assets-latest.parquet"
 
 
 @dataclass
@@ -114,6 +118,27 @@ def _ensure_gh_release(tag: str, repo_args: list[str]) -> None:
         )
 
 
+def _gh_download(tag: str, name: str, out_path: Path, repo_args: list[str]) -> bool:
+    """Download one file of a release. False if it could not be fetched."""
+    dl = subprocess.run(
+        [
+            "gh",
+            "release",
+            "download",
+            tag,
+            "-p",
+            name,
+            "-O",
+            str(out_path),
+            "--clobber",
+            *repo_args,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return dl.returncode == 0 and out_path.exists() and out_path.stat().st_size > 0
+
+
 def sync_to_gh_release(
     store: LakehouseStore,
     repo: str | None = None,
@@ -145,31 +170,24 @@ def sync_to_gh_release(
     if existing_path.exists():
         existing_path.unlink()
 
-    dl = subprocess.run(
-        [
-            "gh",
-            "release",
-            "download",
-            tag,
-            "-p",
-            obs_name,
-            "-O",
-            str(existing_path),
-            "--clobber",
-            *repo_args,
-        ],
-        capture_output=True,
-        text=True,
-    )
-    prev_path = existing_path if (dl.returncode == 0 and existing_path.exists()) else None
+    downloaded = _gh_download(tag, obs_name, existing_path, repo_args)
+    prev_path = existing_path if downloaded else None
 
     merged_path = cache_dir / obs_name
     merge_observations_parquet(prev_path, new_df, merged_path)
 
     assets_df = store.query_df(
-        "SELECT * FROM assets WHERE asset_uid NOT LIKE 'southern_water_legacy:%'"
+        """
+        SELECT a.*, o.* EXCLUDE (asset_uid)
+        FROM assets a
+        LEFT JOIN (
+            SELECT * FROM monitor_observations
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY asset_uid ORDER BY observed_at_utc DESC) = 1
+        ) o ON a.asset_uid = o.asset_uid
+        WHERE a.asset_uid NOT LIKE 'southern_water_legacy:%'
+        """
     )
-    assets_path = cache_dir / "assets-latest.parquet"
+    assets_path = cache_dir / MONITOR_LIST
     assets_df.write_parquet(assets_path, compression="zstd")
 
     subprocess.run(
@@ -197,23 +215,7 @@ def pull_from_gh_release(
         obs_name = f"obs-{d_str}.parquet"
         out_path = pulled_dir / obs_name
 
-        dl = subprocess.run(
-            [
-                "gh",
-                "release",
-                "download",
-                tag,
-                "-p",
-                obs_name,
-                "-O",
-                str(out_path),
-                "--clobber",
-                *repo_args,
-            ],
-            capture_output=True,
-            text=True,
-        )
-        if dl.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+        if not _gh_download(tag, obs_name, out_path, repo_args):
             continue
 
         tbl = pq.read_table(out_path)
@@ -234,6 +236,45 @@ def pull_from_gh_release(
         total_rows += tbl.num_rows
 
     return total_rows
+
+
+def pull_monitor_list(store: LakehouseStore, repo: str | None = None) -> int:
+    """Load the monitors listed in the last 48 hours, each with its last observation.
+
+    A build or a scheduled poll starts from an empty database. With this list, the poll can tell
+    which monitors are missing from it, and the site can still name and place them. The daily
+    observation files hold neither names nor locations.
+    """
+    repo_args = ["--repo", repo] if repo else []
+    path = store.root_dir / "cache" / "pulled" / MONITOR_LIST
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    # A new month's release has no list until its first poll is stored.
+    now = datetime.now(UTC)
+    since = now - KEEP_MISSING
+    tags = dict.fromkeys(f"snapshots-{t.strftime('%Y-%m')}" for t in (now, since))
+    if not any(_gh_download(tag, MONITOR_LIST, path, repo_args) for tag in tags):
+        return 0
+
+    tbl = pq.read_table(path)
+    if "observed_at_utc" not in tbl.column_names:
+        return 0  # Written before the list held observations.
+    store.conn.register("_tmp_monitor_list", tbl)
+    for table in ("assets", "monitor_observations"):
+        known = {row[0] for row in store.conn.execute(f"DESCRIBE {table}").fetchall()}
+        cols = ", ".join(c for c in tbl.column_names if c in known)
+        store.conn.execute(
+            f"""
+            INSERT OR IGNORE INTO {table} ({cols})
+            SELECT {cols} FROM _tmp_monitor_list WHERE observed_at_utc >= ?
+            """,
+            [since],
+        )
+    [(loaded,)] = store.conn.execute(
+        "SELECT COUNT(*) FROM _tmp_monitor_list WHERE observed_at_utc >= ?", [since]
+    ).fetchall()
+    store.conn.unregister("_tmp_monitor_list")
+    return int(loaded)
 
 
 def pull_revision_files(dest: Path, repo: str | None = None) -> list[Path]:

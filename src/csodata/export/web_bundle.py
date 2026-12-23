@@ -234,6 +234,17 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
     }
 
 
+def _display_state(status_code: int, event_end: Any, observed_at: datetime) -> str:
+    """Status shown for a monitor: as the feed gave it, with discharges in the last 48 h set apart."""
+    if status_code == 1:
+        return "discharging"
+    if status_code == -1:
+        return "offline"
+    if isinstance(event_end, datetime) and ensure_utc(event_end) >= observed_at - timedelta(hours=48):
+        return "recent_48h"
+    return "not_discharging"
+
+
 def _dataset_version(now_utc: datetime) -> str:
     """Build identifier cited with every figure: UTC build time plus code commit if known."""
     stamp = now_utc.strftime("%Y%m%dT%H%MZ")
@@ -429,18 +440,7 @@ def export_web_bundles(
     # Latest observation + latest reconstructed spill attributes per live asset
     latest_df = store.query_df(
         """
-        WITH latest_obs AS (
-            SELECT
-                asset_uid,
-                observed_at_utc,
-                status_code,
-                status_start_utc,
-                latest_event_start_utc,
-                latest_event_end_utc,
-                ROW_NUMBER() OVER (PARTITION BY asset_uid ORDER BY observed_at_utc DESC) AS rn
-            FROM monitor_observations
-        ),
-        latest_ev AS (
+        WITH latest_ev AS (
             SELECT
                 asset_uid,
                 weather_class,
@@ -487,7 +487,9 @@ def export_web_bundles(
             a.senedd_constituency,
             a.aonb_names_json,
             o.observed_at_utc,
+            o.in_latest_poll,
             o.status_code,
+            o.last_status_code,
             o.status_start_utc,
             o.latest_event_start_utc,
             o.latest_event_end_utc,
@@ -501,7 +503,7 @@ def export_web_bundles(
             s.downstream_bw_sf_name AS snap_downstream_bw_sf_name,
             s.downstream_bw_sf_km AS snap_downstream_bw_sf_km
         FROM assets a
-        JOIN latest_obs o ON a.asset_uid = o.asset_uid AND o.rn = 1
+        JOIN latest_status o ON a.asset_uid = o.asset_uid
         LEFT JOIN latest_ev ev ON a.asset_uid = ev.asset_uid AND ev.rn = 1
         LEFT JOIN asset_river_snap s ON a.asset_uid = s.asset_uid
         WHERE a.asset_uid NOT LIKE 'southern_water_legacy:%'
@@ -561,16 +563,8 @@ def export_web_bundles(
             if row.get("observed_at_utc") is not None
             else now_utc
         )
-        cutoff_48h = obs_dt - timedelta(hours=48)
-        recent_48h = False
-        if st == 0 and isinstance(ev_end, datetime):
-            recent_48h = ensure_utc(ev_end) >= cutoff_48h
-
-        display_state = (
-            "discharging"
-            if st == 1
-            else ("offline" if st == -1 else ("recent_48h" if recent_48h else "not_discharging"))
-        )
+        display_state = _display_state(st, ev_end, obs_dt)
+        in_latest_poll = bool(row["in_latest_poll"])
 
         off_info = offline_stats.get(row["asset_uid"])
         off_h = float(off_info["offline_hours"]) if off_info else 0.0
@@ -586,14 +580,17 @@ def export_web_bundles(
                 "recent_48h": 0,
                 "not_discharging": 0,
                 "offline": 0,
+                "not_in_latest_poll": 0,
                 "offline_hours": 0.0,
                 "potential_pollution_hours": 0.0,
                 "offline_interrupts": 0,
-                "last_observed_utc": _iso_or_none(row.get("observed_at_utc")),
+                "last_observed_utc": None,
             },
         )
         cs["total"] += 1
         cs[display_state] += 1
+        cs["not_in_latest_poll"] += not in_latest_poll
+        cs["last_observed_utc"] = max(cs["last_observed_utc"] or "", obs_dt.isoformat())
         cs["offline_hours"] = round(cs["offline_hours"] + off_h, 2)
         cs["potential_pollution_hours"] = round(cs["potential_pollution_hours"] + pp_h, 2)
         cs["offline_interrupts"] += off_int
@@ -669,6 +666,9 @@ def export_web_bundles(
         }
         if row["asset_uid"] in revised_monitors:
             props["rv"], props["rvk"] = revised_monitors[row["asset_uid"]]
+        if not in_latest_poll:
+            props["lo"] = obs_dt.isoformat()
+            props["los"] = _display_state(int(row["last_status_code"]), ev_end, obs_dt)
         for k, v in optional_map.items():
             if v is not None:
                 props[k] = v
@@ -700,6 +700,7 @@ def export_web_bundles(
         "total_discharging": sum(c["discharging"] for c in company_stats.values()),
         "total_recent_48h": sum(c["recent_48h"] for c in company_stats.values()),
         "total_offline": sum(c["offline"] for c in company_stats.values()),
+        "total_not_in_latest_poll": sum(c["not_in_latest_poll"] for c in company_stats.values()),
         "total_offline_hours": round(sum(c["offline_hours"] for c in company_stats.values()), 1),
         "total_potential_pollution_hours": round(
             sum(c["potential_pollution_hours"] for c in company_stats.values()), 1

@@ -19,6 +19,14 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
       - run: uv sync
+      # This job starts from an empty database. The last list of monitors lets the poll notice
+      # when a feed leaves some out, for example while a company is reloading it.
+      - name: Load the last list of monitors
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          uv run csodata pull-snapshots --backend gh-release --repo "${{ github.repository }}" --days 0 \
+            || echo "::warning title=Monitor list not loaded::this poll cannot tell which monitors are missing."
       - run: uv run csodata poll
       - name: Sync snapshots to R2/S3 or GitHub Releases
         env:
