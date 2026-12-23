@@ -1,4 +1,4 @@
-import { escapeHtml, formatCompact } from "./format";
+import { escapeHtml, formatCompact, formatRainDiff, formatUkDateTime, tierTag } from "./format";
 import type {
   CompanyDurationEcdf,
   DiurnalBin,
@@ -35,22 +35,92 @@ export interface CategoricalBarDatum {
 export interface BarChartOptions {
   data: CategoricalBarDatum[];
   color: string;
-  title: string;
+  /** Name for screen readers. The page shows its own heading above the chart. */
+  label: string;
   yUnit: string;
   breakBeforeIndex?: number;
   breakLabel?: string;
+  /** UK rainfall for each bar's year, in % above or below average. Adds a strip under the years. */
+  rainDiffs?: Array<number | null>;
 }
 
-export function renderBarChartSvg(opts: BarChartOptions): string {
-  const { data, color, title, yUnit, breakBeforeIndex, breakLabel } = opts;
-  const width = 760;
-  const height = 262;
-  const padL = 62;
-  const padR = 20;
-  const padT = 56;
+const RAIN_STRIP_H = 72;
+/** A bar chart is drawn at the width it is shown at, between these limits. */
+const BAR_CHART_MIN_W = 280;
+const BAR_CHART_MAX_W = 960;
+/** Downloads use one size, whatever screen they come from. */
+const BAR_CHART_DOWNLOAD_W = 760;
+
+/** Same columns as the bars above, but its own baseline and title, so it is not a second axis. */
+function rainStripSvg(diffs: Array<number | null>, padL: number, slotW: number, barW: number, top: number): string {
+  const yAvg = top + 36;
+  const perPct = 16 / Math.max(15, ...diffs.map((d) => Math.abs(d ?? 0)));
+  const columns = diffs
+    .map((d, i) => {
+      const cx = padL + i * slotW + slotW / 2;
+      const h = Math.max(1, Math.abs(d ?? 0) * perPct);
+      const bar =
+        d === null
+          ? ""
+          : `<rect x="${(cx - barW / 2).toFixed(1)}" y="${(d > 0 ? yAvg - h : yAvg).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="var(--muted)" />`;
+      const words = d === null ? "—" : formatRainDiff(d).replace(" average", "");
+      // Narrow columns have room for a sign, not a word.
+      const label = d === null || slotW >= 70 ? words : `${d > 0 ? "+" : "−"}${Math.round(Math.abs(d))}%`;
+      return `${bar}<text x="${cx.toFixed(1)}" y="${top + 67}" fill="var(--text)" font-size="11" text-anchor="middle">${label}</text>`;
+    })
+    .join("");
+  return `
+    <g class="chart-rain-strip">
+      <text x="0" y="${top + 13}" fill="var(--muted)" font-size="11">UK rainfall against the 1991–2020 average</text>
+      <line x1="${padL}" y1="${yAvg}" x2="${(padL + slotW * diffs.length).toFixed(1)}" y2="${yAvg}" stroke="var(--border)" />
+      ${columns}
+    </g>`;
+}
+
+const barChartObservers = new WeakMap<HTMLElement, ResizeObserver>();
+
+/** Draws a bar chart to fit its box, and again when the box changes width, so its text stays one size. */
+export function mountBarChart(box: HTMLElement, opts: BarChartOptions): void {
+  let drawnAt = 0;
+  const draw = () => {
+    // A box in a hidden view has no width yet. The observer runs again when it is shown.
+    if (!box.clientWidth) return;
+    const width = Math.min(BAR_CHART_MAX_W, Math.max(BAR_CHART_MIN_W, box.clientWidth));
+    if (width === drawnAt) return;
+    drawnAt = width;
+    box.innerHTML = renderBarChartSvg(opts, width);
+    wireChartInteractivity(box);
+  };
+  draw();
+  barChartObservers.get(box)?.disconnect();
+  const observer = new ResizeObserver(() => requestAnimationFrame(draw));
+  observer.observe(box);
+  barChartObservers.set(box, observer);
+}
+
+/** A copy off the page, for downloadSvgChartAsPng. */
+export function barChartForDownload(opts: BarChartOptions): HTMLElement {
+  const box = document.createElement("div");
+  box.innerHTML = renderBarChartSvg(opts, BAR_CHART_DOWNLOAD_W);
+  return box;
+}
+
+function renderBarChartSvg(opts: BarChartOptions, width: number): string {
+  const { color, label: chartLabel, yUnit, breakBeforeIndex, breakLabel } = opts;
+  const rainDiffs = opts.rainDiffs?.some((d) => d !== null) ? opts.rainDiffs : null;
+  const data = opts.data.map((d, i) => {
+    const rain = rainDiffs?.[i] ?? null;
+    return rain === null ? d : { ...d, readout: `${d.readout} · UK rainfall ${formatRainDiff(rain)}` };
+  });
+  const hasBreak =
+    breakBeforeIndex !== undefined && breakBeforeIndex > 0 && breakBeforeIndex < data.length;
+  const padL = 44;
+  const padR = 8;
+  const padT = hasBreak ? 44 : 28;
   const padB = 34;
   const plotW = width - padL - padR;
-  const plotH = height - padT - padB;
+  const plotH = 172;
+  const height = padT + plotH + padB;
 
   const maxRaw = Math.max(0, ...data.map((d) => d.value));
   const { top, ticks } = niceTicks(maxRaw, 4);
@@ -69,17 +139,15 @@ export function renderBarChartSvg(opts: BarChartOptions): string {
     .join("");
 
   let breakOverlay = "";
-  if (
-    breakBeforeIndex !== undefined &&
-    breakBeforeIndex > 0 &&
-    breakBeforeIndex < data.length
-  ) {
+  if (hasBreak) {
     const bx = padL + breakBeforeIndex * slotW;
     const lbl = breakLabel ?? "Coverage change";
+    // Beside the line, but moved left if it would run past the edge.
+    const lblW = lbl.length * 6.3;
     breakOverlay = `
-      <line x1="${bx.toFixed(1)}" y1="${padT - 18}" x2="${bx.toFixed(1)}" y2="${padT + plotH}"
-            stroke="var(--amber)" stroke-width="1.4" stroke-dasharray="4 3" />
-      <text x="${(bx + 5).toFixed(1)}" y="${padT - 24}" fill="var(--amber)" font-size="10.5" font-weight="600">${escapeHtml(lbl)}</text>
+      <line x1="${bx.toFixed(1)}" y1="${padT - 26}" x2="${bx.toFixed(1)}" y2="${padT + plotH}"
+            stroke="var(--muted)" stroke-width="1.4" stroke-dasharray="4 3" />
+      <text x="${Math.max(0, Math.min(bx + 5, width - lblW)).toFixed(1)}" y="${padT - 32}" fill="var(--text)" font-size="11" font-weight="600">${escapeHtml(lbl)}</text>
     `;
   }
 
@@ -96,7 +164,8 @@ export function renderBarChartSvg(opts: BarChartOptions): string {
                 height="${Math.max(2, h).toFixed(1)}" fill="${color}" rx="3">
             <title>${escapeHtml(d.readout)}</title>
           </rect>
-          <text x="${cx.toFixed(1)}" y="${Math.max(padT + 10, y - 6).toFixed(1)}"
+          <text x="${cx.toFixed(1)}" y="${Math.max(padT - 2, y - 6).toFixed(1)}"
+                stroke="var(--surface)" stroke-width="3" paint-order="stroke"
                 fill="var(--text)" font-size="11.5" font-weight="600" text-anchor="middle">${escapeHtml(formatCompact(d.value))}</text>
           <text x="${cx.toFixed(1)}" y="${height - 10}"
                 fill="var(--muted)" font-size="12" font-weight="600" text-anchor="middle">${escapeHtml(d.label)}</text>
@@ -108,12 +177,12 @@ export function renderBarChartSvg(opts: BarChartOptions): string {
   return `
     <div class="chart-wrap">
       <div class="chart-readout" aria-live="polite">Hover or focus any bar for exact figures</div>
-      <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeHtml(title || yUnit)}">
-        ${title ? `<text x="${padL}" y="16" fill="var(--text)" font-size="12.5" font-weight="600">${escapeHtml(title)}</text>` : ""}
-        <text x="${padL}" y="${padT - 12}" fill="var(--muted)" font-size="10.5" text-anchor="start">${escapeHtml(yUnit)}</text>
+      <svg class="bar-chart" viewBox="0 0 ${width} ${height + (rainDiffs ? RAIN_STRIP_H : 0)}" width="${width}" role="img" aria-label="${escapeHtml(chartLabel)}">
+        <text x="0" y="${padT - 16}" fill="var(--muted)" font-size="11" text-anchor="start">${escapeHtml(yUnit)}</text>
         ${gridLines}
         ${bars}
         ${breakOverlay}
+        ${rainDiffs ? rainStripSvg(rainDiffs, padL, slotW, barW, height) : ""}
       </svg>
     </div>
   `;
@@ -341,41 +410,42 @@ export function wireChartInteractivity(container: HTMLElement): void {
   });
 }
 
-export interface TimeSeriesOptions {
+export interface ModelSeriesOptions {
   timestamps: string[];
   values: number[];
   activeIdx: number;
-  color: string;
   title: string;
   yUnit: string;
 }
 
-export function renderTimeSeriesSvg(opts: TimeSeriesOptions): string {
-  const { timestamps, values, activeIdx, color, title, yUnit } = opts;
-  const width = 340;
-  const height = 148;
-  const padL = 42;
-  const padR = 10;
-  const padT = 24;
-  const padB = 24;
+/** Hourly model output. Always in the model colours, dashed and tagged, so it cannot pass for a measurement. */
+export function renderModelSeriesSvg(opts: ModelSeriesOptions): string {
+  const { timestamps, values, activeIdx, title, yUnit } = opts;
+  // The popup is about 308 px wide inside, so the text shows at its own size.
+  const width = 308;
+  const height = 138;
+  const padL = 36;
+  const padR = 8;
+  const padT = 32;
+  const padB = 22;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
   const n = Math.max(1, values.length);
-  const maxVal = Math.max(0.01, ...values);
-  const { top, ticks } = niceTicks(maxVal, 3);
+  const { top, ticks } = niceTicks(Math.max(0.01, ...values), 3);
+  const counts = values.every((v) => Number.isInteger(v));
+  const show = (v: number) => (counts ? String(v) : v.toFixed(2));
 
   const pts = values.map((v, i) => {
     const x = padL + (n > 1 ? (i / (n - 1)) * plotW : plotW / 2);
     const y = padT + plotH - (v / top) * plotH;
     return [x, y] as const;
   });
-
   const linePath = pts.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
-  const areaPath =
-    pts.length > 0
-      ? `${linePath} L${pts[pts.length - 1][0].toFixed(1)},${(padT + plotH).toFixed(1)} L${pts[0][0].toFixed(1)},${(padT + plotH).toFixed(1)} Z`
-      : "";
+  const base = (padT + plotH).toFixed(1);
+  const areaPath = pts.length
+    ? `${linePath} L${pts[pts.length - 1][0].toFixed(1)},${base} L${pts[0][0].toFixed(1)},${base} Z`
+    : "";
 
   const grid = ticks
     .map((t) => {
@@ -383,36 +453,37 @@ export function renderTimeSeriesSvg(opts: TimeSeriesOptions): string {
       return `
         <line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}"
               stroke="var(--border)" stroke-dasharray="${t === 0 ? "none" : "3 3"}" />
-        <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" fill="var(--muted)" font-size="9.5" text-anchor="end">${escapeHtml(t < 10 && !Number.isInteger(t) ? t.toFixed(2) : formatCompact(t))}</text>
+        <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" fill="var(--muted)" font-size="10" text-anchor="end">${escapeHtml(t < 10 && !Number.isInteger(t) ? t.toFixed(2) : formatCompact(t))}</text>
       `;
     })
     .join("");
 
-  const curIdx = Math.max(0, Math.min(n - 1, activeIdx));
-  const curPt = pts[curIdx];
-  const curVal = values[curIdx] ?? 0;
-  const curTs = timestamps[curIdx] ? timestamps[curIdx].slice(11, 16) + "Z" : "";
-
-  const startLbl = timestamps[0] ? timestamps[0].slice(5, 10) : "";
-  const endLbl = timestamps[n - 1] ? timestamps[n - 1].slice(5, 10) : "";
+  const cur = Math.max(0, Math.min(n - 1, activeIdx));
+  const curPt = pts[cur];
+  const curText = `${formatUkDateTime(timestamps[cur])}: ${show(values[cur] ?? 0)}`;
+  const peak = values.indexOf(Math.max(...values));
+  // Centred on the marker, but kept inside the chart.
+  const curHalfW = curText.length * 2.9;
+  const curLabelX = curPt ? Math.max(curHalfW, Math.min(width - curHalfW, curPt[0])) : 0;
 
   return `
     <div class="chart-wrap">
-      <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeHtml(title)}">
-        <text x="${padL}" y="14" fill="var(--text)" font-size="11" font-weight="600">${escapeHtml(title)}</text>
-        <text x="2" y="${padT - 8}" fill="var(--muted)" font-size="9" text-anchor="start">${escapeHtml(yUnit)}</text>
+      <h4 class="model-series-title">${escapeHtml(title)} ${tierTag("Modelled")}</h4>
+      <p class="sr-only">Highest value ${show(values[peak] ?? 0)} at ${escapeHtml(formatUkDateTime(timestamps[peak]))}. At the hour shown on the timeline, ${escapeHtml(curText)}. ${escapeHtml(yUnit)}.</p>
+      <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeHtml(title)}, model estimate">
+        <text x="0" y="10" fill="var(--muted)" font-size="10" text-anchor="start">${escapeHtml(yUnit)}</text>
         ${grid}
-        ${areaPath ? `<path d="${areaPath}" fill="${color}" fill-opacity="0.18" />` : ""}
-        ${linePath ? `<path d="${linePath}" fill="none" stroke="${color}" stroke-width="2" />` : ""}
+        ${areaPath ? `<path d="${areaPath}" fill="var(--model-3-solid)" fill-opacity="0.16" />` : ""}
+        ${linePath ? `<path d="${linePath}" fill="none" stroke="var(--model-3-solid)" stroke-width="2" stroke-dasharray="5 3" />` : ""}
         ${
           curPt
-            ? `<line x1="${curPt[0].toFixed(1)}" y1="${padT}" x2="${curPt[0].toFixed(1)}" y2="${padT + plotH}" stroke="var(--text)" stroke-width="1" stroke-dasharray="2 2" />
-               <circle cx="${curPt[0].toFixed(1)}" cy="${curPt[1].toFixed(1)}" r="3.5" fill="${color}" stroke="var(--bg)" stroke-width="1.2" />
-               <text x="${Math.min(width - 4, Math.max(padL + 24, curPt[0])).toFixed(1)}" y="${padT + 10}" fill="var(--text)" font-size="9.5" font-weight="600" text-anchor="middle">${escapeHtml(curTs)}: ${curVal.toFixed(2)}</text>`
+            ? `<line x1="${curPt[0].toFixed(1)}" y1="${padT - 6}" x2="${curPt[0].toFixed(1)}" y2="${base}" stroke="var(--text)" stroke-width="1" stroke-dasharray="2 2" />
+               <circle cx="${curPt[0].toFixed(1)}" cy="${curPt[1].toFixed(1)}" r="3.5" fill="var(--model-3-solid)" stroke="var(--bg)" stroke-width="1.2" />
+               <text x="${curLabelX.toFixed(1)}" y="${padT - 9}" fill="var(--text)" font-size="10" font-weight="600" text-anchor="middle">${escapeHtml(curText)}</text>`
             : ""
         }
-        <text x="${padL}" y="${height - 6}" fill="var(--muted)" font-size="9.5" text-anchor="start">${escapeHtml(startLbl)}</text>
-        <text x="${width - padR}" y="${height - 6}" fill="var(--muted)" font-size="9.5" text-anchor="end">${escapeHtml(endLbl)}</text>
+        <text x="${padL}" y="${height - 6}" fill="var(--muted)" font-size="10" text-anchor="start">${escapeHtml(formatUkDateTime(timestamps[0]))}</text>
+        <text x="${width - padR}" y="${height - 6}" fill="var(--muted)" font-size="10" text-anchor="end">${escapeHtml(formatUkDateTime(timestamps[n - 1]))}</text>
       </svg>
     </div>
   `;
@@ -420,7 +491,7 @@ export function renderTimeSeriesSvg(opts: TimeSeriesOptions): string {
 
 export function renderRainfallContextChartSvg(rows: UkAnnualRainfallYear[]): string {
   if (!rows.length) {
-    return `<p class="muted-inline">Met Office annual UK rainfall data is not cached yet. Run <code>uv run csodata sync-protected-waters</code> to fetch it.</p>`;
+    return `<p class="muted-inline">UK rainfall figures are missing from this build.</p>`;
   }
 
   const width = 760;
@@ -485,14 +556,14 @@ export function renderRainfallContextChartSvg(rows: UkAnnualRainfallYear[]): str
       <div class="chart-readout" aria-live="polite">Hover or focus any year for rainfall mm and baseline %</div>
       <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="UK annual rainfall as percentage of 1991–2020 baseline">
         <text x="${padL}" y="16" fill="var(--muted)" font-size="10.5" text-anchor="start">% of 1991–2020 avg</text>
-        <text x="${width - padR}" y="16" fill="var(--amber)" font-size="10.5" font-weight="600" text-anchor="end">--- 100% baseline (${rows[0].lta_mm.toLocaleString()} mm)</text>
+        <text x="${width - padR}" y="16" fill="var(--text)" font-size="10.5" font-weight="600" text-anchor="end">--- 100% baseline (${rows[0].lta_mm.toLocaleString()} mm)</text>
         ${gridLines}
         <line x1="${padL}" y1="${y100.toFixed(1)}" x2="${width - padR}" y2="${y100.toFixed(1)}"
-              stroke="var(--amber)" stroke-width="1.4" stroke-dasharray="5 3" />
+              stroke="var(--text)" stroke-width="1.4" stroke-dasharray="5 3" />
         ${bars}
       </svg>
       <div class="chart-actions">
-        <span class="muted-inline">Source: Met Office HadUK-Grid UK annual series (<span class="tier-tag">Reported</span>, OGL v3)</span>
+        <span class="muted-inline">Source: Met Office HadUK-Grid UK annual series (${tierTag("Reported")}, OGL v3)</span>
         <div class="chart-actions-btns">
           <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
           <button type="button" class="btn-ghost btn-xs chart-png-btn" data-chart-title="UK annual rainfall (% of 1991-2020 baseline)" data-chart-source="Met Office HadUK-Grid UK annual series" data-chart-tier="Reported">Download PNG</button>
@@ -545,15 +616,15 @@ export function renderDailyRainSpillCalendarSvg(
       const y = padT + r * (cellH + gap);
       const spillOp = spillH > 0 ? Math.min(0.95, 0.25 + (spillH / maxSpill) * 0.7) : 0;
       const rainH = rainMm && rainMm > 0 ? Math.max(2, Math.min(7, (rainMm / maxRain) * 7)) : 0;
-      const readout = `${dateStr} · ${spillH.toFixed(1)} h discharge · ${rainMm !== null ? `${rainMm.toFixed(1)} mm rain` : "rain unavailable"}`;
+      const readout = `${dateStr} · ${spillH.toFixed(1)} h discharge · ${rainMm !== null ? `${rainMm.toFixed(1)} mm modelled rain` : "rain unavailable"}`;
       return `
         <g class="chart-bar" tabindex="0" role="button" aria-label="${escapeHtml(readout)}" data-readout="${escapeHtml(readout)}">
           <rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="3" fill="var(--surface-2)" stroke="var(--border)" stroke-width="0.8">
             <title>${escapeHtml(readout)}</title>
           </rect>
-          ${spillOp > 0 ? `<rect x="${x + 1}" y="${y + 1}" width="${cellW - 2}" height="${cellH - 9}" rx="2" fill="var(--amber)" fill-opacity="${spillOp.toFixed(2)}" />` : ""}
-          ${rainH > 0 ? `<rect x="${x + 2}" y="${(y + cellH - rainH - 1).toFixed(1)}" width="${cellW - 4}" height="${rainH.toFixed(1)}" rx="1" fill="var(--accent)" />` : ""}
-          <text x="${x + cellW / 2}" y="${y + 12}" fill="var(--text)" font-size="8.5" text-anchor="middle">${dateStr.slice(8, 10)}</text>
+          ${spillOp > 0 ? `<rect x="${x + 1}" y="${y + 1}" width="${cellW - 2}" height="${cellH - 9}" rx="2" fill="var(--accent)" fill-opacity="${spillOp.toFixed(2)}" />` : ""}
+          ${rainH > 0 ? `<rect x="${x + 2}" y="${(y + cellH - rainH - 1).toFixed(1)}" width="${cellW - 4}" height="${rainH.toFixed(1)}" rx="1" fill="var(--muted)" />` : ""}
+          <text x="${x + cellW / 2}" y="${y + 12}" fill="var(--text)" font-size="8.5" text-anchor="middle" stroke="var(--surface-2)" stroke-width="2.2" paint-order="stroke">${dateStr.slice(8, 10)}</text>
         </g>
       `;
     })
@@ -562,23 +633,23 @@ export function renderDailyRainSpillCalendarSvg(
   const tableId = `daily-cal-tbl-${Math.random().toString(36).slice(2, 8)}`;
   return `
     <div class="chart-wrap">
-      <p class="sr-only">Daily discharge hours and paired rainfall for ${shown.length} recorded days from ${escapeHtml(shown[0][0])} to ${escapeHtml(shown[shown.length - 1][0])}.</p>
-      <div class="chart-readout" aria-live="polite">Hover or focus any day cell (amber = spill hours, blue bar = rainfall mm)</div>
+      <p class="sr-only">Daily discharge hours and modelled rainfall for ${shown.length} recorded days from ${escapeHtml(shown[0][0])} to ${escapeHtml(shown[shown.length - 1][0])}.</p>
+      <div class="chart-readout" aria-live="polite">Hover or focus any day. Stronger shade: more discharge hours. Grey bar: modelled rain (mm)</div>
       <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="Daily spill hours and rainfall calendar">
         <text x="${padL}" y="12" fill="var(--muted)" font-size="9.5">${escapeHtml(shown[0][0])} &rarr; ${escapeHtml(shown[shown.length - 1][0])}</text>
         ${cells}
       </svg>
       <div class="chart-actions">
-        <span class="muted-inline"><span class="tier-tag">Derived</span> Daily spill &amp; paired rain</span>
+        <span class="muted-inline">${tierTag("Derived")} Discharge hours. ${tierTag("Modelled")} Rain (Open-Meteo), for a point up to about 65 km away</span>
         <div class="chart-actions-btns">
           <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
-          <button type="button" class="btn-ghost btn-xs chart-png-btn" data-chart-title="Daily discharge hours and paired rainfall" data-chart-source="Reconstructed spill ledger and nearest rain gauge" data-chart-tier="Derived">Download PNG</button>
-          <button type="button" class="btn-ghost btn-xs chart-cite-btn" data-chart-title="Daily discharge hours and paired rainfall" data-chart-source="Reconstructed spill ledger and nearest rain gauge" data-chart-tier="Derived">Copy citation</button>
+          <button type="button" class="btn-ghost btn-xs chart-png-btn" data-chart-title="Daily discharge hours and modelled rainfall" data-chart-source="Reconstructed discharge record; modelled rain from Open-Meteo at the nearest whole-degree point" data-chart-tier="Derived">Download PNG</button>
+          <button type="button" class="btn-ghost btn-xs chart-cite-btn" data-chart-title="Daily discharge hours and modelled rainfall" data-chart-source="Reconstructed discharge record; modelled rain from Open-Meteo at the nearest whole-degree point" data-chart-tier="Derived">Copy citation</button>
         </div>
       </div>
       <div id="${tableId}" class="chart-data-panel hidden">
         <table class="data-table">
-          <thead><tr><th>Date</th><th class="num">Spill (h)</th><th class="num">Rain (mm)</th></tr></thead>
+          <thead><tr><th>Date</th><th class="num">Discharge (h)</th><th class="num">Modelled rain (mm)</th></tr></thead>
           <tbody>
             ${shown
               .slice()
@@ -690,7 +761,7 @@ export function renderEcdfChartSvg(
         ${paths}
       </svg>
       <div class="chart-actions">
-        <span class="muted-inline">Source: EA, NRW &amp; SEPA latest annual returns (<span class="tier-tag">Reported</span>) &middot; log-scaled x-axis</span>
+        <span class="muted-inline">Source: EA, NRW &amp; SEPA latest annual returns (${tierTag("Reported")}) &middot; log-scaled x-axis</span>
         <div class="chart-actions-btns">
           <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
           <button type="button" class="btn-ghost btn-xs chart-png-btn" data-chart-title="Cross-company annual spill duration distribution (ECDF)" data-chart-source="EA, NRW & SEPA latest annual returns" data-chart-tier="Reported">Download PNG</button>
@@ -795,7 +866,7 @@ export function renderDailyActivityChartSvg(rows: MonitorActivityRow[]): string 
         <text x="${width - padR}" y="${height - 10}" fill="var(--muted)" font-size="10" text-anchor="end">${escapeHtml(rows[rows.length - 1].date)}</text>
       </svg>
       <div class="chart-actions">
-        <span class="muted-inline">Source: Live polling ledger (<span class="tier-tag">Observed</span>)</span>
+        <span class="muted-inline">Source: Live polling ledger (${tierTag("Observed")})</span>
         <div class="chart-actions-btns">
           <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
           <button type="button" class="btn-ghost btn-xs chart-png-btn" data-chart-title="Daily active discharging versus offline monitors" data-chart-source="UK live polling ledger" data-chart-tier="Observed">Download PNG</button>

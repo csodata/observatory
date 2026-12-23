@@ -16,6 +16,7 @@ import {
   resolveColorMap,
   SENSOR_TYPE_COLORS,
   VINTAGE_COHORT_COLORS,
+  tierTag,
 } from "./format";
 import { REVISION_EFFECT_COLORS, REVISION_RING_EFFECTS, type RevisionEffect } from "./revisions";
 import type {
@@ -1358,7 +1359,7 @@ export class ObservatoryMap {
     this.plumePopup
       .setLngLat(e.lngLat)
       .setHTML(
-        `<span class="tier-tag">Model estimate</span>` +
+        tierTag("Modelled") +
           `<div class="plume-popup-title">Coastal plume</div>` +
           `<div class="plume-popup-meta">${formatPlumeValue(value)} relative CSO-hour index per 100 m cell (${modeLabel}, ${windowLabel})</div>` +
           `<div class="plume-popup-meta">Currents: ${tierLabel}</div>`

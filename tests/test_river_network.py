@@ -6,6 +6,8 @@ import sqlite3
 import struct
 from pathlib import Path
 
+import pytest
+
 from csodata.ingest.rivers import (
     estimate_reach_velocity_ms,
     ingest_orn_v2,
@@ -355,3 +357,202 @@ def test_ingest_orn_v2_and_hybrid_mersey_corridor(tmp_path: Path) -> None:
             "SELECT outlet_node_id FROM asset_river_snap WHERE asset_uid = 'uu:msc1'"
         ).fetchall()[0][0]
         assert snap_out == "orn_n:4"
+
+
+def _river_link(link_id: str, start: str, end: str, nxt: str | None, name: str, km_to_sea: float) -> dict:
+    return {
+        "link_id": link_id,
+        "start_node": start,
+        "end_node": end,
+        "next_link_id": nxt,
+        "watercourse_name": name,
+        "form": "inlandRiver",
+        "length_m": 10_000.0,
+        "dist_to_sea_m": km_to_sea * 1000.0,
+        "travel_to_sea_h": km_to_sea / 2.0,
+        "outlet_node_id": "n_humber_mouth",
+        "basin_id": "n_humber_mouth",
+        "basin_name": "River Trent",
+        "geom_wgs84_json": "[]",
+    }
+
+
+def _humber_store(tmp_path: Path) -> LakehouseStore:
+    """The Trent and the Nidd share a basin (the Humber) but meet far below both sites."""
+    store = LakehouseStore(tmp_path)
+    links = [
+        _river_link("nidd_up", "n1", "n2", "nidd_town", "River Nidd", 60.0),
+        _river_link("nidd_town", "n2", "n3", "ouse", "River Nidd", 50.0),
+        _river_link("ouse", "n3", "n5", "humber", "River Ouse", 40.0),
+        _river_link("trent", "n4", "n5", "humber", "River Trent", 40.0),
+        _river_link("humber", "n5", "n_humber_mouth", None, "River Humber", 30.0),
+    ]
+    cols = list(links[0])
+    store.conn.executemany(
+        f"INSERT INTO river_links ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+        [[lk[c] for c in cols] for lk in links],
+    )
+    store.conn.execute(
+        "INSERT INTO river_nodes (node_id, easting, northing, is_sea_outlet) VALUES ('n_humber_mouth', 540000, 410000, TRUE)"
+    )
+
+    def asset(uid: str, e: float, n: float, water: str | None = None) -> Asset:
+        return Asset(
+            asset_uid=uid,
+            company="yorkshire_water",
+            source_asset_id=uid,
+            osgb_easting=e,
+            osgb_northing=n,
+            bathing_water_name=water,
+            hydro_receptor_class="river",
+            hydro_routing_eligible=True,
+        )
+
+    lido = "Nidd at the Lido, Knaresborough"
+    store.upsert_assets(
+        [
+            asset("yw:above_town", 420000.0, 460000.0),
+            asset("yw:town", 435000.0, 457000.0, lido),
+            asset("yw:same_reach_above", 434000.0, 457200.0),
+            asset("yw:same_reach_below", 437000.0, 456500.0),
+            asset("st:burton", 424000.0, 323000.0),
+            asset("aw:beach", 543000.0, 406000.0, "Cleethorpes"),
+        ]
+    )
+    snaps = [
+        ("yw:above_town", "nidd_up", 2000.0, 58.0, "River Nidd"),
+        ("yw:town", "nidd_town", 5000.0, 45.0, "River Nidd"),
+        ("yw:same_reach_above", "nidd_town", 1000.0, 49.0, "River Nidd"),
+        ("yw:same_reach_below", "nidd_town", 8000.0, 42.0, "River Nidd"),
+        ("st:burton", "trent", 1000.0, 39.0, "River Trent"),
+    ]
+    store.conn.executemany(
+        "INSERT INTO asset_river_snap (asset_uid, link_id, snap_distance_m, chainage_m, snap_confidence,"
+        " dist_to_sea_km, outlet_node_id, basin_id, river_name)"
+        " VALUES (?, ?, 10.0, ?, 'high', ?, 'n_humber_mouth', 'n_humber_mouth', ?)",
+        snaps,
+    )
+    return store
+
+
+def _labels(store: LakehouseStore) -> dict[str, tuple[str | None, float | None]]:
+    return {
+        uid: (name, km)
+        for uid, name, km in store.conn.execute(
+            "SELECT asset_uid, downstream_bw_sf_name, downstream_bw_sf_km FROM asset_river_snap"
+        ).fetchall()
+    }
+
+
+def test_designated_water_label_follows_the_river_not_the_basin(tmp_path: Path) -> None:
+    from csodata.ingest.rivers import link_rivers_to_protected_waters
+
+    lido = "Nidd at the Lido, Knaresborough"
+    with _humber_store(tmp_path) as store:
+        link_rivers_to_protected_waters(store, max_mouth_km=10.0)
+        got = _labels(store)
+
+        # Upstream of Knaresborough on the Nidd: the river path passes the recorded overflow.
+        assert got["yw:above_town"] == (lido, 0.0)
+        assert got["yw:same_reach_above"] == (lido, 0.0)
+        # The Trent never reaches the Nidd, although both drain to the Humber.
+        assert got["st:burton"] == ("Cleethorpes", 5.0)
+        # Below the overflow on the same reach, that water has already been passed.
+        assert got["yw:same_reach_below"] == ("Cleethorpes", 5.0)
+
+        reach = dict(
+            store.conn.execute("SELECT link_id, mouth_bw_sf_name FROM river_links").fetchall()
+        )
+        assert reach["nidd_up"] == lido
+        assert reach["trent"] == reach["ouse"] == reach["humber"] == "Cleethorpes"
+
+        # Nothing is named when no designated water is near enough to the mouth.
+        link_rivers_to_protected_waters(store, max_mouth_km=2.0)
+        got = _labels(store)
+        assert got["st:burton"] == (None, None)
+        assert got["yw:above_town"] == (lido, 0.0)
+
+
+def test_river_paths_list_everything_upstream_as_one_run(tmp_path: Path) -> None:
+    from csodata.export.river_paths import build_river_paths
+
+    with _humber_store(tmp_path) as store:
+        store.conn.execute("UPDATE river_nodes SET lon = 0.1, lat = 53.55")
+        paths = build_river_paths(store)
+        at = {uid: i for i, uid in enumerate(paths["monitors"])}
+
+        # Every monitor is listed before those upstream of it, and rivers before their tributaries.
+        assert all(below < i for i, below in enumerate(paths["next"]))
+        assert all(into < i for i, (_, into) in enumerate(paths["rivers"]))
+
+        def upstream(uid: str) -> set[str]:
+            size = [1] * len(at)
+            for i in range(len(at) - 1, -1, -1):
+                if paths["next"][i] >= 0:
+                    size[paths["next"][i]] += size[i]
+            i = at[uid]
+            return set(paths["monitors"][i + 1 : i + size[i]])
+
+        assert upstream("yw:same_reach_below") == {"yw:town", "yw:same_reach_above", "yw:above_town"}
+        assert upstream("yw:town") == {"yw:same_reach_above", "yw:above_town"}
+        assert upstream("yw:above_town") == set()
+        # The Trent joins below every Nidd overflow, so neither is upstream of the other.
+        assert upstream("st:burton") == set()
+        assert paths["next"][at["st:burton"]] == paths["next"][at["yw:same_reach_below"]] == -1
+        # Overflows on the coast are not on a river.
+        assert "aw:beach" not in at
+
+        def flows_through(uid: str) -> list[str]:
+            out, r = [], paths["river"][at[uid]]
+            while r >= 0:
+                name, r = paths["rivers"][r]
+                out.append(paths["names"][name])
+            return out
+
+        assert flows_through("yw:town") == ["River Nidd", "River Ouse", "River Humber"]
+        assert flows_through("st:burton") == ["River Trent", "River Humber"]
+        assert paths["mouths"] == [[0.1, 53.55]]
+        assert set(paths["mouth"]) == {0}
+
+        only = build_river_paths(store, monitors=["yw:above_town", "yw:town"])
+        assert only["monitors"] == ["yw:town", "yw:above_town"]
+        assert only["next"] == [-1, 0]
+
+
+def test_rivers_with_enough_monitors_get_a_page_unless_the_name_is_shared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from csodata.export import entity_index
+    from csodata.export.river_paths import build_river_paths, shared_river_names
+
+    monkeypatch.setattr(entity_index, "RIVER_PAGES_BY_HOURS", 0)
+    with _humber_store(tmp_path) as store:
+        store.conn.execute("UPDATE assets SET lat = 54.0, lon = -1.5")
+        # Two rivers of one name that never meet under it: one joins the Trent, the other the Ouse.
+        for lid, into in (("derwent_a", "trent"), ("derwent_b", "ouse")):
+            store.conn.execute(
+                "INSERT INTO river_links SELECT * REPLACE (? AS link_id, ? AS next_link_id, 'River Derwent' AS watercourse_name)"
+                " FROM river_links WHERE link_id = 'trent'",
+                [lid, into],
+            )
+        for i, lid in enumerate(["derwent_a", "derwent_a", "derwent_b", "derwent_b"]):
+            store.conn.execute("INSERT INTO assets SELECT * REPLACE (? AS asset_uid) FROM assets WHERE asset_uid = 'st:burton'", [f"d{i}"])
+            store.conn.execute(
+                "INSERT INTO asset_river_snap SELECT * REPLACE (? AS asset_uid, ? AS link_id, 'River Derwent' AS river_name)"
+                " FROM asset_river_snap WHERE asset_uid = 'st:burton'",
+                [f"d{i}", lid],
+            )
+
+        names = {u: n for u, n in store.conn.execute("SELECT asset_uid, river_name FROM asset_river_snap").fetchall()}
+        assert shared_river_names(build_river_paths(store), names) == {"river derwent": 2}
+
+        # The Nidd has four monitors. The Trent has one. The Derwents have four, on two rivers.
+        rivers = entity_index.build_entity_index(store)["entities"]["river"]
+        assert [r["name"] for r in rivers] == ["River Nidd"]
+
+        # Pages kept from before the rule say how many rivers they add together.
+        monkeypatch.setattr(entity_index, "RIVER_PAGES_BY_HOURS", 300)
+        rivers = {r["name"]: r for r in entity_index.build_entity_index(store)["entities"]["river"]}
+        assert set(rivers) == {"River Nidd", "River Trent", "River Derwent"}
+        assert rivers["River Derwent"]["separate_rivers"] == 2
+        assert "separate_rivers" not in rivers["River Nidd"]

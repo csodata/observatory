@@ -13,7 +13,7 @@ Checked 22 December 2026. This records what each source says. It is not legal ad
 | Source | Problem | Affects | What settles it |
 | --- | --- | --- | --- |
 | Welsh Water live feed (`Spill_Prod`) | No licence on the feed. The company's website notice bars republishing website content without written permission. It does not say whether the feed is covered. | 2,360 of 18,664 monitors | Written permission from Welsh Water |
-| Open Rivers Network | Its page names two licences: Open Government Licence v3.0 beside the publisher, and ODbL in the page footer | `river_network_impacted.geojson`, and river links in other files | An answer from GeoData, University of Southampton, or a rebuild with `sync-rivers --source os` |
+| Open Rivers Network | Its page names two licences: Open Government Licence v3.0 beside the publisher, and ODbL in the page footer | `river_network_impacted.geojson`, `river_paths.json`, and river links in other files | An answer from GeoData, University of Southampton, or a rebuild with `sync-rivers --source os` |
 | EA Consented Discharges | The dataset's own licence was not readable. The site footer gives OGL v3.0 "except where otherwise stated". | Permit fields | Read the licence on the dataset page |
 | Beachbuoy record, 2020 to 2023 | Collected from a Southern Water service before its current CC BY 4.0 feed. No licence found for that period. | `legacy_reaudit.json`, `coastal_study.json` | Ask Southern Water |
 | `uk_coastline.geojson` | The repository does not record where it came from | Overview and share images | Identify it, or replace it with an OS or ONS outline |
@@ -37,11 +37,14 @@ Checked 22 December 2026. This records what each source says. It is not legal ad
 | ONS boundaries and lookups | OGL v3.0 | ONS and OS copyright lines |
 | Open-Meteo | CC BY 4.0. The free service is for non-commercial use | Link to Open-Meteo beside the data |
 | Met Office radar, and the 2 km model | CC BY-SA 4.0 | Credit the Met Office, share alike |
+| Met Office HadUK-Grid, UK rainfall by year | OGL v3.0 | Credit the Met Office |
 | Copernicus Marine | Its own licence: adapt and distribute for any purpose | "Generated using E.U. Copernicus Marine Service Information", with the DOI |
 | OpenStreetMap shoreline | ODbL | © OpenStreetMap contributors |
 | CARTO basemap | Display only. Do not store or republish tiles | Credit OpenStreetMap and CARTO, always visible |
 
-OS Open Rivers and the Met Office HadUK-Grid series are recorded in the code as OGL v3.0. Their own licence statements were not readable during this check.
+The HadUK-Grid row was checked on 23 December 2026. The [CEDA catalogue](https://catalogue.ceda.ac.uk/uuid/4dc8450d889a491ebb20e724debe2dfb) gives OGL v3.0 for the data, and the [Met Office legal page](https://www.metoffice.gov.uk/about-us/legal) gives it for material on its website. Six yearly figures are kept in `uk_annual_rainfall.json`, because the scheduled build does not fetch them.
+
+OS Open Rivers is recorded in the code as OGL v3.0. Its own licence statement was not readable during this check.
 
 ## Can these be combined under CC BY-SA 4.0?
 

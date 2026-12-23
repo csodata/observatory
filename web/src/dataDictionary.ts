@@ -12,6 +12,7 @@ interface FileEntry {
 
 const FILES: FileEntry[] = [
   { file: "uk_outfalls.geojson", what: "Every monitored storm overflow with its latest status, location, receiving water and latest annual return. Fields below.", tier: "Observed, Reported" },
+  { file: "river_paths.json", what: "Order of the monitors down each river. Each monitor is followed by everything upstream of it; 'next' gives the position of the next monitor downstream, 'rivers' the river each one flows into, 'mouths' where they reach the sea (lon, lat).", tier: "Derived" },
   { file: "summary_stats.json", what: "UK and per-company status counts, observation time, polling history span and dataset version.", tier: "Observed" },
   { file: "history/<company>.json", what: "Per monitor: annual returns (year, spills, hours, % working), reconstructed events, offline periods and daily rain.", tier: "Reported, Derived" },
   { file: "entity_index.json", what: "Constituencies, bathing and shellfish waters, rivers and landscapes with monitor counts and yearly totals.", tier: "Reported, Observed" },

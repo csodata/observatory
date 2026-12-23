@@ -5,12 +5,12 @@
 // a scope line saying what it covers, and an evidence tier. The charts and
 // tables below are the evidence for these statements.
 
-import { escapeHtml, type LedgerCoverage } from "./format";
+import { escapeHtml, tierTag, type EvidenceTier, type LedgerCoverage } from "./format";
 import type { CoastalStudy, EATrends, ForensicAuditSummary, LegacyReaudit } from "./types";
 
 export interface Finding {
   text: string;
-  tier: "Observed" | "Derived" | "Reported" | "Modelled";
+  tier: EvidenceTier;
 }
 
 const pct = (n: number, d: number) => (d > 0 ? `${((n / d) * 100).toFixed(1)}%` : "—");
@@ -21,7 +21,7 @@ export function findingsBlockHtml(opts: { scope: string; findings: Finding[]; pa
     .slice(0, 5)
     .map(
       (f) =>
-        `<li><span class="tier-tag${f.tier === "Reported" ? " tier-tag-reported" : ""}">${f.tier === "Modelled" ? "Model estimate" : f.tier}</span> ${escapeHtml(f.text)}</li>`
+        `<li>${tierTag(f.tier)} ${escapeHtml(f.text)}</li>`
     )
     .join("");
   return `<section class="findings-block" aria-label="Key findings">
@@ -53,11 +53,11 @@ export function dataQualityFindings(fa: ForensicAuditSummary, ledger: LedgerCove
     },
     ledger.sufficient
       ? {
-          text: `${num(fa.storm_blackouts_detected)} monitor readings were offline during heavy rain, when a discharge is most likely.`,
+          text: `${num(fa.storm_blackouts_detected)} monitor readings were offline in an hour with at least 2 mm of rain, when a discharge is more likely.`,
           tier: "Derived",
         }
       : {
-          text: `Offline-in-heavy-rain checks are not reported yet. ${ledger.reason}`,
+          text: `Offline readings in rain are not reported yet. ${ledger.reason}`,
           tier: "Derived",
         },
   ];

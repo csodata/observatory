@@ -50,7 +50,7 @@ Rules:
 - A chart that mixes tiers distinguishes them in the legend by both line style and label.
 - The tier tag is text, not only a style, so it survives screenshots, screen readers and greyscale printing.
 
-Suggested implementation: a `tier` field on `GlossaryEntry` and a `tierTag(tier)` helper that renders a small labelled badge, used by KPI cards, chart subtitles, table headers and the map key.
+`tierTag(tier)` in `web/src/format.ts` writes every tag. Do not write the markup by hand. Observed and Reported are neutral grey, Derived is blue, and Modelled has the model colours and a dashed border. A tag without its own class must never fall back to the model colours.
 
 ## Colour
 
@@ -62,7 +62,7 @@ Colour is semantic. Pick the role first, then the token. Never write a hex value
 | --- | --- | --- | --- | --- |
 | Discharging | `--status-discharging` | `--red` | Saturated red, filled, same base radius as other monitor states | Highest visual weight comes from status colour, not circle size |
 | Recent ≤48 h | `--status-recent` | `--amber` | Amber, filled | Second weight |
-| Not discharging | `--status-idle` | `--teal` | Neutral grey-blue, small, low contrast with the base map | Must not read as "safe". Not green, not teal |
+| Not discharging | `--status-idle` | `--status-idle`; badges `--badge-idle-*` | Neutral grey-blue, small, low contrast with the base map | Must not read as "safe". Not green, not teal |
 | Offline / no data | `--status-offline` | `--purple` | Hollow ring, dashed in the key | Reads as "unknown" |
 
 Status hues are used only for monitor status: map points, status chips, status badges, status count KPIs and status count table cells. They are not used for other KPIs, chart series or model layers.
@@ -80,6 +80,8 @@ Clusters are not interactive in the "selected" sense and should use a neutral fi
 
 Use `RECEPTOR_COLORS` and future categorical maps from one source module. Categorical palettes must not contain the status red or amber. Check them for colour-vision deficiency (deuteranopia and protanopia) before merging. Do not exceed eight categories in one view; group the remainder as "Other".
 
+Weather classes use `--wx-*` (`WEATHER_COLORS` in `format.ts`): blues for rain, sand for dry, violet for the infiltration tail. Both theme sets pass the lightness, colour-blindness and contrast checks, and sit apart from the status colours.
+
 ### Modelled ramp
 
 One sequential ramp for all modelled intensity (river load, plume concentration, dose). Suggested: a perceptually uniform single-hue-family ramp such as a blue-to-violet or cividis-like sequence. It shares no hue with the status palette. Add tokens `--model-0` to `--model-4` and use them in `map.ts` paint expressions and in the key.
@@ -88,7 +90,7 @@ One sequential ramp for all modelled intensity (river load, plume concentration,
 
 Every token is defined in the dark root, the `[data-theme="light"]` block and the `prefers-color-scheme: light` block. Today these blocks are hand-copied; when adding tokens, add them to all three, or refactor to a single light definition shared by both selectors.
 
-Contrast: body text and figures at least 4.5:1 against their surface; large figures and non-text marks at least 3:1. Check both themes.
+Contrast: body text and figures at least 4.5:1 against their surface; large figures and non-text marks at least 3:1. Check both themes. Small status-coloured text, such as counts in a table, uses `--status-recent-text` and `--status-offline-text`, because the map colours fall short of 4.5:1 in one theme each.
 
 ## Typography
 
@@ -104,11 +106,12 @@ Contrast: body text and figures at least 4.5:1 against their surface; large figu
 - Keep the persistent top bar to a single slim row (~52–56 px tall). Never repeat read-once introductory prose on every tab.
 - Group primary tasks (`Overview`, `Live map`, `Places`) directly in the bar. Put analytical studies and reference docs (`Trends 2021–25`, `Can the data be trusted?`, `Coastal waters`, `Southern Water 2020–23 audit`, `Methods and data`) under a single `Research` disclosure menu, and utilities (theme, copy citation, downloads) under a compact `Menu` disclosure.
 - On narrow viewports (`<900 px`), collapse navigation and utilities into a slide-down menu so no tabs hide off-screen in a horizontal scroll strip.
+- Opening another view adds a history entry, so Back returns to the last one. Changing a setting within a view replaces the entry.
 
 ### Overview / landing view (`#overview`, default route)
 
 - Bare `/` loads `#overview` with a lightweight bundle (~110 KB) so first-time visitors get an answer fast without downloading the ~34 MB map and transport timeline up front.
-- Sections in order: concise one-sentence purpose line (`max-width: 65ch`), place search + "Locate me", primary "Open live map" action, four Observed status KPI cards (never implying safety), full 11-company coverage table (clicking jumps to `#live?company=...`), two-column national context (5-year per-monitor trend headline + receiving-water breakdown), notable events strip, and cards linking into `Places` and `Research`.
+- Sections in order: one sentence on what a storm overflow is and why it exists, concise one-sentence purpose line (both `max-width: 65ch`), place search + "Locate me", primary "Open live map" action, four Observed status KPI cards (never implying safety), full 11-company coverage table (clicking jumps to `#live?company=...`), two-column national context (5-year per-monitor trend headline + receiving-water breakdown), notable events strip, and cards linking into `Places` and `Research`.
 - Existing deep links (`#live?...`, `#places?...`, `#trends`, `#forensics`, `#coastal`, `#reaudit`, `#methods`, `#entity/...`) keep resolving straight to their target view.
 
 ### Live view (`#live`)
@@ -156,7 +159,7 @@ Use a 4 px base and the steps 4, 8, 12, 16, 24, 32, 48. Cards have 16 px padding
 | Explain button | At least 24 × 24 px hit area (44 px on touch) even if the glyph is smaller. Placed after the label. `aria-label="Explain <term>"` |
 | Popover | Title, summary, "Rule / denominator", caveat, tier, "Read the method" link. Escape closes and returns focus |
 | Drawer (outfall detail) | Status sentence first, then timings, then receiving water, then upstream/downstream context, then links (permalink, copy citation, company page) |
-| Table | Horizontal headers, wrapped and abbreviated if needed, with full names in the glossary. Numbers right-aligned with tabular figures. Sortable columns show the current sort in text for screen readers |
+| Table | Horizontal headers, wrapped and abbreviated if needed, with full names in the glossary. Numbers right-aligned with tabular figures. Sortable columns show the current sort in text for screen readers. On a phone, the columns the table is about show without scrolling sideways; a lesser one can fold into the first (`wide-only`, `narrow-only`) |
 | Empty state | Says what is missing, why, and what to try ("No EA samples cached for 2021–2023. Run `csodata sync-ea`" for developers, "No bathing water samples in this period" for the public) |
 | Loading state | Names what is loading. Never leaves a KPI showing a zero while loading |
 

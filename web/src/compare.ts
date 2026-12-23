@@ -6,7 +6,7 @@
 // and in localStorage so it survives moving between pages.
 
 import { copyCitation } from "./exportUtils";
-import { escapeHtml } from "./format";
+import { escapeHtml, tierTag } from "./format";
 import type { EntityIndexBundle, EntityKind, EntitySummary } from "./types";
 
 export const COMPARE_MAX = 4;
@@ -103,7 +103,7 @@ export function renderComparePage(opts: {
       <div class="card-head">
         <div>
           <h2 class="profile-h2">Comparing ${items.length} ${items.length === 1 ? "place" : "places"}: spill hours per monitor</h2>
-          <p class="footnote">Annual returns, hours per monitor, with the number of monitors in brackets. <span class="tier-tag tier-tag-reported">Reported</span> Current status is observed at the latest poll. <span class="tier-tag">Observed</span></p>
+          <p class="footnote">Annual returns, hours per monitor, with the number of monitors in brackets. ${tierTag("Reported")} Current status is observed at the latest poll. ${tierTag("Observed")}</p>
           ${mixedNote}
           ${missingNote}
         </div>

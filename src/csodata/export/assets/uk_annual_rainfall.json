@@ -1,0 +1,50 @@
+{
+  "attribution": "Met Office HadUK-Grid, UK areal series. Crown copyright. Open Government Licence v3.0.",
+  "source_url": "https://www.metoffice.gov.uk/pub/data/weather/uk/climate/datasets/Rainfall/date/UK.txt",
+  "retrieved": "2026-12-23",
+  "refresh": "Run `uv run csodata sync-protected-waters`, then copy the rows from data/cache/met_office_uk_rainfall.json. Do this when a new year of annual returns is loaded.",
+  "rows": [
+    {
+      "year": 2020,
+      "rainfall_mm": 1333.5,
+      "lta_mm": 1162.7,
+      "pct_of_lta_1991_2020": 114.7,
+      "source": "Met Office HadUK-Grid (UK annual)"
+    },
+    {
+      "year": 2021,
+      "rainfall_mm": 1105.8,
+      "lta_mm": 1162.7,
+      "pct_of_lta_1991_2020": 95.1,
+      "source": "Met Office HadUK-Grid (UK annual)"
+    },
+    {
+      "year": 2022,
+      "rainfall_mm": 1090.8,
+      "lta_mm": 1162.7,
+      "pct_of_lta_1991_2020": 93.8,
+      "source": "Met Office HadUK-Grid (UK annual)"
+    },
+    {
+      "year": 2023,
+      "rainfall_mm": 1322.2,
+      "lta_mm": 1162.7,
+      "pct_of_lta_1991_2020": 113.7,
+      "source": "Met Office HadUK-Grid (UK annual)"
+    },
+    {
+      "year": 2024,
+      "rainfall_mm": 1268.9,
+      "lta_mm": 1162.7,
+      "pct_of_lta_1991_2020": 109.1,
+      "source": "Met Office HadUK-Grid (UK annual)"
+    },
+    {
+      "year": 2025,
+      "rainfall_mm": 1061.3,
+      "lta_mm": 1162.7,
+      "pct_of_lta_1991_2020": 91.3,
+      "source": "Met Office HadUK-Grid (UK annual)"
+    }
+  ]
+}

@@ -225,6 +225,23 @@ def test_protected_waters_geojson_dedup_shellfish_and_export(tmp_path: Path) -> 
         assert (out_dir / "protected_waters.geojson").exists()
 
 
+def test_rainfall_is_exported_without_a_synced_copy(tmp_path: Path) -> None:
+    """The scheduled build never runs sync-protected-waters, so the packaged figures must fill in."""
+    with LakehouseStore(tmp_path) as store:
+        rows = build_ea_trends(store)["uk_rainfall_by_year"]
+    assert [r["year"] for r in rows] == [2020, 2021, 2022, 2023, 2024, 2025]
+    for r in rows:
+        assert r["pct_of_lta_1991_2020"] == round(r["rainfall_mm"] / r["lta_mm"] * 100, 1)
+
+    # A synced copy wins. An empty or broken one does not.
+    synced = tmp_path / "cache" / "met_office_uk_rainfall.json"
+    synced.parent.mkdir(parents=True, exist_ok=True)
+    for text, years in (('[{"year": 2030}]', [2030]), ("[]", [r["year"] for r in rows]), ("{", [r["year"] for r in rows])):
+        synced.write_text(text, encoding="utf-8")
+        with LakehouseStore(tmp_path) as store:
+            assert [r["year"] for r in build_ea_trends(store)["uk_rainfall_by_year"]] == years
+
+
 def test_recent_48h_anchored_to_observed_at_not_wall_clock(tmp_path: Path) -> None:
     """Historical snapshots must classify recent_48h relative to observed_at_utc, not now()."""
     from csodata.export.entity_index import build_entity_index

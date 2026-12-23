@@ -25,6 +25,7 @@ from csodata.export.forensic_bundles import (
     build_rainfall_timeline,
     export_outfall_history_shards,
 )
+from csodata.export.river_paths import RIVER_PATHS_FILE, build_river_paths
 from csodata.export.static_map import render_static_live_maps
 from csodata.export.timestamp_revisions import (
     build_timestamp_revisions,
@@ -37,6 +38,8 @@ from csodata.ingest.protected_waters import build_protected_waters_geojson
 from csodata.schema import ensure_utc
 from csodata.storage import LakehouseStore
 
+UK_ANNUAL_RAINFALL_ASSET = Path(__file__).parent / "assets" / "uk_annual_rainfall.json"
+
 
 def _iso_or_none(dt: Any) -> str | None:
     if dt is None:
@@ -44,6 +47,22 @@ def _iso_or_none(dt: Any) -> str | None:
     if isinstance(dt, datetime):
         return dt.astimezone(UTC).isoformat()
     return str(dt)
+
+
+def load_uk_annual_rainfall(root_dir: Path) -> list[dict[str, Any]]:
+    """Met Office UK rainfall by year: the synced copy if there is one, else the packaged one.
+
+    The scheduled build does not run ``sync-protected-waters``, which fetches the synced copy.
+    """
+    for path in (root_dir / "cache" / "met_office_uk_rainfall.json", UK_ANNUAL_RAINFALL_ASSET):
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        rows = loaded.get("rows") if isinstance(loaded, dict) else loaded
+        if isinstance(rows, list) and rows:
+            return rows
+    return []
 
 
 def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
@@ -203,16 +222,6 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         comp = row.pop("company")
         top_constituencies_by_company_2025.setdefault(comp, []).append(row)
 
-    rainfall_cache = store.root_dir / "cache" / "met_office_uk_rainfall.json"
-    uk_rainfall_by_year: list[dict[str, Any]] = []
-    if rainfall_cache.exists():
-        try:
-            loaded_rain = json.loads(rainfall_cache.read_text(encoding="utf-8"))
-            if isinstance(loaded_rain, list):
-                uk_rainfall_by_year = loaded_rain
-        except Exception:  # noqa: BLE001
-            uk_rainfall_by_year = []
-
     return {
         "by_year": by_year,
         "by_company_year": by_company_year,
@@ -220,7 +229,7 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         "top_outfalls_2025": top_outfalls_2025,
         "top_constituencies_by_company_2025": top_constituencies_by_company_2025,
         "top_outfalls_by_company_2025": top_outfalls_by_company_2025,
-        "uk_rainfall_by_year": uk_rainfall_by_year,
+        "uk_rainfall_by_year": load_uk_annual_rainfall(store.root_dir),
         "duration_ecdf_latest": build_duration_ecdf_latest(store),
     }
 
@@ -743,6 +752,12 @@ def export_web_bundles(
     hw_path.write_text(json.dumps(hw_summary, indent=2, default=float), encoding="utf-8")
     outputs["monitor_hardware_json"] = str(hw_path)
 
+    # Order of the monitors down each river, for "what is discharging upstream?"
+    paths = build_river_paths(store, (f["properties"]["u"] for f in features))
+    paths_path = out / RIVER_PATHS_FILE
+    paths_path.write_text(json.dumps(paths, separators=(",", ":")), encoding="utf-8")
+    outputs["river_paths_json"] = str(paths_path)
+
     # Export designated bathing & shellfish waters GeoJSON
     pw_geo = build_protected_waters_geojson(
         store, cache_path=store.root_dir / "cache" / "protected_waters.json"
@@ -773,7 +788,9 @@ def export_web_bundles(
 
     # Export Phase 3 per-entity summary index
     ent_index = build_entity_index(
-        store, protected_cache_path=store.root_dir / "cache" / "protected_waters.json"
+        store,
+        protected_cache_path=store.root_dir / "cache" / "protected_waters.json",
+        river_paths=paths,
     )
     ent_path = out / "entity_index.json"
     ent_path.write_text(json.dumps(ent_index, separators=(",", ":")), encoding="utf-8")

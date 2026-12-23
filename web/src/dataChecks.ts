@@ -2,7 +2,7 @@
 // "Can the data be trusted?" page. Counts come from data_checks.json, written
 // by each build (src/csodata/export/data_checks.py), so they change with the data.
 
-import { formatUkDateTime, ledgerCoverage, escapeHtml } from "./format";
+import { formatUkDateTime, ledgerCoverage, escapeHtml, tierTag, type EvidenceTier } from "./format";
 import { explainBtn } from "./popover";
 
 export interface DataChecks {
@@ -35,6 +35,10 @@ export interface DataChecks {
 
 /** Corrections to how the data is processed or shown, newest first. */
 export const CORRECTIONS_LOG: Array<{ date: string; text: string }> = [
+  {
+    date: "23 Dec 2026",
+    text: "Monitor pages named the wrong bathing or shellfish water for thousands of overflows. Every overflow in a river basin was given one designated water from anywhere in that basin. In the 19 Dec 2026 data, 2,883 were said to feed the Nidd at Knaresborough; the corrected rule finds 37. The name now follows the river downstream. The map's bathing and shellfish filter uses the same link, so its results have changed too.",
+  },
   {
     date: "22 Dec 2026",
     text: "Rain on the map timeline now comes from Met Office radar on a grid of about 5 km. It replaces model rainfall at points one degree apart, drawn as rectangles of about 110 by 70 km. Weather classes for each discharge still use the model rainfall.",
@@ -100,7 +104,7 @@ export function renderDataChecksPanel(
   const ledger = ledgerCoverage(summary);
   const pm = c.plume_model;
 
-  const rows: Array<[string, string, string, string]> = [
+  const rows: Array<[string, string, string, EvidenceTier]> = [
     [
       "Matching monitors to annual returns",
       "By feed ID; otherwise by a permit that names exactly one annual-return record. Look-alike IDs are never matched.",
@@ -137,7 +141,7 @@ export function renderDataChecksPanel(
       "Coastal plume stays on water",
       "Plume cells on land must be zero; particles reflect at the shoreline.",
       `${n(pm.land_cells_nonzero)} land cells with plume${pm.unplaceable_sources !== undefined ? `; ${n(pm.unplaceable_sources)} sources could not be placed in water` : ""}${pm.forcing_tier ? `; currents: ${escapeHtml(pm.forcing_tier)}` : ""}.`,
-      "Model estimate",
+      "Modelled",
     ]);
   }
 
@@ -155,7 +159,7 @@ export function renderDataChecksPanel(
           <tbody>${rows
             .map(
               ([check, rule, found, tier]) =>
-                `<tr><th scope="row">${escapeHtml(check)}</th><td>${escapeHtml(rule)}</td><td>${found}</td><td><span class="tier-tag${tier === "Reported" ? " tier-tag-reported" : ""}">${escapeHtml(tier)}</span></td></tr>`
+                `<tr><th scope="row">${escapeHtml(check)}</th><td>${escapeHtml(rule)}</td><td>${found}</td><td>${tierTag(tier)}</td></tr>`
             )
             .join("")}</tbody>
         </table>

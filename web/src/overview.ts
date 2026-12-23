@@ -1,4 +1,4 @@
-import { renderBarChartSvg, wireChartInteractivity } from "./charts";
+import { mountBarChart, type BarChartOptions } from "./charts";
 import {
   COMPANY_LABELS,
   RECEPTOR_COLORS,
@@ -8,6 +8,7 @@ import {
   formatRelativeAge,
   formatUkDateTime,
   ledgerCoverage,
+  tierTag,
 } from "./format";
 import { explainBtn } from "./popover";
 import { renderSortableTable } from "./table";
@@ -91,6 +92,7 @@ export function renderOverview(opts: OverviewRenderOptions): void {
 
   // 5-year per-monitor headline (Reported)
   let trendCardHtml = `<p class="muted-inline">Annual return trend data is not available for this build.</p>`;
+  let trendChart: BarChartOptions | null = null;
   let trendHeading = "Five-year spill trend across UK monitors";
   let trendSub = "Spill hours per monitor, England, Wales and Scotland, 2021–2025 annual returns";
   if (trends && trends.by_year.length > 0) {
@@ -115,17 +117,18 @@ export function renderOverview(opts: OverviewRenderOptions): void {
     const buildLabel = stats?.generated_at_utc
       ? `Built ${formatUkDateTime(stats.generated_at_utc)}.`
       : "";
+    trendChart = {
+      data: chartData,
+      color: "var(--accent)",
+      label: "Spill hours per monitor by year, UK",
+      yUnit: "Hours / monitor",
+      breakBeforeIndex: breakIdx > 0 ? breakIdx : undefined,
+      breakLabel: breakIdx > 0 ? "2023 coverage expansion" : undefined,
+    };
     trendCardHtml = `
-      ${renderBarChartSvg({
-        data: chartData,
-        color: "var(--accent)",
-        title: "",
-        yUnit: "Hours / monitor",
-        breakBeforeIndex: breakIdx > 0 ? breakIdx : undefined,
-        breakLabel: breakIdx > 0 ? "2023 coverage expansion" : undefined,
-      })}
+      <div id="overview-trend-bars"></div>
       <div class="chart-actions">
-        <span class="muted-inline">Source: EA, NRW &amp; SEPA annual returns <span class="tier-tag tier-tag-reported">Reported</span> ${escapeHtml(buildLabel)}</span>
+        <span class="muted-inline">Source: EA, NRW &amp; SEPA annual returns ${tierTag("Reported")} ${escapeHtml(buildLabel)}</span>
         <div class="chart-actions-btns">
           <button type="button" class="btn-ghost btn-xs" id="ov-open-trends">Open full trends</button>
         </div>
@@ -161,7 +164,7 @@ export function renderOverview(opts: OverviewRenderOptions): void {
     receptorHtml = `
       <div class="stacked-bar" role="img" aria-label="UK storm overflow breakdown by receiving water type">${barSegs}</div>
       <div class="receptor-list">${rows}</div>
-      <p class="footnote">Annual hours from 2025 regulatory returns <span class="tier-tag tier-tag-reported">Reported</span>. Select any row to filter the live map.</p>
+      <p class="footnote">Annual hours from 2025 regulatory returns ${tierTag("Reported")}. Select any row to filter the live map.</p>
     `;
   }
 
@@ -173,7 +176,7 @@ export function renderOverview(opts: OverviewRenderOptions): void {
         <div class="overview-section-head">
           <div>
             <h2 id="ov-notable-heading">Notable recent events ${explainBtn("notable_forensic_events")}</h2>
-            <p class="overview-section-sub">Flagged by deterministic rules on recent snapshots <span class="tier-tag tier-tag-derived">Derived</span>. Select an event to inspect it on the map.</p>
+            <p class="overview-section-sub">Flagged by deterministic rules on recent snapshots ${tierTag("Derived")}. Select an event to inspect it on the map.</p>
           </div>
         </div>
         <div class="overview-notable-grid">
@@ -210,6 +213,9 @@ export function renderOverview(opts: OverviewRenderOptions): void {
         <div class="overview-hero-main">
           <div class="overview-hero-copy">
             <h2 id="ov-title" class="overview-hero-title">Track storm overflows across the UK, check the record, and inspect the evidence.</h2>
+            <p class="overview-hero-desc">
+              Storm overflows are designed to discharge rain mixed with untreated or partly treated sewage into rivers and the sea when sewers are full, so that it does not back up into homes and streets.
+            </p>
             <p class="overview-hero-desc">
               Live discharges, 72-hour transport model estimates, and multi-year regulatory audits covering all 11 UK water companies. Every figure links to its rule and raw export.
             </p>
@@ -476,9 +482,8 @@ export function renderOverview(opts: OverviewRenderOptions): void {
     compEl.innerHTML = `<p class="muted-inline">Loading company monitor counts…</p>`;
   }
 
-  // Wire chart interactivity
-  const chartWrap = root.querySelector<HTMLElement>("#overview-trend-chart");
-  if (chartWrap) wireChartInteractivity(chartWrap);
+  const trendBars = root.querySelector<HTMLElement>("#overview-trend-bars");
+  if (trendBars && trendChart) mountBarChart(trendBars, trendChart);
 
   // Wire primary CTAs + intent prefetch
   const openMapBtn = root.querySelector<HTMLButtonElement>("#overview-open-map");

@@ -1538,86 +1538,141 @@ def link_rivers_to_protected_waters(
     store: LakehouseStore,
     max_mouth_km: float = 10.0,
 ) -> dict[str, int]:
-    """Link river basins & snapped outfalls to downstream Bathing/Shellfish Waters."""
-    receptors_df = store.query_df(
-        """
-        SELECT
-            COALESCE(bathing_water_name, shellfish_water_name) AS receptor_name,
-            AVG(osgb_easting) AS e,
-            AVG(osgb_northing) AS n
-        FROM assets
-        WHERE asset_uid NOT LIKE 'southern_water_legacy:%'
-          AND (bathing_water_name IS NOT NULL OR shellfish_water_name IS NOT NULL)
-          AND osgb_easting IS NOT NULL AND osgb_northing IS NOT NULL
-        GROUP BY 1
-        """
-    )
-    receptors = receptors_df.to_dicts()
+    """Name the designated bathing or shellfish water that each reach leads to.
 
-    direct_basin_rows = store.query_df(
+    1. The water named by the first overflow downstream that is recorded against one.
+       Anything passing that overflow goes the same way. The distance is 0.0.
+    2. Otherwise the water nearest to the river mouth within ``max_mouth_km``: a straight
+       line from the mouth to the nearest overflow recorded against it.
+    3. Otherwise nothing.
+
+    A river basin can hold rivers that never meet above the water in question. The Trent
+    and the Nidd both drain to the Humber, so sharing a basin is not evidence of a link.
+    """
+    recorded = store.query_df(
         """
         SELECT
-            s.basin_id,
-            MIN(COALESCE(a.bathing_water_name, a.shellfish_water_name)) AS receptor_name
-        FROM asset_river_snap s
-        JOIN assets a ON s.asset_uid = a.asset_uid
-        WHERE (a.bathing_water_name IS NOT NULL OR a.shellfish_water_name IS NOT NULL)
-          AND s.basin_id IS NOT NULL
-        GROUP BY 1
+            a.asset_uid,
+            COALESCE(a.bathing_water_name, a.shellfish_water_name) AS receptor_name,
+            a.osgb_easting AS e,
+            a.osgb_northing AS n,
+            s.link_id,
+            s.chainage_m
+        FROM assets a
+        LEFT JOIN asset_river_snap s ON a.asset_uid = s.asset_uid
+        WHERE a.asset_uid NOT LIKE 'southern_water_legacy:%'
+          AND (a.bathing_water_name IS NOT NULL OR a.shellfish_water_name IS NOT NULL)
         """
     ).to_dicts()
-    direct_basins: dict[str, str] = {
-        str(r["basin_id"]): str(r["receptor_name"]) for r in direct_basin_rows
-    }
 
+    # Recorded overflows on each reach, in order down the river.
+    on_link: dict[str, list[tuple[float, str]]] = defaultdict(list)
+    for r in recorded:
+        if r["link_id"] is not None:
+            on_link[r["link_id"]].append((float(r["chainage_m"]), str(r["receptor_name"])))
+    for hits in on_link.values():
+        hits.sort()
+
+    link_rows = store.conn.execute(
+        "SELECT link_id, next_link_id, COALESCE(outlet_node_id, basin_id) FROM river_links"
+    ).fetchall()
+    next_link = {lid: nxt for lid, nxt, _ in link_rows}
+    outlet_of = {lid: outlet for lid, _, outlet in link_rows}
+
+    # First recorded water met when walking downstream from the top of each reach.
+    first_met: dict[str, str | None] = {}
+    for start in next_link:
+        walked: list[str] = []
+        cur: str | None = start
+        found: str | None = None
+        while cur is not None and cur in next_link:
+            if cur in first_met:
+                found = first_met[cur]
+                break
+            if cur in on_link:
+                found = first_met[cur] = on_link[cur][0][1]
+                break
+            first_met[cur] = None  # also ends the walk if the network ever loops
+            walked.append(cur)
+            cur = next_link[cur]
+        for lid in walked:
+            first_met[lid] = found
+
+    # The water nearest to each river mouth.
+    near_mouth: dict[str, tuple[str, float]] = {}
+    placed = [r for r in recorded if r["e"] is not None and r["n"] is not None]
     outlets = store.query_df(
         "SELECT node_id, easting, northing FROM river_nodes WHERE is_sea_outlet = TRUE"
     ).to_dicts()
-
-    outlet_map: dict[str, tuple[str, float]] = {}
-    if receptors and outlets:
-        rec_tree = cKDTree(np.array([[r["e"], r["n"]] for r in receptors], dtype=float))
-        max_m = max_mouth_km * 1000.0
+    if placed and outlets:
+        tree = cKDTree(np.array([[r["e"], r["n"]] for r in placed], dtype=float))
         for o in outlets:
-            nid = str(o["node_id"])
-            if nid in direct_basins:
-                outlet_map[nid] = (direct_basins[nid], 0.0)
-                continue
-            d_m, idx = rec_tree.query([float(o["easting"]), float(o["northing"])])
-            if np.isfinite(d_m) and float(d_m) <= max_m:
-                outlet_map[nid] = (
-                    str(receptors[int(idx)]["receptor_name"]),
+            d_m, idx = tree.query([float(o["easting"]), float(o["northing"])])
+            if np.isfinite(d_m) and float(d_m) <= max_mouth_km * 1000.0:
+                near_mouth[str(o["node_id"])] = (
+                    str(placed[int(idx)]["receptor_name"]),
                     round(float(d_m) / 1000.0, 2),
                 )
-    else:
-        for bid, rname in direct_basins.items():
-            outlet_map[bid] = (rname, 0.0)
 
-    store.conn.execute(
-        "UPDATE river_links SET mouth_bw_sf_name = NULL, mouth_bw_sf_km = NULL;"
-    )
-    if outlet_map:
-        updates = [(rname, km, oid) for oid, (rname, km) in outlet_map.items()]
-        store.conn.executemany(
-            """
-            UPDATE river_links
-            SET mouth_bw_sf_name = ?, mouth_bw_sf_km = ?
-            WHERE outlet_node_id = ? OR basin_id = ?
-            """,
-            [(rname, km, oid, oid) for rname, km, oid in updates],
+    def leads_to(link_id: str | None, outlet: str | None) -> tuple[str | None, float | None]:
+        met = first_met.get(link_id) if link_id is not None else None
+        if met is not None:
+            return met, 0.0
+        return near_mouth.get(outlet, (None, None)) if outlet is not None else (None, None)
+
+    def write(table: str, key: str, name_col: str, km_col: str, rows: list[tuple[Any, ...]]) -> None:
+        if not rows:
+            return
+        ids, names, kms = zip(*rows, strict=True)
+        tmp = pa.table(
+            {
+                "id": pa.array(ids, pa.string()),
+                "name": pa.array(names, pa.string()),
+                "km": pa.array(kms, pa.float64()),
+            }
         )
+        store.conn.register("_tmp_leads_to", tmp)
+        store.conn.execute(
+            f"UPDATE {table} AS t SET {name_col} = w.name, {km_col} = w.km "  # noqa: S608
+            f"FROM _tmp_leads_to AS w WHERE t.{key} = w.id"
+        )
+        store.conn.unregister("_tmp_leads_to")
 
-    # Propagate link travel_to_sea_h and downstream BW/SF info onto asset_river_snap
+    write(
+        "river_links",
+        "link_id",
+        "mouth_bw_sf_name",
+        "mouth_bw_sf_km",
+        [(lid, *leads_to(lid, outlet_of[lid])) for lid in next_link],
+    )
+
+    asset_rows: list[tuple[Any, ...]] = []
+    for uid, lid, chainage in store.conn.execute(
+        "SELECT asset_uid, link_id, chainage_m FROM asset_river_snap"
+    ).fetchall():
+        # On a reach with recorded overflows, only those at or below this one count.
+        below = next((name for c, name in on_link.get(lid, []) if c >= float(chainage)), None)
+        if below is not None:
+            asset_rows.append((uid, below, 0.0))
+        elif lid in on_link:
+            asset_rows.append((uid, *leads_to(next_link.get(lid), outlet_of.get(lid))))
+        else:
+            asset_rows.append((uid, *leads_to(lid, outlet_of.get(lid))))
+    write(
+        "asset_river_snap",
+        "asset_uid",
+        "downstream_bw_sf_name",
+        "downstream_bw_sf_km",
+        asset_rows,
+    )
+
     store.conn.execute(
         """
         UPDATE asset_river_snap AS s
-        SET
-            travel_to_sea_h = CASE
-                WHEN l.travel_to_sea_h IS NULL THEN NULL
-                ELSE ROUND(GREATEST(0.0, l.travel_to_sea_h * (1.0 - LEAST(1.0, s.chainage_m / GREATEST(1.0, l.length_m)) * (l.length_m / GREATEST(1.0, l.dist_to_sea_m)))), 2)
-            END,
-            downstream_bw_sf_name = l.mouth_bw_sf_name,
-            downstream_bw_sf_km = l.mouth_bw_sf_km
+        SET travel_to_sea_h = CASE
+            WHEN l.travel_to_sea_h IS NULL THEN NULL
+            ELSE ROUND(GREATEST(0.0, l.travel_to_sea_h * (1.0 - LEAST(1.0, s.chainage_m / GREATEST(1.0, l.length_m)) * (l.length_m / GREATEST(1.0, l.dist_to_sea_m)))), 2)
+        END
         FROM river_links AS l
         WHERE s.link_id = l.link_id
         """
@@ -1629,7 +1684,9 @@ def link_rivers_to_protected_waters(
         ).limit(1).fetchall()[0][0]
     )
     return {
-        "receptors": len(receptors),
-        "linked_basins": len(outlet_map),
+        "receptors": len({r["receptor_name"] for r in recorded}),
+        "linked_basins": len(
+            {outlet_of[lid] for lid in next_link if leads_to(lid, outlet_of[lid])[0] is not None}
+        ),
         "linked_assets": linked_assets,
     }

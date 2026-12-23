@@ -1,12 +1,13 @@
-import { renderBarChartSvg, wireChartInteractivity } from "./charts";
+import { barChartForDownload, mountBarChart, type BarChartOptions } from "./charts";
 import { COMPARE_MAX, compareHash, readCompareList, toggleCompare } from "./compare";
+import { limitsCardHtml, rainNoteHtml, ukRainDiff } from "./context";
 import {
   copyCitation,
   downloadEntitySummaryCardPng,
   downloadOutfallsCsv,
   downloadSvgChartAsPng,
 } from "./exportUtils";
-import { COMPANY_LABELS, STATUS_META, escapeHtml, formatRelativeAge, formatUkDateTime } from "./format";
+import { COMPANY_LABELS, STATUS_META, escapeHtml, formatRelativeAge, formatUkDateTime, tierTag } from "./format";
 import { explainBtn } from "./popover";
 import { renderSortableTable } from "./table";
 import type {
@@ -15,7 +16,19 @@ import type {
   EntitySummary,
   OutfallFeature,
   OutfallGeoJSON,
+  UkAnnualRainfallYear,
 } from "./types";
+import {
+  renderUpstreamTable,
+  upstreamCardHtml,
+  upstreamLineHtml,
+  upstreamOfRiver,
+  upstreamOfWater,
+  wireUpstreamLinks,
+  type UpstreamIndex,
+  type UpstreamKind,
+  type UpstreamRow,
+} from "./upstream";
 
 export interface PlacesViewState {
   kind: EntityKind;
@@ -42,6 +55,7 @@ const KIND_SINGULAR: Record<EntityKind, string> = {
 };
 
 /** Smallest monitor count for an area to enter the default per-monitor ranking. */
+/** For rivers, keep in step with RIVER_PAGE_MIN_MONITORS in entity_index.py. */
 const RANK_MIN_MONITORS: Partial<Record<EntityKind, number>> = {
   constituency: 5,
   senedd: 5,
@@ -72,8 +86,15 @@ function matchOutfallsForEntity(
   });
 }
 
+/** Place pages that say what is upstream, and how. */
+const UPSTREAM_KIND: Partial<Record<EntityKind, UpstreamKind>> = {
+  river: "river",
+  beach: "water",
+  shellfish: "water",
+};
+
 /** Plain current-status summary that leads a place page (T1.1, T1.2). */
-function renderPlaceNow(e: EntitySummary, observedAtIso: string | null): string {
+function renderPlaceNow(e: EntitySummary, observedAtIso: string | null, upstreamHtml = ""): string {
   const n = e.assets;
   const monitors = (k: number) => `${k.toLocaleString()} ${k === 1 ? "monitor" : "monitors"}`;
   const tone =
@@ -106,11 +127,13 @@ function renderPlaceNow(e: EntitySummary, observedAtIso: string | null): string 
     parts.push("Counts monitors that discharge directly to this water, not those upstream.");
   }
   const when = observedAtIso
-    ? `<span class="place-now-when"><span class="tier-tag">Observed</span> At the latest observation, ${escapeHtml(formatUkDateTime(observedAtIso))} (${escapeHtml(formatRelativeAge(observedAtIso))}).</span>`
+    ? `<span class="place-now-when">${tierTag("Observed")} At the latest observation, ${escapeHtml(formatUkDateTime(observedAtIso))} (${escapeHtml(formatRelativeAge(observedAtIso))}).</span>`
     : "";
   return `<section class="drawer-now drawer-now-${tone} place-now" aria-label="Right now">
       <p class="drawer-now-lead">${escapeHtml(lead)}</p>
-      <p class="drawer-now-sub">${escapeHtml(parts.join(" "))} ${when}</p>
+      <p class="drawer-now-sub">${escapeHtml(parts.join(" "))}</p>
+      ${upstreamHtml ? `<p class="drawer-now-sub upstream-line">${upstreamHtml}</p>` : ""}
+      ${when ? `<p class="drawer-now-sub">${when}</p>` : ""}
     </section>`;
 }
 
@@ -119,8 +142,11 @@ export function renderPlacesView(opts: {
   bundle: EntityIndexBundle;
   outfalls: OutfallGeoJSON | null;
   outfallsStatus?: "ready" | "loading" | "failed";
+  /** Null when river_paths.json failed to load, undefined while it is loading. */
+  upstreamIndex?: UpstreamIndex | null;
   /** Time of the latest poll, for the "Right now" block. Read at render time. */
   getObservedAtIso?: () => string | null;
+  getRainfall?: () => UkAnnualRainfallYear[] | undefined;
   state: PlacesViewState;
   onChange: (next: PlacesViewState) => void;
   onShowOnMap: (entity: EntitySummary) => void;
@@ -164,6 +190,23 @@ export function renderPlacesView(opts: {
 
     if (selected) {
       const entityOutfalls = matchOutfallsForEntity(selected, outfalls);
+      const upstreamKind = UPSTREAM_KIND[selected.kind];
+      let upstreamRows: UpstreamRow[] = [];
+      let upstreamHtml = "";
+      if (upstreamKind) {
+        if (outfalls && opts.upstreamIndex) {
+          upstreamRows =
+            upstreamKind === "river"
+              ? upstreamOfRiver(opts.upstreamIndex, outfalls, selected.name)
+              : upstreamOfWater(opts.upstreamIndex, outfalls, entityOutfalls);
+          upstreamHtml = upstreamLineHtml(upstreamKind, upstreamRows);
+        } else {
+          upstreamHtml =
+            outfallsStatus === "failed" || opts.upstreamIndex === null
+              ? "Upstream could not be loaded. Refresh to try again."
+              : "Upstream: loading&hellip;";
+        }
+      }
       const isPerMon = state.norm === "per_monitor";
       const externalLinksHtml =
         selected.kind === "constituency"
@@ -182,12 +225,23 @@ export function renderPlacesView(opts: {
         };
       });
 
+      const rainfall = opts.getRainfall?.();
+      const rainDiffs = selected.years.map((y) => ukRainDiff(rainfall, y.year));
+      const chartSource = `EA, NRW & SEPA annual returns${rainDiffs.some((d) => d !== null) ? "; UK rainfall: Met Office HadUK-Grid" : ""}`;
+
       const firstYear = selected.years[0]?.year ?? selected.latest_year ?? 2025;
       const lastYear = selected.latest_year ?? firstYear;
       const yearSpan = firstYear === lastYear ? `${lastYear}` : `${firstYear}–${lastYear}`;
       const chartTitle = isPerMon
         ? `${selected.name}: annual spill hours per monitor (${yearSpan})`
         : `${selected.name}: total annual spill hours (${yearSpan})`;
+      const chartOpts: BarChartOptions = {
+        data: chartData,
+        color: "var(--accent)",
+        label: chartTitle,
+        yUnit: isPerMon ? "Hours / monitor" : "Total hours",
+        rainDiffs,
+      };
 
       // Monitors are placed by their current constituency, so earlier years use
       // today's boundaries. Years with far fewer matched monitors are flagged.
@@ -214,6 +268,7 @@ export function renderPlacesView(opts: {
               <p class="footnote" style="margin:0.2rem 0 0">
                 ${escapeHtml(KIND_SINGULAR[selected.kind])} &middot; ${escapeHtml(selected.country)}
                 ${selected.boundary === "pre-2024" ? ` &middot; Pre-2024 boundary name, as recorded by the water company. Not comparable with current constituencies.` : ""}
+                ${selected.separate_rivers ? ` &middot; ${selected.separate_rivers} separate rivers have this name, and this page adds them together` : ""}
                 ${selected.classification ? ` &middot; Annual classification: ${escapeHtml(selected.classification)} (regulatory grade, not live water safety)` : ""}
                 &middot; ${selected.assets.toLocaleString()} monitored storm overflows
               </p>
@@ -229,13 +284,13 @@ export function renderPlacesView(opts: {
             </div>
           </div>
 
-          ${renderPlaceNow(selected, opts.getObservedAtIso?.() ?? null)}
+          ${renderPlaceNow(selected, opts.getObservedAtIso?.() ?? null, upstreamHtml)}
 
           <div class="kpi-strip">
             <div class="kpi">
               <div class="kpi-label">Hours per monitor</div>
               <div class="kpi-value">${selected.latest_hours_per_monitor.toLocaleString()} h</div>
-              <div class="kpi-sub"><span class="tier-tag">Reported</span> ${selected.latest_year ?? "—"} across ${selected.assets.toLocaleString()} monitors</div>
+              <div class="kpi-sub">${tierTag("Reported")} ${selected.latest_year ?? "—"} across ${selected.assets.toLocaleString()} monitors</div>
             </div>
             <div class="kpi">
               <div class="kpi-label">Total spill hours</div>
@@ -250,6 +305,21 @@ export function renderPlacesView(opts: {
           </div>
         </div>
 
+        ${
+          upstreamKind && upstreamRows.length
+            ? upstreamCardHtml(
+                upstreamKind,
+                upstreamKind === "river"
+                  ? `Overflows on rivers that flow into ${selected.name}`
+                  : `Overflows upstream of ${selected.name}`,
+                upstreamRows.length,
+                "entity-upstream-table"
+              )
+            : ""
+        }
+
+        ${limitsCardHtml()}
+
         <div class="chart-card">
           <div class="card-head">
             <div>
@@ -262,21 +332,13 @@ export function renderPlacesView(opts: {
             </div>
           </div>
           <div id="entity-yoy-chart">
-            ${
-              chartData.length
-                ? renderBarChartSvg({
-                    data: chartData,
-                    color: "var(--accent)",
-                    title: "",
-                    yUnit: isPerMon ? "Hours / monitor" : "Total hours",
-                  })
-                : `<p class="muted-inline">No multi-year annual return series available for this area.</p>`
-            }
+            ${chartData.length ? "" : `<p class="muted-inline">No multi-year annual return series available for this area.</p>`}
           </div>
+          ${rainNoteHtml(rainfall, selected.years.map((y) => y.year))}
           ${
             chartData.length
               ? `<div class="chart-actions">
-                  <span class="muted-inline">Source: EA, NRW &amp; SEPA annual returns (<span class="tier-tag">Reported</span>)</span>
+                  <span class="muted-inline">Source: ${escapeHtml(chartSource)} (${tierTag("Reported")})</span>
                   <div class="chart-actions-btns">
                     <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
                     <button type="button" class="btn-ghost btn-xs" id="entity-chart-png">Download PNG</button>
@@ -285,11 +347,11 @@ export function renderPlacesView(opts: {
                 </div>
                 <div id="${tableId}" class="chart-data-panel hidden">
                   <table class="data-table">
-                    <thead><tr><th>Year</th><th class="num">Monitors</th><th class="num">Spills</th><th class="num">Total (h)</th><th class="num">Hours / monitor</th></tr></thead>
+                    <thead><tr><th>Year</th><th class="num">Monitors</th><th class="num">Spills</th><th class="num">Total (h)</th><th class="num">Hours / monitor</th><th class="num">UK rainfall (% of average)</th></tr></thead>
                     <tbody>${selected.years
                       .map(
-                        (y) =>
-                          `<tr><td>${y.year}</td><td class="num">${y.assets.toLocaleString()}</td><td class="num">${y.spills.toLocaleString()}</td><td class="num">${y.hours.toLocaleString()}</td><td class="num">${y.hours_per_monitor.toLocaleString()}</td></tr>`
+                        (y, i) =>
+                          `<tr><td>${y.year}</td><td class="num">${y.assets.toLocaleString()}</td><td class="num">${y.spills.toLocaleString()}</td><td class="num">${y.hours.toLocaleString()}</td><td class="num">${y.hours_per_monitor.toLocaleString()}</td><td class="num">${rainDiffs[i] === null ? "&mdash;" : (100 + rainDiffs[i]).toFixed(1)}</td></tr>`
                       )
                       .join("")}</tbody>
                   </table>
@@ -326,8 +388,14 @@ export function renderPlacesView(opts: {
         downloadOutfallsCsv(`${selected.slug}-monitors.csv`, entityOutfalls);
       });
 
+      const upstreamTable = document.getElementById("entity-upstream-table");
+      if (upstreamTable && upstreamKind) {
+        renderUpstreamTable(upstreamTable, upstreamKind, upstreamRows, onInspectOutfall);
+      }
+      wireUpstreamLinks(root, onInspectOutfall);
+
       const chartEl = document.getElementById("entity-yoy-chart");
-      if (chartEl) wireChartInteractivity(chartEl);
+      if (chartEl && chartData.length) mountBarChart(chartEl, chartOpts);
 
       document.getElementById("entity-back-btn")?.addEventListener("click", () => {
         state = { ...state, slug: undefined };
@@ -363,22 +431,20 @@ export function renderPlacesView(opts: {
         );
       });
       document.getElementById("entity-chart-png")?.addEventListener("click", () => {
-        if (chartEl) {
-          void downloadSvgChartAsPng(chartEl, {
-            title: chartTitle,
-            subtitle: `${KIND_SINGULAR[selected.kind]} · ${selected.assets.toLocaleString()} monitors`,
-            source: "EA, NRW & SEPA annual returns",
-            tier: "Reported",
-            buildDateIso: bundle.generated_at_utc,
-            filename: `${selected.kind}-${selected.slug}-trend`,
-          });
-        }
+        void downloadSvgChartAsPng(barChartForDownload(chartOpts), {
+          title: chartTitle,
+          subtitle: `${KIND_SINGULAR[selected.kind]} · ${selected.assets.toLocaleString()} monitors`,
+          source: chartSource,
+          tier: "Reported",
+          buildDateIso: bundle.generated_at_utc,
+          filename: `${selected.kind}-${selected.slug}-trend`,
+        });
       });
       document.getElementById("entity-chart-cite")?.addEventListener("click", (ev) => {
         void copyCitation(
           {
             title: chartTitle,
-            source: "EA, NRW & SEPA annual returns",
+            source: chartSource,
             tier: "Reported",
             buildDateIso: bundle.generated_at_utc,
           },
@@ -494,6 +560,11 @@ export function renderPlacesView(opts: {
           </p>`
         : "";
 
+    const riverNote =
+      state.kind === "river"
+        ? `<p class="footnote" style="margin:0.5rem 0 0">Names that separate rivers share, such as River Avon, have no page yet. The live map finds them by name.</p>`
+        : "";
+
     const emptyHint =
       state.kind === "aonb" || state.kind === "senedd"
         ? `No ${KIND_LABELS[state.kind]} boundaries are loaded yet. Run \`uv run csodata sync-boundaries\` then \`uv run csodata export-web\` to populate this view.`
@@ -520,6 +591,7 @@ export function renderPlacesView(opts: {
         </div>
         <div id="places-index-table"></div>
         ${smallNote}
+        ${riverNote}
         ${supersededNote}
       </div>
     `;
@@ -551,7 +623,9 @@ export function renderPlacesView(opts: {
     });
 
     renderSortableTable<EntitySummary>(document.getElementById("places-index-table")!, {
-      rows: filtered.slice(0, 250),
+      rows: filtered,
+      limit: 250,
+      limitNoun: KIND_LABELS[state.kind].toLowerCase(),
       initialSort: { key: "hours_per_monitor", dir: "desc" },
       emptyMessage: emptyHint,
       onRowClick: (e) => {

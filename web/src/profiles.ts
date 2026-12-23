@@ -4,7 +4,8 @@
 // (docs/design/ux-review-2026-12-21.md, finding 1). The status summary is
 // shared with the map popup so the two never say different things.
 
-import { renderBarChartSvg, wireChartInteractivity } from "./charts";
+import { mountBarChart } from "./charts";
+import { limitsCardHtml, rainNoteHtml, ukRainDiff } from "./context";
 import { copyCitation, downloadCsv } from "./exportUtils";
 import {
   COMPANY_LABELS,
@@ -18,7 +19,9 @@ import {
   formatElapsedBetween,
   formatRelativeAge,
   formatUkDateTime,
+  leadsToNote,
   ledgerCoverage,
+  tierTag,
 } from "./format";
 import { explainBtn } from "./popover";
 import { loadRevisions, monitorRevisionsHtml } from "./revisions";
@@ -31,7 +34,15 @@ import type {
   OutfallHistoryEntry,
   OutfallProps,
   SummaryStats,
+  UkAnnualRainfallYear,
 } from "./types";
+import {
+  renderUpstreamTable,
+  upstreamCardHtml,
+  upstreamLineHtml,
+  wireUpstreamLinks,
+  type UpstreamRow,
+} from "./upstream";
 
 /** Polls run every 15 minutes; beyond an hour a "live" duration would mislead. */
 export const STALE_OBSERVATION_MS = 60 * 60 * 1000;
@@ -118,6 +129,12 @@ function minutesAsHours(mins: number | null | undefined): string {
   return mins === null || mins === undefined ? "&mdash;" : `${(mins / 60).toFixed(1)} h`;
 }
 
+/** The table equivalent of the chart's rainfall strip. */
+function rainPct(rows: UkAnnualRainfallYear[] | undefined, year: number): string {
+  const diff = ukRainDiff(rows, year);
+  return diff === null ? "&mdash;" : (100 + diff).toFixed(1);
+}
+
 export interface ProfileCallbacks {
   onShowMonitorOnMap: (uid: string) => void;
   onShowCompanyOnMap: (company: string) => void;
@@ -153,9 +170,12 @@ export function renderMonitorProfile(opts: {
   stats: SummaryStats | null;
   observedIso: string | null;
   buildIso: string | null;
+  /** Overflows upstream; null when not on the river network, undefined when the file failed to load. */
+  upstream?: UpstreamRow[] | null;
+  rainfall?: UkAnnualRainfallYear[];
   callbacks: ProfileCallbacks;
 }): void {
-  const { root, props, uid, history, shard, stats, observedIso, buildIso, callbacks: cb } = opts;
+  const { root, props, uid, history, shard, stats, observedIso, buildIso, upstream, rainfall, callbacks: cb } = opts;
   if (!props) {
     root.innerHTML = `<div class="info-card">No monitor with ID <code>${escapeHtml(uid)}</code> is in the current snapshot. It may have been removed from the company feed. <a href="#live">Open the live map</a>.</div>`;
     return;
@@ -177,7 +197,7 @@ export function renderMonitorProfile(opts: {
     props.bw ? `<tr><th>Bathing water</th><td>${placeLinks("beach", props.bw)}</td></tr>` : "",
     props.sf ? `<tr><th>Shellfish water</th><td>${placeLinks("shellfish", props.sf)}</td></tr>` : "",
     !props.bw && !props.sf && props.dbw
-      ? `<tr><th>Feeds bathing or shellfish water ${explainBtn("coastal_upstream_range")}</th><td>${escapeHtml(props.dbw)}${props.dmk !== null && props.dmk !== undefined ? ` <span class="muted-inline">(mouth ${props.dmk.toFixed(1)} km)</span>` : ""}</td></tr>`
+      ? `<tr><th>Leads to bathing or shellfish water ${explainBtn("leads_to_water")}</th><td>${escapeHtml(props.dbw)}${leadsToNote(props.dmk) ? ` <span class="muted-inline">(${leadsToNote(props.dmk)})</span>` : ""}</td></tr>`
       : "",
     props.rn
       ? `<tr><th>River routing ${explainBtn("river_transport_model")}</th><td>${placeLink("river", props.rn)}${props.rk !== null && props.rk !== undefined ? ` <span class="muted-inline">(${props.rk.toFixed(1)} km${props.th !== null && props.th !== undefined ? `, about ${props.th.toFixed(1)} h` : ""} to sea)</span>` : ""}</td></tr>`
@@ -188,18 +208,6 @@ export function renderMonitorProfile(opts: {
 
   // Annual returns: [year, spills, hours, edm_pct]
   const ea = [...(history?.ea ?? [])].sort((a, b) => a[0] - b[0]);
-  const annualChart = ea.length
-    ? renderBarChartSvg({
-        data: ea.map(([y, sp, hr, pct]) => ({
-          label: String(y),
-          value: hr ?? 0,
-          readout: `${y} · ${hours(hr).replace("&mdash;", "no data")}, ${sp ?? "unknown"} counted spills, monitor working ${pct ?? "unknown"}% of the year`,
-        })),
-        color: "var(--accent)",
-        title: "",
-        yUnit: "Hours",
-      })
-    : `<p class="muted-inline">No annual returns are matched to this monitor.</p>`;
   const latestEa = ea[ea.length - 1];
   const historyTitle = latestEa
     ? `${escapeHtml(props.n)} discharged for ${hours(latestEa[2])} in ${latestEa[0]}`
@@ -225,30 +233,37 @@ export function renderMonitorProfile(opts: {
         </div>
       </div>
 
-      <section class="drawer-now drawer-now-${escapeHtml(props.s)} place-now" aria-label="Right now">${nowHtml}</section>
+      <section class="drawer-now drawer-now-${escapeHtml(props.s)} place-now" aria-label="Right now">${nowHtml}
+        <p class="drawer-now-sub upstream-line">${upstream === undefined ? "Upstream could not be loaded. Refresh to try again." : upstreamLineHtml("monitor", upstream)}</p>
+      </section>
 
       <h3 class="profile-section-head">Where it discharges</h3>
       <table class="drawer-table profile-table">${whereRows}</table>
     </div>
 
+    ${upstream?.length ? upstreamCardHtml("monitor", "Upstream overflows", upstream.length, "profile-upstream-table") : ""}
+
+    ${limitsCardHtml()}
+
     <div class="chart-card">
       <div class="card-head">
         <div>
           <h2 class="profile-h2">${historyTitle}</h2>
-          <p class="footnote">Discharge hours by year, ${escapeHtml(reg)} annual returns ${explainBtn("spills_12_24h")}. <span class="tier-tag tier-tag-reported">Reported</span></p>
+          <p class="footnote">Discharge hours by year, ${escapeHtml(reg)} annual returns ${explainBtn("spills_12_24h")}. ${tierTag("Reported")}</p>
         </div>
       </div>
-      <div id="profile-annual-chart">${annualChart}</div>
+      <div id="profile-annual-chart">${ea.length ? "" : `<p class="muted-inline">No annual returns are matched to this monitor.</p>`}</div>
+      ${rainNoteHtml(rainfall, ea.map(([y]) => y))}
       <div id="profile-annual-table"></div>
     </div>
 
     <div class="table-card">
       <div class="card-head">
         <h2 class="profile-h2">Recorded events in the polling history</h2>
-        <span class="card-hint"><span class="tier-tag">Derived</span> Reconstructed from 15-minute polls</span>
+        <span class="card-hint">${tierTag("Derived")} Reconstructed from 15-minute polls</span>
       </div>
       <div id="profile-events-table"></div>
-      <h3 class="profile-section-head">Revised times ${explainBtn("timestamp_revisions")} <span class="tier-tag">Derived</span></h3>
+      <h3 class="profile-section-head">Revised times ${explainBtn("timestamp_revisions")} ${tierTag("Derived")}</h3>
       <div id="profile-revisions"><p class="muted-inline">Loading revised times&hellip;</p></div>
     </div>
 
@@ -268,9 +283,9 @@ export function renderMonitorProfile(opts: {
     <div class="table-card">
       <div class="card-head"><h2 class="profile-h2">Method and data</h2></div>
       <table class="drawer-table profile-table">
-        <tr><th>Permit ${explainBtn("dwf_consent")}</th><td>${escapeHtml(props.p ?? "Not matched")}${props.dwf ? ` <span class="tier-tag tier-tag-reported">Reported</span> <span class="muted-inline">DWF ${props.dwf.toLocaleString()} m&sup3;/d</span>` : ""}</td></tr>
+        <tr><th>Permit ${explainBtn("dwf_consent")}</th><td>${escapeHtml(props.p ?? "Not matched")}${props.dwf ? ` ${tierTag("Reported")} <span class="muted-inline">DWF ${props.dwf.toLocaleString()} m&sup3;/d</span>` : ""}</td></tr>
         ${props.at ? `<tr><th>Asset type</th><td>${escapeHtml(props.at)}</td></tr>` : ""}
-        ${props.cdm !== undefined && props.cdm !== null && props.cdm > 500 ? `<tr><th>Distance from permit location ${explainBtn("consent_coord_discrepancy")}</th><td><span class="tier-tag">Derived</span> ${Math.round(props.cdm).toLocaleString()} m from permit grid reference</td></tr>` : ""}
+        ${props.cdm !== undefined && props.cdm !== null && props.cdm > 500 ? `<tr><th>Distance from permit location ${explainBtn("consent_coord_discrepancy")}</th><td>${tierTag("Derived")} ${Math.round(props.cdm).toLocaleString()} m from permit grid reference</td></tr>` : ""}
         <tr><th>Status since</th><td>${escapeHtml(formatUkDateTime(props.ss))}</td></tr>
         <tr><th>Polling history</th><td>${shard?.ledger_start_utc ? `${escapeHtml(formatUkDateTime(shard.ledger_start_utc))} to ${escapeHtml(formatUkDateTime(shard.ledger_end_utc))}` : "&mdash;"}</td></tr>
       </table>
@@ -282,8 +297,24 @@ export function renderMonitorProfile(opts: {
     </div>
   `;
 
+  const upstreamTable = document.getElementById("profile-upstream-table");
+  if (upstreamTable && upstream) renderUpstreamTable(upstreamTable, "monitor", upstream, cb.onOpenMonitor);
+  wireUpstreamLinks(root, cb.onOpenMonitor);
+
   const chartEl = document.getElementById("profile-annual-chart");
-  if (chartEl && ea.length) wireChartInteractivity(chartEl);
+  if (chartEl && ea.length) {
+    mountBarChart(chartEl, {
+      data: ea.map(([y, sp, hr, pct]) => ({
+        label: String(y),
+        value: hr ?? 0,
+        readout: `${y} · ${hours(hr).replace("&mdash;", "no data")}, ${sp ?? "unknown"} counted spills, monitor working ${pct ?? "unknown"}% of the year`,
+      })),
+      color: "var(--accent)",
+      label: `${props.n}: discharge hours by year`,
+      yUnit: "Hours",
+      rainDiffs: ea.map(([y]) => ukRainDiff(rainfall, y)),
+    });
+  }
 
   const annualTable = document.getElementById("profile-annual-table");
   if (annualTable && ea.length) {
@@ -295,6 +326,7 @@ export function renderMonitorProfile(opts: {
         { key: "spills", label: "Counted spills", align: "right", explainKey: "spills_12_24h", sortValue: (r) => r[1] ?? -1, render: (r) => (r[1] ?? "&mdash;").toLocaleString() },
         { key: "hours", label: "Hours", align: "right", sortValue: (r) => r[2] ?? -1, render: (r) => hours(r[2]) },
         { key: "edm", label: "Monitor working (%)", align: "right", sortValue: (r) => r[3] ?? -1, render: (r) => (r[3] === null ? "&mdash;" : `${r[3]}%`) },
+        { key: "rain", label: "UK rainfall (% of average)", align: "right", sortValue: (r) => ukRainDiff(rainfall, r[0]) ?? -100, render: (r) => rainPct(rainfall, r[0]) },
       ],
     });
   }
@@ -418,18 +450,6 @@ export function renderCompanyProfile(opts: {
     "Not discharging does not mean the water is safe.",
   ].filter(Boolean);
 
-  const chart = years.length
-    ? renderBarChartSvg({
-        data: years.map((r) => ({
-          label: String(r.year),
-          value: Math.round(perMon(r) * 10) / 10,
-          readout: `${r.year} · ${perMon(r).toFixed(1)} h per monitor across ${r.assets.toLocaleString()} monitors (${r.total_hours.toLocaleString()} h in total)`,
-        })),
-        color: "var(--accent)",
-        title: "",
-        yUnit: "Hours / monitor",
-      })
-    : `<p class="muted-inline">No annual returns are matched to this company.</p>`;
   const histTitle = latest
     ? `${escapeHtml(label)} monitors discharged for ${perMon(latest).toFixed(1)} h each on average in ${latest.year}`
     : "Annual returns";
@@ -443,15 +463,15 @@ export function renderCompanyProfile(opts: {
           <p class="footnote profile-sub">Water company &middot; regulator ${escapeHtml(reg)} &middot; ${row.total.toLocaleString()} monitored storm overflows</p>
         </div>
         <div class="trends-controls">
-          <button type="button" class="btn-primary btn-sm" id="profile-show-map">Show on live map</button>
-          <button type="button" class="btn-ghost btn-sm" id="profile-copy-link">Copy link</button>
-          <button type="button" class="btn-ghost btn-sm" id="profile-copy-cite">Copy citation</button>
+          <button type="button" class="btn-primary btn-sm" id="company-show-map">Show on live map</button>
+          <button type="button" class="btn-ghost btn-sm" id="company-copy-link">Copy link</button>
+          <button type="button" class="btn-ghost btn-sm" id="company-copy-cite">Copy citation</button>
         </div>
       </div>
       <section class="drawer-now drawer-now-${tone} place-now" aria-label="Right now">
         <p class="drawer-now-lead">${row.discharging.toLocaleString()} of ${row.total.toLocaleString()} monitors discharging</p>
         <p class="drawer-now-sub">${escapeHtml(nowParts.join(" "))}
-          ${observedIso ? `<span class="place-now-when"><span class="tier-tag">Observed</span> At the latest observation, ${escapeHtml(formatUkDateTime(observedIso))} (${escapeHtml(formatRelativeAge(observedIso))}).</span>` : ""}
+          ${observedIso ? `<span class="place-now-when">${tierTag("Observed")} At the latest observation, ${escapeHtml(formatUkDateTime(observedIso))} (${escapeHtml(formatRelativeAge(observedIso))}).</span>` : ""}
         </p>
       </section>
     </div>
@@ -460,10 +480,11 @@ export function renderCompanyProfile(opts: {
       <div class="card-head">
         <div>
           <h2 class="profile-h2">${histTitle}</h2>
-          <p class="footnote">Spill hours per monitor, ${escapeHtml(reg)} annual returns. Per monitor because the number of monitors changes between years. <span class="tier-tag tier-tag-reported">Reported</span></p>
+          <p class="footnote">Spill hours per monitor, ${escapeHtml(reg)} annual returns. Per monitor because the number of monitors changes between years. ${tierTag("Reported")}</p>
         </div>
       </div>
-      <div id="profile-company-chart">${chart}</div>
+      <div id="profile-company-chart">${years.length ? "" : `<p class="muted-inline">No annual returns are matched to this company.</p>`}</div>
+      ${rainNoteHtml(trends?.uk_rainfall_by_year, years.map((r) => r.year))}
       <div id="profile-company-years"></div>
     </div>
 
@@ -482,7 +503,7 @@ export function renderCompanyProfile(opts: {
       <table class="drawer-table profile-table">
         <tr><th>Offline now</th><td>${row.offline.toLocaleString()} of ${row.total.toLocaleString()} monitors</td></tr>
         <tr><th>Offline after a spill ${explainBtn("potential_pollution_hours")}</th><td>${ledger.sufficient ? hours(row.potential_pollution_hours ?? 0) : `<span class="muted-inline">Not enough data yet. ${escapeHtml(ledger.reason)}</span>`}</td></tr>
-        <tr><th>Average time monitors were working, ${latest?.year ?? "latest year"}</th><td>${latest?.mean_edm_pct !== null && latest?.mean_edm_pct !== undefined ? `${latest.mean_edm_pct}%` : "&mdash;"} <span class="tier-tag tier-tag-reported">Reported</span></td></tr>
+        <tr><th>Average time monitors were working, ${latest?.year ?? "latest year"}</th><td>${latest?.mean_edm_pct !== null && latest?.mean_edm_pct !== undefined ? `${latest.mean_edm_pct}%` : "&mdash;"} ${tierTag("Reported")}</td></tr>
         <tr><th>Latest observation</th><td>${escapeHtml(formatUkDateTime(row.last_observed_utc))}</td></tr>
       </table>
     </div>
@@ -495,7 +516,19 @@ export function renderCompanyProfile(opts: {
   `;
 
   const chartEl = document.getElementById("profile-company-chart");
-  if (chartEl && years.length) wireChartInteractivity(chartEl);
+  if (chartEl && years.length) {
+    mountBarChart(chartEl, {
+      data: years.map((r) => ({
+        label: String(r.year),
+        value: Math.round(perMon(r) * 10) / 10,
+        readout: `${r.year} · ${perMon(r).toFixed(1)} h per monitor across ${r.assets.toLocaleString()} monitors (${r.total_hours.toLocaleString()} h in total)`,
+      })),
+      color: "var(--accent)",
+      label: `${label}: spill hours per monitor by year`,
+      yUnit: "Hours / monitor",
+      rainDiffs: years.map((r) => ukRainDiff(trends?.uk_rainfall_by_year, r.year)),
+    });
+  }
 
   const yearsEl = document.getElementById("profile-company-years");
   if (yearsEl && years.length) {
@@ -508,6 +541,7 @@ export function renderCompanyProfile(opts: {
         { key: "per", label: "Hours / monitor", align: "right", sortValue: (r) => perMon(r), render: (r) => perMon(r).toFixed(1) },
         { key: "hours", label: "Total hours", align: "right", sortValue: (r) => r.total_hours, render: (r) => r.total_hours.toLocaleString() },
         { key: "edm", label: "Monitor working (%)", align: "right", sortValue: (r) => r.mean_edm_pct ?? -1, render: (r) => (r.mean_edm_pct === null ? "&mdash;" : `${r.mean_edm_pct}%`) },
+        { key: "rain", label: "UK rainfall (% of average)", align: "right", sortValue: (r) => ukRainDiff(trends?.uk_rainfall_by_year, r.year) ?? -100, render: (r) => rainPct(trends?.uk_rainfall_by_year, r.year) },
       ],
     });
   }
@@ -550,10 +584,10 @@ export function renderCompanyProfile(opts: {
   }
 
   wirePlaceLinks(root, cb);
-  document.getElementById("profile-show-map")?.addEventListener("click", () => cb.onShowCompanyOnMap(company));
-  const linkBtn = document.getElementById("profile-copy-link") as HTMLButtonElement | null;
+  document.getElementById("company-show-map")?.addEventListener("click", () => cb.onShowCompanyOnMap(company));
+  const linkBtn = document.getElementById("company-copy-link") as HTMLButtonElement | null;
   linkBtn?.addEventListener("click", () => cb.onCopyLink(linkBtn));
-  const citeBtn = document.getElementById("profile-copy-cite") as HTMLButtonElement | null;
+  const citeBtn = document.getElementById("company-copy-cite") as HTMLButtonElement | null;
   citeBtn?.addEventListener("click", () => {
     void copyCitation(
       {

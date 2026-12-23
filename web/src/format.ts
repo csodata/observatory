@@ -25,11 +25,19 @@ export const STATUS_META: Record<
 };
 
 export const WEATHER_LABELS: Record<string, string> = {
-  dry_day: "Dry-Day",
+  dry_day: "Dry day",
   storm: "Storm",
-  low_rain: "Low Rain",
-  infiltration_tail: "Infiltration Tail",
+  low_rain: "Low rain",
+  infiltration_tail: "Infiltration tail",
   unknown: "Unmatched",
+};
+
+export const WEATHER_COLORS: Record<string, string> = {
+  storm: "var(--wx-storm)",
+  low_rain: "var(--wx-low-rain)",
+  dry_day: "var(--wx-dry)",
+  infiltration_tail: "var(--wx-tail)",
+  unknown: "var(--wx-unmatched)",
 };
 
 export const SECTOR_LABELS: Record<string, string> = {
@@ -147,6 +155,20 @@ export const SENSOR_TYPE_COLORS: Record<string, string> = {
   other: "var(--cat-slate-light)",
 };
 
+/** "14% above average", "9% below average" or "average", to a whole %. */
+export function formatRainDiff(diff: number): string {
+  const n = Math.round(Math.abs(diff));
+  return n === 0 ? "average" : `${n}% ${diff > 0 ? "above" : "below"} average`;
+}
+
+export type EvidenceTier = "Observed" | "Derived" | "Reported" | "Modelled";
+
+/** The evidence tag beside a figure (docs/design/design-language.md, Evidence tiers). */
+export function tierTag(tier: EvidenceTier): string {
+  if (tier === "Modelled") return `<span class="tier-tag tier-tag-model">Model estimate</span>`;
+  return `<span class="tier-tag${tier === "Derived" ? " tier-tag-derived" : ""}">${tier}</span>`;
+}
+
 export function escapeHtml(value: unknown): string {
   const s = value === null || value === undefined ? "" : String(value);
   return s
@@ -179,6 +201,15 @@ export function formatUkDateTime(iso: string | null | undefined): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return escapeHtml(iso);
   return ukDateTimeFmt.format(d);
+}
+
+/**
+ * How a river leads to the designated water named beside it (`dbw`, `dmk`).
+ * 0 means the river passes an overflow recorded against that water.
+ */
+export function leadsToNote(dmk: number | null | undefined): string {
+  if (dmk === null || dmk === undefined) return "";
+  return dmk === 0 ? "reached by its river" : `${dmk.toFixed(1)} km from the river mouth`;
 }
 
 export function formatDurationMs(ms: number): string {

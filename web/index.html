@@ -530,6 +530,7 @@
                   </div>
                   <div class="legend-ramp-bar" aria-hidden="true"></div>
                   <div class="legend-ramp-labels"><span>Low</span><span>Relative CSO-hour index</span><span>High</span></div>
+                  <p class="legend-note">Unshaded water is below the range drawn or outside the model. It does not mean clean.</p>
                   <div class="key-row">
                     <label><input type="checkbox" id="toggle-cumulative" /><span>Cumulative over the window</span></label>
                     <button type="button" class="explain-btn" data-explain-key="cumulative_dose" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain cumulative dose">i</button>
@@ -708,8 +709,8 @@
           <p>
             <code>csodata v2</code> replaces the 2023 single-company scraper with an immutable,
             bitemporal Python + DuckDB + Parquet lakehouse covering all 11 UK water companies,
-            environmental telemetry (EA 15-min rainfall, NTSLF tide gauges, EA Bathing Water Quality,
-            Open-Meteo ERA5), and automated sensor-fault auditing.
+            environmental data (Open-Meteo modelled rainfall, Met Office radar, EA river flow gauges, NTSLF tide
+            gauges, EA Bathing Water Quality), and automated sensor-fault auditing.
           </p>
           <div class="card-grid">
             <article class="info-card" id="method-bitemporal">
@@ -828,7 +829,8 @@
                 values in the file are not smoothed or faded. Multi-year UK trends are paired with
                 the official Met Office HadUK-Grid annual UK rainfall series expressed as a
                 percentage of the 1991&ndash;2020 30-year baseline (OGL v3), so drier years such as
-                2025 are not misread as infrastructure improvement.
+                2025 are not misread as infrastructure improvement. Monitor, place and company pages
+                show the same series under their annual chart.
               </p>
             </article>
             <article class="info-card" id="method-protected-waters">
