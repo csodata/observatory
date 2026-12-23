@@ -397,7 +397,7 @@ export const GLOSSARY = {
   map_mode: {
     title: "Monitors or spread estimate",
     summary:
-      "The map shows one kind of evidence at a time. Monitors (observed) shows what each storm overflow monitor last reported. Spread estimate (model) adds the river and coastal model, with a timeline of the last 72 hours or up to 8 days.",
+      "The map shows one kind of evidence at a time. Monitors (observed) shows what each storm overflow monitor last reported. Spread estimate (model) adds the river and coastal model, with a timeline of up to 8 days, or the last 72 hours.",
     formula:
       "Observed: latest company feed status per monitor. Model: river load and coastal plume field from the transport model, driven by reported discharge durations (Model estimate).",
     caveat:

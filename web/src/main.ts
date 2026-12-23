@@ -2968,7 +2968,10 @@ async function boot(): Promise<void> {
   let showTimelineRain = initialRoute.live.showTimelineRain;
   currentTracerMode = initialRoute.live.tracerMode;
   let cumulativeMode = initialRoute.live.cumulative;
-  let longTimeline = initialRoute.live.longTimeline;
+  /** The reader's choice, which links carry. */
+  let wantLongTimeline = initialRoute.live.longTimeline;
+  /** What is on screen: false until the earlier hours arrive, or if they cannot be loaded. */
+  let longTimeline = false;
   let clusterEnabled = initialRoute.live.clusterEnabled;
   let clusterRadius = initialRoute.live.clusterRadius;
   let clusterMaxZoom = initialRoute.live.clusterMaxZoom;
@@ -3007,7 +3010,7 @@ async function boot(): Promise<void> {
     showTimelineRain,
     tracerMode: currentTracerMode,
     cumulative: cumulativeMode,
-    longTimeline,
+    longTimeline: wantLongTimeline,
     timestamp: loadedTimeline
       ? currentTracerMode !== "annual_2025" && currentFrameIdx < loadedTimeline.timestamps.length - 1
         ? loadedTimeline.timestamps[currentFrameIdx]
@@ -4041,6 +4044,8 @@ async function boot(): Promise<void> {
       scheduleUrlSync(false);
     });
 
+    /** Change the hours on the timeline. Resolves once they are shown, or could not be. */
+    let setTimelineSpan: ((long: boolean, at?: string) => Promise<void>) | null = null;
     const syncTransport = () => {
       map.setTransportState({
         ...effectiveModelLayers(),
@@ -4077,6 +4082,9 @@ async function boot(): Promise<void> {
       mapMode = next;
       syncMapModeUi();
       syncTransport();
+      if (mapMode === "model" && wantLongTimeline && !longTimeline) {
+        void setTimelineSpan?.(true, loadedTimeline?.timestamps[currentFrameIdx]);
+      }
       scheduleUrlSync(true);
     };
     setMapModeFn = setMapMode;
@@ -4297,8 +4305,6 @@ async function boot(): Promise<void> {
     }
 
     let syncScrubberFromRoute: ((syncUrl?: boolean) => void) | null = null;
-    /** Change the hours on the timeline. Resolves once they are shown, or could not be. */
-    let setTimelineSpan: ((long: boolean, at?: string) => Promise<void>) | null = null;
 
     applyLiveRouteFn = (live) => {
       activeCompany =
@@ -4331,11 +4337,11 @@ async function boot(): Promise<void> {
       clusterRadius = live.clusterRadius;
       clusterMaxZoom = live.clusterMaxZoom;
       pendingTimelineTs = live.timestamp;
+      wantLongTimeline = live.longTimeline;
       if (setTimelineSpan) {
-        void setTimelineSpan(live.longTimeline, pendingTimelineTs);
+        const long = wantLongTimeline && (mapMode === "model" || longTimeline);
+        void setTimelineSpan(long, pendingTimelineTs);
         pendingTimelineTs = undefined;
-      } else {
-        longTimeline = live.longTimeline;
       }
 
       syncAllLiveUi();
@@ -4642,6 +4648,7 @@ async function boot(): Promise<void> {
             // A link can also name an hour that only the longer timeline has.
             const older = at !== undefined && Date.parse(at) < Date.parse(timeline.timestamps[0]);
             const want = (long || older) && Boolean(earliestIso);
+            const startIdx = currentFrameIdx;
             stopPlay(false);
             if (spanSel) spanSel.value = want ? "long" : "recent";
             if (want && !earlierHours) {
@@ -4655,6 +4662,8 @@ async function boot(): Promise<void> {
               earlierHours = loaded;
               if (!loaded) earlierRequest = null; // try again next time they are asked for
               if (request !== spanRequest) return; // the reader has chosen again since
+              // Keep the hour of a reader who moved the slider while these loaded.
+              if (currentFrameIdx !== startIdx) at = stamps()[currentFrameIdx];
             }
             const shown = want && earlierHours !== null && showSpan(true, at);
             if (!shown) showSpan(false, at);
@@ -4669,6 +4678,7 @@ async function boot(): Promise<void> {
           };
           spanSel?.addEventListener("change", () => {
             const long = spanSel.value === "long";
+            wantLongTimeline = long;
             // Keep the hour on screen when both timelines have it.
             const at = stamps()[currentFrameIdx];
             void setTimelineSpan?.(long, long || timeline.timestamps.includes(at) ? at : undefined).then(
@@ -4680,8 +4690,9 @@ async function boot(): Promise<void> {
           syncScrubber(false);
           const asked = pendingTimelineTs;
           pendingTimelineTs = undefined;
-          if (longTimeline || asked) {
-            void setTimelineSpan(longTimeline, asked).then(() => scheduleUrlSync(true));
+          const long = wantLongTimeline && mapMode === "model";
+          if (long || asked) {
+            void setTimelineSpan(long, asked).then(() => scheduleUrlSync(true));
           }
         }
       }
