@@ -20,6 +20,9 @@ export interface SortableTableOptions<T> {
   isRowActive?: (row: T) => boolean;
   rowTitle?: (row: T) => string;
   emptyMessage?: string;
+  /** Show only the first rows, in the current sort order, until the reader asks for the rest. */
+  limit?: number;
+  limitNoun?: string;
 }
 
 export function renderSortableTable<T>(
@@ -28,11 +31,12 @@ export function renderSortableTable<T>(
 ): void {
   let sortKey = opts.initialSort?.key ?? null;
   let sortDir: "asc" | "desc" = opts.initialSort?.dir ?? "desc";
+  let showAll = false;
 
   const draw = () => {
     const colByKey = new Map(opts.columns.map((c) => [c.key, c]));
     const activeCol = sortKey ? colByKey.get(sortKey) : undefined;
-    const sortedRows = [...opts.rows];
+    let sortedRows = [...opts.rows];
 
     if (activeCol?.sortValue) {
       const getter = activeCol.sortValue;
@@ -48,6 +52,8 @@ export function renderSortableTable<T>(
         return sortDir === "asc" ? cmp : -cmp;
       });
     }
+    const hiddenRows = opts.limit && !showAll ? Math.max(0, sortedRows.length - opts.limit) : 0;
+    if (hiddenRows) sortedRows = sortedRows.slice(0, opts.limit);
 
     const headCells = opts.columns
       .map((col) => {
@@ -106,7 +112,19 @@ export function renderSortableTable<T>(
           <tbody>${bodyRows}</tbody>
         </table>
       </div>
+      ${
+        hiddenRows
+          ? `<button type="button" class="btn-ghost btn-sm table-show-all">Show all ${opts.rows.length.toLocaleString()} ${escapeHtml(opts.limitNoun ?? "rows")}</button>`
+          : ""
+      }
     `;
+
+    container.querySelector<HTMLButtonElement>(".table-show-all")?.addEventListener("click", () => {
+      showAll = true;
+      draw();
+      // The button has gone, so move focus to the first row it revealed.
+      container.querySelectorAll<HTMLElement>("tbody tr")[opts.limit ?? 0]?.focus();
+    });
 
     container.querySelectorAll<HTMLButtonElement>(".sort-btn").forEach((btn) => {
       btn.addEventListener("click", () => {

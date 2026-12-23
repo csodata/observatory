@@ -469,3 +469,49 @@ def test_designated_water_label_follows_the_river_not_the_basin(tmp_path: Path) 
         got = _labels(store)
         assert got["st:burton"] == (None, None)
         assert got["yw:above_town"] == (lido, 0.0)
+
+
+def test_river_paths_list_everything_upstream_as_one_run(tmp_path: Path) -> None:
+    from csodata.export.river_paths import build_river_paths
+
+    with _humber_store(tmp_path) as store:
+        store.conn.execute("UPDATE river_nodes SET lon = 0.1, lat = 53.55")
+        paths = build_river_paths(store)
+        at = {uid: i for i, uid in enumerate(paths["monitors"])}
+
+        # Every monitor is listed before those upstream of it, and rivers before their tributaries.
+        assert all(below < i for i, below in enumerate(paths["next"]))
+        assert all(into < i for i, (_, into) in enumerate(paths["rivers"]))
+
+        def upstream(uid: str) -> set[str]:
+            size = [1] * len(at)
+            for i in range(len(at) - 1, -1, -1):
+                if paths["next"][i] >= 0:
+                    size[paths["next"][i]] += size[i]
+            i = at[uid]
+            return set(paths["monitors"][i + 1 : i + size[i]])
+
+        assert upstream("yw:same_reach_below") == {"yw:town", "yw:same_reach_above", "yw:above_town"}
+        assert upstream("yw:town") == {"yw:same_reach_above", "yw:above_town"}
+        assert upstream("yw:above_town") == set()
+        # The Trent joins below every Nidd overflow, so neither is upstream of the other.
+        assert upstream("st:burton") == set()
+        assert paths["next"][at["st:burton"]] == paths["next"][at["yw:same_reach_below"]] == -1
+        # Overflows on the coast are not on a river.
+        assert "aw:beach" not in at
+
+        def flows_through(uid: str) -> list[str]:
+            out, r = [], paths["river"][at[uid]]
+            while r >= 0:
+                name, r = paths["rivers"][r]
+                out.append(paths["names"][name])
+            return out
+
+        assert flows_through("yw:town") == ["River Nidd", "River Ouse", "River Humber"]
+        assert flows_through("st:burton") == ["River Trent", "River Humber"]
+        assert paths["mouths"] == [[0.1, 53.55]]
+        assert set(paths["mouth"]) == {0}
+
+        only = build_river_paths(store, monitors=["yw:above_town", "yw:town"])
+        assert only["monitors"] == ["yw:town", "yw:above_town"]
+        assert only["next"] == [-1, 0]

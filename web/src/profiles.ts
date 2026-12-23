@@ -33,6 +33,13 @@ import type {
   OutfallProps,
   SummaryStats,
 } from "./types";
+import {
+  renderUpstreamTable,
+  upstreamCardHtml,
+  upstreamLineHtml,
+  wireUpstreamLinks,
+  type UpstreamRow,
+} from "./upstream";
 
 /** Polls run every 15 minutes; beyond an hour a "live" duration would mislead. */
 export const STALE_OBSERVATION_MS = 60 * 60 * 1000;
@@ -154,9 +161,11 @@ export function renderMonitorProfile(opts: {
   stats: SummaryStats | null;
   observedIso: string | null;
   buildIso: string | null;
+  /** Overflows upstream; null when not on the river network, undefined when the file failed to load. */
+  upstream?: UpstreamRow[] | null;
   callbacks: ProfileCallbacks;
 }): void {
-  const { root, props, uid, history, shard, stats, observedIso, buildIso, callbacks: cb } = opts;
+  const { root, props, uid, history, shard, stats, observedIso, buildIso, upstream, callbacks: cb } = opts;
   if (!props) {
     root.innerHTML = `<div class="info-card">No monitor with ID <code>${escapeHtml(uid)}</code> is in the current snapshot. It may have been removed from the company feed. <a href="#live">Open the live map</a>.</div>`;
     return;
@@ -226,11 +235,15 @@ export function renderMonitorProfile(opts: {
         </div>
       </div>
 
-      <section class="drawer-now drawer-now-${escapeHtml(props.s)} place-now" aria-label="Right now">${nowHtml}</section>
+      <section class="drawer-now drawer-now-${escapeHtml(props.s)} place-now" aria-label="Right now">${nowHtml}
+        <p class="drawer-now-sub upstream-line">${upstream === undefined ? "Upstream could not be loaded. Refresh to try again." : upstreamLineHtml("monitor", upstream)}</p>
+      </section>
 
       <h3 class="profile-section-head">Where it discharges</h3>
       <table class="drawer-table profile-table">${whereRows}</table>
     </div>
+
+    ${upstream?.length ? upstreamCardHtml("Upstream overflows", upstream.length, "profile-upstream-table") : ""}
 
     <div class="chart-card">
       <div class="card-head">
@@ -282,6 +295,10 @@ export function renderMonitorProfile(opts: {
       </div>
     </div>
   `;
+
+  const upstreamTable = document.getElementById("profile-upstream-table");
+  if (upstreamTable && upstream) renderUpstreamTable(upstreamTable, "monitor", upstream, cb.onOpenMonitor);
+  wireUpstreamLinks(root, cb.onOpenMonitor);
 
   const chartEl = document.getElementById("profile-annual-chart");
   if (chartEl && ea.length) wireChartInteractivity(chartEl);

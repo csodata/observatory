@@ -90,6 +90,16 @@ export const GLOSSARY = {
       "Also filters the Rivers map layer so only the feeding reaches within your chosen range are shown.",
     methodAnchor: "method-transport",
   },
+  upstream_overflows: {
+    title: "Upstream overflows",
+    summary:
+      "Other monitored overflows whose water flows past this point on its way down the river, with the latest status of each.",
+    formula:
+      "Monitor page: overflows whose path down the river network passes this one. River page: overflows on rivers that flow into it. Bathing or shellfish water page: overflows upstream of one recorded against the water, and all those on rivers that reach the sea within 5 km of one, in a straight line. Distance is measured along the river. Links from river_paths.json (Derived); status from the latest poll (Observed).",
+    caveat:
+      "Counts only overflows that can be placed on the river network, so the true number can be higher. A discharge upstream may not have reached this point, and this does not show what state the water is in.",
+    methodAnchor: "method-transport",
+  },
   leads_to_water: {
     title: "Bathing or shellfish water reached",
     summary:

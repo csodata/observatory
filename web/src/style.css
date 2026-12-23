@@ -2267,6 +2267,18 @@ body {
 .place-now {
   margin: 0.6rem 0 0.8rem;
 }
+/* What is discharging upstream is part of the answer, so it is not muted. */
+.upstream-line {
+  margin-top: 0.4rem;
+  color: var(--text);
+}
+.upstream-line .popover-link {
+  font-size: inherit;
+  text-decoration: underline;
+}
+.table-show-all {
+  margin-top: 0.6rem;
+}
 .place-now .drawer-now-lead {
   font-size: 1.05rem;
 }

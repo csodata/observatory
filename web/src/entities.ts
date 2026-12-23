@@ -16,6 +16,17 @@ import type {
   OutfallFeature,
   OutfallGeoJSON,
 } from "./types";
+import {
+  renderUpstreamTable,
+  upstreamCardHtml,
+  upstreamLineHtml,
+  upstreamOfRiver,
+  upstreamOfWater,
+  wireUpstreamLinks,
+  type UpstreamIndex,
+  type UpstreamKind,
+  type UpstreamRow,
+} from "./upstream";
 
 export interface PlacesViewState {
   kind: EntityKind;
@@ -72,8 +83,15 @@ function matchOutfallsForEntity(
   });
 }
 
+/** Place pages that say what is upstream, and how. */
+const UPSTREAM_KIND: Partial<Record<EntityKind, UpstreamKind>> = {
+  river: "river",
+  beach: "water",
+  shellfish: "water",
+};
+
 /** Plain current-status summary that leads a place page (T1.1, T1.2). */
-function renderPlaceNow(e: EntitySummary, observedAtIso: string | null): string {
+function renderPlaceNow(e: EntitySummary, observedAtIso: string | null, upstreamHtml = ""): string {
   const n = e.assets;
   const monitors = (k: number) => `${k.toLocaleString()} ${k === 1 ? "monitor" : "monitors"}`;
   const tone =
@@ -110,7 +128,9 @@ function renderPlaceNow(e: EntitySummary, observedAtIso: string | null): string 
     : "";
   return `<section class="drawer-now drawer-now-${tone} place-now" aria-label="Right now">
       <p class="drawer-now-lead">${escapeHtml(lead)}</p>
-      <p class="drawer-now-sub">${escapeHtml(parts.join(" "))} ${when}</p>
+      <p class="drawer-now-sub">${escapeHtml(parts.join(" "))}</p>
+      ${upstreamHtml ? `<p class="drawer-now-sub upstream-line">${upstreamHtml}</p>` : ""}
+      ${when ? `<p class="drawer-now-sub">${when}</p>` : ""}
     </section>`;
 }
 
@@ -119,6 +139,8 @@ export function renderPlacesView(opts: {
   bundle: EntityIndexBundle;
   outfalls: OutfallGeoJSON | null;
   outfallsStatus?: "ready" | "loading" | "failed";
+  /** Null when river_paths.json failed to load, undefined while it is loading. */
+  upstreamIndex?: UpstreamIndex | null;
   /** Time of the latest poll, for the "Right now" block. Read at render time. */
   getObservedAtIso?: () => string | null;
   state: PlacesViewState;
@@ -164,6 +186,23 @@ export function renderPlacesView(opts: {
 
     if (selected) {
       const entityOutfalls = matchOutfallsForEntity(selected, outfalls);
+      const upstreamKind = UPSTREAM_KIND[selected.kind];
+      let upstreamRows: UpstreamRow[] = [];
+      let upstreamHtml = "";
+      if (upstreamKind) {
+        if (outfalls && opts.upstreamIndex) {
+          upstreamRows =
+            upstreamKind === "river"
+              ? upstreamOfRiver(opts.upstreamIndex, outfalls, selected.name)
+              : upstreamOfWater(opts.upstreamIndex, outfalls, entityOutfalls);
+          upstreamHtml = upstreamLineHtml(upstreamKind, upstreamRows);
+        } else {
+          upstreamHtml =
+            outfallsStatus === "failed" || opts.upstreamIndex === null
+              ? "Upstream could not be loaded. Refresh to try again."
+              : "Upstream: loading&hellip;";
+        }
+      }
       const isPerMon = state.norm === "per_monitor";
       const externalLinksHtml =
         selected.kind === "constituency"
@@ -229,7 +268,7 @@ export function renderPlacesView(opts: {
             </div>
           </div>
 
-          ${renderPlaceNow(selected, opts.getObservedAtIso?.() ?? null)}
+          ${renderPlaceNow(selected, opts.getObservedAtIso?.() ?? null, upstreamHtml)}
 
           <div class="kpi-strip">
             <div class="kpi">
@@ -249,6 +288,18 @@ export function renderPlacesView(opts: {
             </div>
           </div>
         </div>
+
+        ${
+          upstreamRows.length
+            ? upstreamCardHtml(
+                upstreamKind === "river"
+                  ? `Overflows on rivers that flow into ${selected.name}`
+                  : `Overflows upstream of ${selected.name}`,
+                upstreamRows.length,
+                "entity-upstream-table"
+              )
+            : ""
+        }
 
         <div class="chart-card">
           <div class="card-head">
@@ -325,6 +376,12 @@ export function renderPlacesView(opts: {
       document.getElementById("entity-monitors-csv")?.addEventListener("click", () => {
         downloadOutfallsCsv(`${selected.slug}-monitors.csv`, entityOutfalls);
       });
+
+      const upstreamTable = document.getElementById("entity-upstream-table");
+      if (upstreamTable && upstreamKind) {
+        renderUpstreamTable(upstreamTable, upstreamKind, upstreamRows, onInspectOutfall);
+      }
+      wireUpstreamLinks(root, onInspectOutfall);
 
       const chartEl = document.getElementById("entity-yoy-chart");
       if (chartEl) wireChartInteractivity(chartEl);

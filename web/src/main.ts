@@ -83,6 +83,7 @@ import {
 import { loadRainRadar, type RainRadar } from "./rainRadar";
 import { renderSortableTable } from "./table";
 import { initTheme, onThemeChange } from "./theme";
+import { ensureUpstreamIndex, upstreamOfMonitor, type UpstreamIndex } from "./upstream";
 import type {
   AnomalyReport,
   CoastalScopeConfig,
@@ -153,6 +154,7 @@ let loadedOutfalls: OutfallGeoJSON | null = null;
 let outfallsPromise: Promise<OutfallGeoJSON> | null = null;
 let ensureOutfallsFn: (() => Promise<OutfallGeoJSON>) | null = null;
 let outfallsLoadFailed = false;
+let loadedRiverPaths: UpstreamIndex | null | undefined;
 let loadedProtectedWaters: ProtectedWatersGeoJSON | null = null;
 let rainRadarRequest: Promise<RainRadar | null> | null = null;
 let loadedNotableEvents: NotableEventsBundle | null = null;
@@ -2944,14 +2946,25 @@ async function boot(): Promise<void> {
 
           const mountPlaces = (nextState: PlacesUrlState) => {
             placesState = nextState;
-            if (nextState.slug && !loadedOutfalls && !outfallsLoadFailed) {
-              void ensureOutfallsFn?.()
+            // Rivers and designated waters also need the order of monitors down each river.
+            const needsPaths =
+              loadedRiverPaths === undefined && ["river", "beach", "shellfish"].includes(nextState.kind);
+            if (nextState.slug && ((!loadedOutfalls && !outfallsLoadFailed) || needsPaths)) {
+              void Promise.all([
+                ensureOutfallsFn?.(),
+                needsPaths
+                  ? ensureUpstreamIndex().then((ix) => {
+                      loadedRiverPaths = ix;
+                    })
+                  : undefined,
+              ])
                 .then(() => {
                   if (activeTab === "places" && placesState.slug) mountPlaces(placesState);
                 })
                 .catch((err) => {
                   console.error("Failed to load outfalls for place page:", err);
                   outfallsLoadFailed = true;
+                  loadedRiverPaths ??= null;
                   if (activeTab === "places" && placesState.slug) mountPlaces(placesState);
                 });
             }
@@ -2960,6 +2973,7 @@ async function boot(): Promise<void> {
               bundle,
               outfalls: loadedOutfalls,
               outfallsStatus: loadedOutfalls ? "ready" : outfallsLoadFailed ? "failed" : "loading",
+              upstreamIndex: loadedRiverPaths,
               getObservedAtIso: () =>
                 loadedSummaryStats?.observed_at_utc ?? loadedSummaryStats?.generated_at_utc ?? null,
               state: placesState,
@@ -3262,7 +3276,7 @@ async function boot(): Promise<void> {
     root.innerHTML = `<div class="info-card">Loading monitor&hellip;</div>`;
     try {
       await ensureOverviewData();
-      const geo = await ensureOutfalls();
+      const [geo, riverPaths] = await Promise.all([ensureOutfalls(), ensureUpstreamIndex()]);
       const feat = geo.features.find((f) => f.properties.u === uid) ?? null;
       const shard = feat ? await loadCompanyHistoryShard(feat.properties.c) : null;
       if (activeTab !== "monitor" || profileState.monitor !== uid) return;
@@ -3275,6 +3289,7 @@ async function boot(): Promise<void> {
         stats: loadedSummaryStats,
         observedIso: loadedSummaryStats?.observed_at_utc ?? null,
         buildIso: loadedSummaryStats?.generated_at_utc ?? null,
+        upstream: feat && riverPaths ? upstreamOfMonitor(riverPaths, geo, feat.properties) : undefined,
         callbacks: profileCallbacks,
       });
     } catch (err) {

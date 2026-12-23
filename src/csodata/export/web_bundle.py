@@ -25,6 +25,7 @@ from csodata.export.forensic_bundles import (
     build_rainfall_timeline,
     export_outfall_history_shards,
 )
+from csodata.export.river_paths import RIVER_PATHS_FILE, build_river_paths
 from csodata.export.static_map import render_static_live_maps
 from csodata.export.timestamp_revisions import (
     build_timestamp_revisions,
@@ -742,6 +743,12 @@ def export_web_bundles(
     hw_path = out / "monitor_hardware.json"
     hw_path.write_text(json.dumps(hw_summary, indent=2, default=float), encoding="utf-8")
     outputs["monitor_hardware_json"] = str(hw_path)
+
+    # Order of the monitors down each river, for "what is discharging upstream?"
+    paths = build_river_paths(store, (f["properties"]["u"] for f in features))
+    paths_path = out / RIVER_PATHS_FILE
+    paths_path.write_text(json.dumps(paths, separators=(",", ":")), encoding="utf-8")
+    outputs["river_paths_json"] = str(paths_path)
 
     # Export designated bathing & shellfish waters GeoJSON
     pw_geo = build_protected_waters_geojson(
