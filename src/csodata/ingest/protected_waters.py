@@ -26,6 +26,18 @@ def _norm_key(name: str) -> str:
     return re.sub(r"\s+", " ", name.strip().lower())
 
 
+def split_water_names(raw: object) -> list[str]:
+    """Split a "A; B; C" designated-water field into distinct names."""
+    if not raw:
+        return []
+    seen: list[str] = []
+    for part in str(raw).split(";"):
+        name = part.strip()
+        if name and name not in seen:
+            seen.append(name)
+    return seen
+
+
 def _infer_country(companies: set[str], lat: float) -> str:
     if companies & {"welsh_water"} and not (companies - {"welsh_water"}):
         return "Wales"
@@ -219,13 +231,11 @@ def build_protected_waters_geojson(
         spills_val = int(row["ea_latest_spills"] or 0) if row.get("ea_latest_year") == 2025 else 0
         hours_val = float(row["ea_latest_hours"] or 0.0) if row.get("ea_latest_year") == 2025 else 0.0
 
-        for kind, raw_name in (
-            ("bathing", row.get("bathing_water_name")),
-            ("shellfish", row.get("shellfish_water_name")),
+        # A record can name several waters. Each is its own place, as in entity_index.json.
+        for kind, disp_name in (
+            *(("bathing", name) for name in split_water_names(row.get("bathing_water_name"))),
+            *(("shellfish", name) for name in split_water_names(row.get("shellfish_water_name"))),
         ):
-            if not raw_name or not str(raw_name).strip():
-                continue
-            disp_name = str(raw_name).strip()
             # Prefer title-case or mixed-case display name over ALL CAPS
             key = (kind, _norm_key(disp_name))
             bucket = agg.get(key)

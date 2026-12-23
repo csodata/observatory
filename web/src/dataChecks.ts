@@ -37,6 +37,10 @@ export interface DataChecks {
 export const CORRECTIONS_LOG: Array<{ date: string; text: string }> = [
   {
     date: "23 Dec 2026",
+    text: "On the map, a monitor whose record names several waters now counts towards each of them. Before, it was drawn as one extra water with the names joined together. In the 23 Dec 2026 data, 51 of 423 bathing waters showed too few monitors on the map and 88 were missing. Of 74 shellfish waters, 23 showed too few and 20 were missing.",
+  },
+  {
+    date: "23 Dec 2026",
     text: "Monitor pages named the wrong bathing or shellfish water for thousands of overflows. Every overflow in a river basin was given one designated water from anywhere in that basin. In the 19 Dec 2026 data, 2,883 were said to feed the Nidd at Knaresborough; the corrected rule finds 37. The name now follows the river downstream. The map's bathing and shellfish filter uses the same link, so its results have changed too.",
   },
   {

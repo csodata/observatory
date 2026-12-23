@@ -6,6 +6,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+from csodata.export.entity_index import build_entity_index
 from csodata.export.web_bundle import build_ea_trends, export_web_bundles
 from csodata.ingest.ea_registry import apply_ea_crosswalk
 from csodata.ingest.environment import parse_met_office_uk_rainfall_txt
@@ -244,8 +245,6 @@ def test_rainfall_is_exported_without_a_synced_copy(tmp_path: Path) -> None:
 
 def test_recent_48h_anchored_to_observed_at_not_wall_clock(tmp_path: Path) -> None:
     """Historical snapshots must classify recent_48h relative to observed_at_utc, not now()."""
-    from csodata.export.entity_index import build_entity_index
-
     obs_time = datetime(2025, 1, 10, 12, 0, tzinfo=UTC)
     ended_32h_prior = datetime(2025, 1, 9, 4, 0, tzinfo=UTC)
     ended_60h_prior = datetime(2025, 1, 8, 0, 0, tzinfo=UTC)
@@ -311,3 +310,50 @@ def test_recent_48h_anchored_to_observed_at_not_wall_clock(tmp_path: Path) -> No
         pw = build_protected_waters_geojson(store, cache_path=tmp_path / "missing_pw.json")
         bw = [f for f in pw["features"] if f["properties"]["name"] == "Test Beach"][0]
         assert bw["properties"]["recent_48h"] == 1
+
+
+def test_map_counts_a_monitor_towards_every_water_its_record_names(tmp_path: Path) -> None:
+    """Official waters must not read "0 monitors" because a record names two waters."""
+    now = datetime(2026, 12, 23, 10, 0, tzinfo=UTC)
+    names = {"A1": "Southsea East; Eastney", "A2": "Southsea East"}
+    with LakehouseStore(tmp_path) as store:
+        store.upsert_assets(
+            [
+                Asset(
+                    asset_uid=f"southern_water:{uid}",
+                    company="southern_water",
+                    source_asset_id=uid,
+                    site_name=uid,
+                    lat=50.79,
+                    lon=-1.09,
+                    bathing_water_name=name,
+                    shellfish_water_name="Langstone Harbour; Portsmouth Harbour",
+                )
+                for uid, name in names.items()
+            ]
+        )
+        store.insert_observations(
+            [
+                MonitorObservation(
+                    asset_uid=f"southern_water:{uid}",
+                    observed_at_utc=now,
+                    status_code=StatusCode.DISCHARGING,
+                    snapshot_id="s",
+                )
+                for uid in names
+            ]
+        )
+        official = {"name": "Southsea East", "lat": 50.78, "lon": -1.08, "classification": "Sufficient"}
+        features = build_protected_waters_geojson(store, cached_bw=[official])["features"]
+        pages = build_entity_index(store)["entities"]
+
+    on_map = {f["properties"]["name"]: f["properties"] for f in features}
+    assert {n: (p["outfalls"], p["discharging"], p["classification"]) for n, p in on_map.items()} == {
+        "Southsea East": (2, 2, "Sufficient"),
+        "Eastney": (1, 1, "Designated"),
+        "Langstone Harbour": (2, 2, "Shellfish water"),
+        "Portsmouth Harbour": (2, 2, "Shellfish water"),
+    }
+    # The place pages count the same monitors.
+    for e in pages["beach"] + pages["shellfish"]:
+        assert (e["assets"], e["discharging"]) == (on_map[e["name"]]["outfalls"], on_map[e["name"]]["discharging"])

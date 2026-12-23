@@ -1008,6 +1008,9 @@ function renderProtectedWaterDrawer(props: ProtectedWaterProps): void {
   mapInstance?.keepPointAboveInset(null, 0);
 
   const kindLabel = props.kind === "bathing" ? "Designated bathing water" : "Shellfish water";
+  // With no linked monitor nothing is measured here, so no row may read 0.
+  const linked = Number(props.outfalls);
+  const count = (n: number, unit = "") => (linked ? `${Number(n).toLocaleString()}${unit}` : "—");
   drawer.innerHTML = `
     <div class="drawer-head">
       ${tierTag("Reported")}
@@ -1020,13 +1023,14 @@ function renderProtectedWaterDrawer(props: ProtectedWaterProps): void {
     </div>
     <table class="drawer-table">
       <tr><th>Classification</th><td>${escapeHtml(props.classification)} <span class="muted-inline">(annual regulatory grade)</span></td></tr>
-      <tr><th>Linked monitors</th><td>${Number(props.outfalls).toLocaleString()} outfalls</td></tr>
-      <tr><th>Discharging now</th><td>${Number(props.discharging).toLocaleString()}</td></tr>
-      <tr><th>Recent (&le;48 h)</th><td>${Number(props.recent_48h).toLocaleString()}</td></tr>
-      <tr><th>Offline / no data</th><td>${Number(props.offline).toLocaleString()}</td></tr>
-      <tr><th>2025 annual return</th><td>${Number(props.spills_2025).toLocaleString()} spills (${Number(props.hours_2025).toLocaleString()} h)</td></tr>
+      <tr><th>Linked monitors</th><td>${linked ? `${linked.toLocaleString()} outfalls` : "None"}</td></tr>
+      <tr><th>Discharging now</th><td>${count(props.discharging)}</td></tr>
+      <tr><th>Recent (&le;48 h)</th><td>${count(props.recent_48h)}</td></tr>
+      <tr><th>Offline / no data</th><td>${count(props.offline)}</td></tr>
+      <tr><th>2025 annual return</th><td>${count(props.spills_2025, " spills")}${linked ? ` (${count(props.hours_2025)} h)` : ""}</td></tr>
       <tr><th>Source</th><td>${escapeHtml(props.source)}</td></tr>
     </table>
+    ${linked ? "" : `<p class="footnote" style="margin-top:0.65rem">No monitor is linked to this water. That does not show that no overflow affects it.</p>`}
     <p class="footnote" style="margin-top:0.65rem">
       Annual bathing water classifications reflect multi-year regulatory samples and never indicate current bacterial levels or whether water is safe to enter.
     </p>

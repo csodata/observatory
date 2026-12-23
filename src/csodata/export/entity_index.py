@@ -12,7 +12,7 @@ from typing import Any
 from csodata.export.annual_returns import AnnualReturnIndex
 from csodata.export.constituency_names import ConstituencyResolver, senedd_2026_for
 from csodata.export.river_paths import build_river_paths, shared_river_names
-from csodata.ingest.protected_waters import load_cached_protected_waters
+from csodata.ingest.protected_waters import load_cached_protected_waters, split_water_names
 from csodata.storage import LakehouseStore
 
 # A river needs this many monitors to be ranked (RANK_MIN_MONITORS in web/src/entities.ts) and
@@ -30,18 +30,6 @@ def slugify_entity(name: str) -> str:
 
 def _norm_key(name: str) -> str:
     return re.sub(r"\s+", " ", name.strip().lower())
-
-
-def split_water_names(raw: object) -> list[str]:
-    """Split a "A; B; C" designated-water field into distinct names."""
-    if not raw:
-        return []
-    seen: list[str] = []
-    for part in str(raw).split(";"):
-        name = part.strip()
-        if name and name not in seen:
-            seen.append(name)
-    return seen
 
 
 def _infer_country(companies: set[str], avg_lat: float) -> str:
