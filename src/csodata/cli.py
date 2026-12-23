@@ -817,47 +817,49 @@ def sync_protected_waters_cmd(
     ),
     data_dir: Path = typer.Option(Path("data"), "--data-dir"),
 ) -> None:
-    """Fetch EA Bathing Waters + Met Office UK annual rainfall and retrofit unlabelled coastal assets.
+    """Fetch EA and NRW bathing waters and Met Office UK rainfall, and link unlabelled coastal assets.
 
     Exits with 1 when the last request to a source failed, after using any copy it holds.
     """
     import httpx
 
+    from csodata.ingest.bathing_waters import ENGLAND, WALES, OfficialWaters, fetch_official_list
     from csodata.ingest.environment import fetch_met_office_uk_rainfall
-    from csodata.ingest.protected_waters import (
-        fetch_designated_bathing_waters,
-        retrofit_bathing_waters_by_proximity,
-    )
+    from csodata.ingest.protected_waters import retrofit_bathing_waters_by_proximity
 
     cache_dir = data_dir / "cache"
     max_age = timedelta(hours=max_age_hours)
 
-    async def _refresh() -> tuple[SourceCopy, SourceCopy]:
+    async def _refresh() -> dict[str, SourceCopy]:
         headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
         async with httpx.AsyncClient(timeout=30.0, headers=headers, follow_redirects=True) as client:
-            waters = await refresh_source_copy(
-                cache_dir / "protected_waters.json",
-                lambda: fetch_designated_bathing_waters(client),
-                max_age,
-            )
-            rain = await refresh_source_copy(
-                cache_dir / "met_office_uk_rainfall.json",
-                lambda: fetch_met_office_uk_rainfall(client),
-                max_age,
-            )
-        return waters, rain
+            return {
+                "EA bathing waters": await refresh_source_copy(
+                    cache_dir / ENGLAND.file, lambda: fetch_official_list(client, ENGLAND), max_age
+                ),
+                "NRW bathing waters": await refresh_source_copy(
+                    cache_dir / WALES.file, lambda: fetch_official_list(client, WALES), max_age
+                ),
+                "Met Office UK rainfall by year": await refresh_source_copy(
+                    cache_dir / "met_office_uk_rainfall.json",
+                    lambda: fetch_met_office_uk_rainfall(client),
+                    max_age,
+                ),
+            }
 
-    waters, rain = asyncio.run(_refresh())
+    copies = asyncio.run(_refresh())
     with LakehouseStore(data_dir) as store:
-        retrofitted = retrofit_bathing_waters_by_proximity(store, waters.rows, max_km=max_km)
+        retrofitted = retrofit_bathing_waters_by_proximity(
+            store, OfficialWaters.held(cache_dir), max_km=max_km
+        )
 
-    console.print(_describe_copy("EA bathing waters", waters))
-    console.print(_describe_copy("Met Office UK rainfall by year", rain))
+    for label, copy in copies.items():
+        console.print(_describe_copy(label, copy))
     console.print(
-        f"{retrofitted:,} coastal/Welsh assets with no recorded bathing water given one "
+        f"{retrofitted:,} coastal/Welsh assets with no listed bathing water given one "
         f"within {max_km:.1f} km."
     )
-    if waters.error or rain.error:
+    if any(copy.error for copy in copies.values()):
         raise typer.Exit(1)
 
 

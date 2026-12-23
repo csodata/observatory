@@ -32,6 +32,7 @@ Checked 22 December 2026. This records what each source says. It is not legal ad
 | Annual returns via The Rivers Trust, 2023 to 2025 | OGL | Produced by The Rivers Trust, © Environment Agency, Dŵr Cymru Welsh Water, Hafren Dyfrdwy |
 | Scottish annual returns | OGL | Scottish Water, SEPA, NRS, OS |
 | EA flood monitoring, hydrology and bathing water | OGL v3.0 | Credit the Environment Agency |
+| NRW bathing water classifications | OGL v3.0 | "Contains Natural Resources Wales information © Natural Resources Wales and Database Right. All rights Reserved." |
 | NRW consented discharges | OGL | Contains Natural Resources Wales information |
 | Natural England landscape boundaries | OGL v3.0 | Natural England and OS copyright lines |
 | ONS boundaries and lookups | OGL v3.0 | ONS and OS copyright lines |
@@ -43,6 +44,8 @@ Checked 22 December 2026. This records what each source says. It is not legal ad
 | CARTO basemap | Display only. Do not store or republish tiles | Credit OpenStreetMap and CARTO, always visible |
 
 The HadUK-Grid row was checked on 23 December 2026. The [CEDA catalogue](https://catalogue.ceda.ac.uk/uuid/4dc8450d889a491ebb20e724debe2dfb) gives OGL v3.0 for the data, and the [Met Office legal page](https://www.metoffice.gov.uk/about-us/legal) gives it for material on its website. The scheduled build fetches the figures about once a day. Six yearly figures are kept in `uk_annual_rainfall.json` for builds that have no fetched copy.
+
+The NRW bathing water row was checked on 23 December 2026. NRW's [metadata record](https://metadata.naturalresources.wales/geonetwork/srv/api/records/NRW_DS116227) puts the data under the Open Government Licence, gives the credit line and names the [service](https://environment.data.gov.uk/wales/bathing-waters/profiles/) that the build reads. The service's own footer gives OGL v3.0 "except where otherwise stated". Its 114 names and 2026 grades are the same as in the [Welsh Government's list](https://www.gov.wales/2026-bathing-water-classifications-html). The build does not use the DataMapWales copy, which on that day still had the 2025 grades.
 
 OS Open Rivers is recorded in the code as OGL v3.0. Its own licence statement was not readable during this check.
 

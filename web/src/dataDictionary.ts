@@ -26,7 +26,7 @@ const FILES: FileEntry[] = [
   { file: "transport_timeline.json, plume_field*.bin", what: "72 h river and coastal spread estimates.", tier: "Modelled" },
   { file: "rain_radar.bin", what: "Rain in each hour of the timeline on a grid of about 5 km, averaged from the Met Office 1 km radar. Deflate-compressed: a 4-byte header length, a JSON header that gives the grid and the value scale, then one byte per cell per hour. CC BY-SA 4.0, British Crown copyright, the Met Office.", tier: "Observed" },
   { file: "rainfall_timeline.json", what: "Hourly model rainfall at whole-degree points (Open-Meteo), as used for the weather class of each discharge. Not drawn on the map.", tier: "Modelled" },
-  { file: "protected_waters.geojson", what: "Designated bathing and shellfish waters.", tier: "Reported" },
+  { file: "protected_waters.geojson", what: "Bathing waters on the Environment Agency and Natural Resources Wales lists, with annual classification, and shellfish waters. A bathing water that only company records name is marked 'Not designated'.", tier: "Reported" },
 ];
 
 const OUTFALL_FIELDS: Array<[string, string]> = [
@@ -40,7 +40,7 @@ const OUTFALL_FIELDS: Array<[string, string]> = [
   ["ss", "Time the current status began (UTC)"],
   ["ls / le", "Latest discharge start / stop (UTC)"],
   ["co", "Westminster constituency (2024 boundaries unless marked)"],
-  ["bw / sf", "Designated bathing / shellfish water; several are separated by ';'. Where no record names a bathing water, bw can be the nearest English one within 2 km"],
+  ["bw / sf", "Bathing / shellfish water; several are separated by ';'. bw uses the names on the official lists. Where no record names a designated bathing water, it includes the nearest one within 2 km"],
   ["ey / es / eh / eu", "Latest annual return: year, counted spills (12/24 h rule), hours, % of year the monitor worked"],
   ["wc / tc", "Latest event: weather class, M2 tidal cycles spanned"],
   ["rc", "Receiving water type"],

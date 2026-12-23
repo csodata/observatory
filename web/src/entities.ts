@@ -54,6 +54,9 @@ const KIND_SINGULAR: Record<EntityKind, string> = {
   senedd: "Welsh Senedd constituency",
 };
 
+const kindLabel = (e: EntitySummary): string =>
+  e.designated === false ? "Bathing water, not designated" : KIND_SINGULAR[e.kind];
+
 /** Smallest monitor count for an area to enter the default per-monitor ranking. */
 /** For rivers, keep in step with RIVER_PAGE_MIN_MONITORS in entity_index.py. */
 const RANK_MIN_MONITORS: Partial<Record<EntityKind, number>> = {
@@ -123,13 +126,15 @@ function renderPlaceNow(e: EntitySummary, observedAtIso: string | null, upstream
   if (e.discharging < n) {
     parts.push("Not discharging does not mean the water is safe.");
   }
-  // Only waters on the Environment Agency list have a grade, or monitors linked by distance.
+  // Only waters on an official list have a grade, or monitors linked by distance.
   const byDistance = e.kind === "beach" && Boolean(e.classification);
   if (byDistance) {
     parts.push(
-      "Counts monitors whose records name this water, and some within 2 km whose records name none. Monitors upstream are not counted."
+      "Counts monitors whose records name this water, and some within 2 km whose records name no designated bathing water. Monitors upstream are not counted."
     );
-  } else if (e.kind === "beach" || e.kind === "shellfish") {
+  } else if (e.kind === "beach") {
+    parts.push("Counts monitors whose records name this water. Monitors upstream are not counted.");
+  } else if (e.kind === "shellfish") {
     parts.push("Counts monitors that discharge directly to this water, not those upstream.");
   }
   const when = observedAtIso
@@ -175,6 +180,10 @@ export function renderPlacesView(opts: {
   const findBySlug = (list: EntitySummary[], slug: string): EntitySummary | null =>
     list.find((e) => e.slug === slug) ??
     list.find((e) => e.slug === slug.replace(/-(co|boro)-const$/, "")) ??
+    // Bathing waters had pages under the older names that records use.
+    list.find((e) =>
+      e.other_names?.some((n) => n.toLowerCase().replace(/[^a-z0-9]+/g, "-") === slug)
+    ) ??
     null;
 
   const latestYearOverall = Math.max(
@@ -272,10 +281,12 @@ export function renderPlacesView(opts: {
               <button type="button" class="btn-ghost btn-xs" id="entity-back-btn">&larr; All ${escapeHtml(KIND_LABELS[selected.kind].toLowerCase())}</button>
               <h2 style="margin:0.4rem 0 0">${escapeHtml(selected.name)}</h2>
               <p class="footnote" style="margin:0.2rem 0 0">
-                ${escapeHtml(KIND_SINGULAR[selected.kind])} &middot; ${escapeHtml(selected.country)}
+                ${escapeHtml(kindLabel(selected))} &middot; ${escapeHtml(selected.country)}
                 ${selected.boundary === "pre-2024" ? ` &middot; Pre-2024 boundary name, as recorded by the water company. Not comparable with current constituencies.` : ""}
                 ${selected.separate_rivers ? ` &middot; ${selected.separate_rivers} separate rivers have this name, and this page adds them together` : ""}
                 ${selected.classification ? ` &middot; Annual classification: ${escapeHtml(selected.classification)} (regulatory grade, not live water safety)` : ""}
+                ${selected.designated === false ? ` &middot; Named in company records, but not on the official list for England or Wales, so it has no annual classification ${explainBtn("protected_waters_layer")}` : ""}
+                ${selected.other_names?.length ? ` &middot; Records also call it ${escapeHtml(selected.other_names.join(", "))}` : ""}
                 &middot; ${selected.assets.toLocaleString()} monitored storm overflows
               </p>
             </div>
@@ -428,7 +439,7 @@ export function renderPlacesView(opts: {
       document.getElementById("entity-copy-cite")?.addEventListener("click", (ev) => {
         void copyCitation(
           {
-            title: `${selected.name} (${KIND_SINGULAR[selected.kind]}) storm overflow summary`,
+            title: `${selected.name} (${kindLabel(selected)}) storm overflow summary`,
             source: "EA, NRW & SEPA annual returns and live feeds",
             tier: "Reported",
             buildDateIso: bundle.generated_at_utc,
@@ -439,7 +450,7 @@ export function renderPlacesView(opts: {
       document.getElementById("entity-chart-png")?.addEventListener("click", () => {
         void downloadSvgChartAsPng(barChartForDownload(chartOpts), {
           title: chartTitle,
-          subtitle: `${KIND_SINGULAR[selected.kind]} · ${selected.assets.toLocaleString()} monitors`,
+          subtitle: `${kindLabel(selected)} · ${selected.assets.toLocaleString()} monitors`,
           source: chartSource,
           tier: "Reported",
           buildDateIso: bundle.generated_at_utc,
@@ -548,7 +559,9 @@ export function renderPlacesView(opts: {
         (showSmall || q || e.assets >= minMonitors)
     );
     const filtered = q
-      ? visible.filter((e) => e.name.toLowerCase().includes(q) || e.country.toLowerCase().includes(q))
+      ? visible.filter((e) =>
+          [e.name, e.country, ...(e.other_names ?? [])].some((v) => v.toLowerCase().includes(q))
+        )
       : visible;
     const supersededNote =
       supersededCount > 0
@@ -582,7 +595,7 @@ export function renderPlacesView(opts: {
           <div>
             <h2 style="margin:0">Places &amp; areas ranked by spill hours per monitor</h2>
             <p class="footnote" style="margin:0.25rem 0 0">
-              Explore Westminster constituencies, designated bathing waters, shellfish waters, rivers, AONBs, and Welsh Senedd constituencies. Select any row for multi-year trends and shareable summary cards.
+              Explore Westminster constituencies, bathing waters, shellfish waters, rivers, AONBs, and Welsh Senedd constituencies. Select any row for multi-year trends and shareable summary cards.
               ${explainBtn("entity_reporting_gaps")}
             </p>
           </div>
@@ -646,7 +659,7 @@ export function renderPlacesView(opts: {
           label: KIND_SINGULAR[state.kind],
           sortValue: (e) => e.name,
           render: (e) =>
-            `<span class="row-link">${escapeHtml(e.name)}</span> <span class="muted-inline">(${escapeHtml(e.country)}${e.boundary === "pre-2024" ? ", pre-2024 boundary" : ""})</span>`,
+            `<span class="row-link">${escapeHtml(e.name)}</span> <span class="muted-inline">(${escapeHtml(e.country)}${e.boundary === "pre-2024" ? ", pre-2024 boundary" : ""}${e.designated === false ? ", not designated" : ""})</span>`,
         },
         {
           key: "assets",

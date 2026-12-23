@@ -20,6 +20,8 @@ from csodata.storage import LakehouseStore
 
 EA_FLOOD_ROOT = "https://environment.data.gov.uk/flood-monitoring"
 EA_BWQ_ROOT = "https://environment.data.gov.uk/doc/bathing-water.json"
+# The same service for Wales, with data from Natural Resources Wales.
+NRW_BWQ_ROOT = "https://environment.data.gov.uk/wales/bathing-waters/doc/bathing-water.json"
 OPEN_METEO_ARCHIVE = "https://archive-api.open-meteo.com/v1/archive"
 OPEN_METEO_FORECAST = "https://api.open-meteo.com/v1/forecast"
 MET_OFFICE_UK_RAINFALL_URL = (
@@ -91,12 +93,12 @@ async def fetch_ea_station_readings(
     return out
 
 
-async def fetch_ea_bathing_waters(
-    client: httpx.AsyncClient, page_size: int = 500
+async def fetch_bathing_waters(
+    client: httpx.AsyncClient, url: str = EA_BWQ_ROOT, page_size: int = 500
 ) -> list[dict[str, Any]]:
-    """Fetch designated English Bathing Waters and latest classifications."""
+    """Fetch designated bathing waters and their latest classifications."""
     payload = await request_json_with_retry(
-        client, EA_BWQ_ROOT, params={"_pageSize": page_size}, max_retries=4, base_delay=1.5
+        client, url, params={"_pageSize": page_size}, max_retries=4, base_delay=1.5
     )
     items = (payload.get("result") or {}).get("items") or []
     out: list[dict[str, Any]] = []

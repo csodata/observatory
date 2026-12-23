@@ -355,6 +355,10 @@ export interface EntitySummary {
   name: string;
   country: string;
   classification?: string;
+  /** Older or local names that records use for a bathing water. */
+  other_names?: string[];
+  /** False when a bathing water's name is on neither official list. Absent when not known. */
+  designated?: false;
   assets: number;
   discharging: number;
   recent_48h: number;

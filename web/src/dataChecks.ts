@@ -22,7 +22,12 @@ export interface DataChecks {
     pre_2024_names: number;
     senedd_2026_assigned: number;
   };
-  designated_waters: { monitors_listing_several_waters: number };
+  designated_waters: {
+    monitors_listing_several_waters: number;
+    official_lists_held?: boolean;
+    bathing_names?: number;
+    bathing_names_unlisted?: string[];
+  };
   observation: { first_poll_utc: string | null; latest_poll_utc: string | null; polls: number };
   plume_model: {
     land_cells_nonzero?: number;
@@ -35,6 +40,14 @@ export interface DataChecks {
 
 /** Corrections to how the data is processed or shown, newest first. */
 export const CORRECTIONS_LOG: Array<{ date: string; text: string }> = [
+  {
+    date: "23 Dec 2026",
+    text: "Bathing waters in Wales now show their annual classification, from Natural Resources Wales. Welsh Water's feed can name several waters in one field, separated by commas. These lists were shown as single waters, and each water is now separate. Names are matched to the official lists, so Eastoke is now Hayling Eastoke and Sandgate is now Seabrook. In the 23 Dec 2026 data, 443 of 449 bathing waters have a classification, up from 337 of 446.",
+  },
+  {
+    date: "23 Dec 2026",
+    text: "Six bathing waters are no longer called designated, because they are on neither official list: Burnham Jetty North, Silloth, Lower Dee, Upper Dee, River Tawe and River Usk. The last four are named only in Welsh Water's feed, which also covers popular swimming places. River links no longer lead to them. Monitors within 2 km of a designated Welsh water are now linked to it when their records name none, which adds 79 monitors. Five in Chester are now also linked to Sandy Lane, Chester.",
+  },
   {
     date: "23 Dec 2026",
     text: "Bathing waters in England now show their annual classification, from the Environment Agency. The site's build had not been fetching it. The build also now links coastal, estuary and Welsh Water monitors to the nearest English bathing water within 2 km when no record names one, as the Methods page already said. In the 23 Dec 2026 data that links 182 monitors. It adds 23 bathing waters and raises the monitor count of 63 others.",
@@ -100,6 +113,12 @@ export const CORRECTIONS_LOG: Array<{ date: string; text: string }> = [
 const n = (v: number | undefined | null) => (v ?? 0).toLocaleString();
 const COMPANY = (slug: string) => slug.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
+function bathingNamesFound(w: DataChecks["designated_waters"]): string {
+  if (!w.official_lists_held || !w.bathing_names) return "The official lists were not both available.";
+  const unlisted = w.bathing_names_unlisted ?? [];
+  return `${n(w.bathing_names - unlisted.length)} of ${n(w.bathing_names)} names are on a list.${unlisted.length ? ` Not on one: ${escapeHtml(unlisted.join(", "))}.` : ""}`;
+}
+
 export function renderDataChecksPanel(
   root: HTMLElement,
   c: DataChecks,
@@ -135,6 +154,12 @@ export function renderDataChecksPanel(
       "Designated waters listed together",
       "A field naming several bathing or shellfish waters counts towards each.",
       `${n(c.designated_waters.monitors_listing_several_waters)} monitors list more than one water.`,
+      "Derived",
+    ],
+    [
+      "Bathing water names",
+      "Matched to the official lists for England and Wales. Joined names are separated and older names updated. A name on neither list is not called designated.",
+      bathingNamesFound(c.designated_waters),
       "Derived",
     ],
     [

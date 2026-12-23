@@ -546,10 +546,10 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
       ? `<tr><th>Leads to bathing or shellfish water ${explainBtn("leads_to_water")}</th><td>${escapeHtml(props.dbw)}${leadsToNote(props.dmk) ? ` <span class="muted-inline">(${leadsToNote(props.dmk)})</span>` : ""}</td></tr>`
       : "",
     props.bw
-      ? `<tr><th>Bathing water</th><td><button type="button" class="popover-link drawer-entity-link" data-ekind="beach" data-ename="${escapeHtml(props.bw)}">${escapeHtml(props.bw)}</button></td></tr>`
+      ? `<tr><th>Bathing water</th><td>${waterLinks("beach", props.bw)}</td></tr>`
       : "",
     props.sf
-      ? `<tr><th>Shellfish water</th><td><button type="button" class="popover-link drawer-entity-link" data-ekind="shellfish" data-ename="${escapeHtml(props.sf)}">${escapeHtml(props.sf)}</button></td></tr>`
+      ? `<tr><th>Shellfish water</th><td>${waterLinks("shellfish", props.sf)}</td></tr>`
       : "",
   ].join("");
 
@@ -997,6 +997,15 @@ function renderReachDrawer(props: RiverReachProps): void {
   scheduleUrlSync(true);
 }
 
+/** One link for each water in a field that can list several ("A; B"). */
+function waterLinks(kind: EntityKind, names: string): string {
+  return names
+    .split(";")
+    .map((n) => escapeHtml(n.trim()))
+    .map((n) => `<button type="button" class="popover-link drawer-entity-link" data-ekind="${kind}" data-ename="${n}">${n}</button>`)
+    .join("; ");
+}
+
 function renderProtectedWaterDrawer(props: ProtectedWaterProps): void {
   const drawer = document.getElementById("drawer")!;
   selectedOutfallUid = null;
@@ -1007,12 +1016,18 @@ function renderProtectedWaterDrawer(props: ProtectedWaterProps): void {
   drawer.classList.remove("is-expanded");
   mapInstance?.keepPointAboveInset(null, 0);
 
-  const kindLabel = props.kind === "bathing" ? "Designated bathing water" : "Shellfish water";
-  // The export writes "Designated" for a bathing water that has no grade.
-  const hasGrade = props.kind === "bathing" && props.classification !== "Designated";
+  // The export writes "Designated" or "Not designated" for a bathing water that has no grade.
+  const undesignated = props.classification === "Not designated";
+  const kindLabel =
+    props.kind !== "bathing"
+      ? "Shellfish water"
+      : undesignated
+        ? "Bathing water, not designated"
+        : "Designated bathing water";
+  const hasGrade = props.kind === "bathing" && !undesignated && props.classification !== "Designated";
   const gradeHtml = hasGrade
     ? `${escapeHtml(props.classification)} <span class="muted-inline">(annual regulatory grade)</span>`
-    : `— <span class="muted-inline">(no grade in the source)</span>`;
+    : `— <span class="muted-inline">(${undesignated ? "not on the official list for England or Wales" : "no grade in the source"})</span>`;
   // With no linked monitor nothing is measured here, so no row may read 0.
   const linked = Number(props.outfalls);
   const count = (n: number, unit = "") => (linked ? `${Number(n).toLocaleString()}${unit}` : "—");

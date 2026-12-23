@@ -6,6 +6,8 @@ from pathlib import Path
 
 import yaml
 
+from csodata.ingest.bathing_waters import BATHING_WATER_LISTS
+
 WORKFLOW = Path(__file__).parents[1] / ".github" / "workflows" / "pages.yml"
 
 
@@ -39,3 +41,10 @@ def test_grades_are_synced_after_the_models_and_cannot_stop_the_build() -> None:
     assert names.index("sync-rivers") < names.index("model-transport") < sync
     assert sync < names.index("export-web")
     assert "--max-age-hours 24" in commands[sync] and "|| echo \"::warning" in commands[sync]
+
+
+def test_every_bathing_water_list_is_cached() -> None:
+    cached = " ".join(s["with"]["path"] for s in _steps() if "actions/cache/save@" in s.get("uses", ""))
+    keys = " ".join(s["with"]["key"] for s in _steps() if "actions/cache/save@" in s.get("uses", ""))
+    for lst in BATHING_WATER_LISTS:
+        assert f"data/cache/{lst.file}" in cached and f"data/cache/{lst.file}" in keys

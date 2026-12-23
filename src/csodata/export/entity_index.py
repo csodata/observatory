@@ -6,13 +6,13 @@ import json
 import re
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 from csodata.export.annual_returns import AnnualReturnIndex
 from csodata.export.constituency_names import ConstituencyResolver, senedd_2026_for
 from csodata.export.river_paths import build_river_paths, shared_river_names
-from csodata.ingest.protected_waters import load_cached_protected_waters, split_water_names
+from csodata.ingest.bathing_waters import OfficialWaters
+from csodata.ingest.protected_waters import split_water_names
 from csodata.storage import LakehouseStore
 
 # A river needs this many monitors to be ranked (RANK_MIN_MONITORS in web/src/entities.ts) and
@@ -44,17 +44,14 @@ def _infer_country(companies: set[str], avg_lat: float) -> str:
 
 def build_entity_index(
     store: LakehouseStore,
-    protected_cache_path: Path | None = None,
+    official: OfficialWaters | None = None,
     river_paths: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build aggregated, rankable summaries across 6 entity types for entity_index.json."""
     now_utc = datetime.now(UTC)
 
-    designated: dict[str, dict[str, Any]] = {}
-    if protected_cache_path:
-        for bw in load_cached_protected_waters(protected_cache_path):
-            if bw.get("name"):
-                designated[_norm_key(bw["name"])] = bw
+    if official is None:
+        official = OfficialWaters.held(store.root_dir / "cache")
 
     assets_df = store.query_df(
         """
@@ -148,6 +145,7 @@ def build_entity_index(
             buckets[key] = b
         elif b["name"].isupper() and not disp.isupper():
             b["name"] = disp
+        b["country"] = b["country"] or country
 
         b["assets"] += 1
         if st_key:
@@ -212,8 +210,10 @@ def build_entity_index(
                 st_key = "recent_48h"
 
         senedd: str | None = None
+        nation: str | None = None
         if row.get("constituency"):
             co_name, co_country, co_current = resolver.resolve(str(row["constituency"]))
+            nation = co_country
             _add_to_bucket("constituency", co_name, row, st_key, co_country, co_current)
             # Senedd constituencies since May 2026 are pairs of Westminster seats.
             if co_current and co_country == "Wales":
@@ -224,9 +224,10 @@ def build_entity_index(
             _add_to_bucket("senedd", senedd, row, st_key, "Wales", True)
         # Some records name several waters in one field ("A; B"). Each water is
         # its own place, so count the monitor towards each of them.
-        for kind, field in (("beach", "bathing_water_name"), ("shellfish", "shellfish_water_name")):
-            for name in split_water_names(row.get(field)):
-                _add_to_bucket(kind, name, row, st_key)
+        for name in official.split(row.get("bathing_water_name")):
+            _add_to_bucket("beach", name, row, st_key, nation)
+        for name in split_water_names(row.get("shellfish_water_name")):
+            _add_to_bucket("shellfish", name, row, st_key)
         if row.get("snap_river_name"):
             _add_to_bucket("river", str(row["snap_river_name"]), row, st_key)
         raw_aonb = row.get("aonb_names_json")
@@ -256,7 +257,7 @@ def build_entity_index(
 
     for (kind, nk), b in buckets.items():
         avg_lat = b["sum_lat"] / max(1, b["assets"])
-        official = designated.get(nk, {}) if kind == "beach" else {}
+        listed = (official.find(b["name"]) if kind == "beach" else None) or {}
         years_out = []
         for yr in sorted(b["years"]):
             y = b["years"][yr]
@@ -275,9 +276,9 @@ def build_entity_index(
             "slug": slugify_entity(b["name"]),
             "kind": kind,
             "name": b["name"],
-            # The EA list first: Welsh Water also serves Chester, which is in England.
-            "country": b["country"]
-            or official.get("country")
+            # The company is the last resort: Welsh Water also serves Chester, in England.
+            "country": listed.get("country")
+            or b["country"]
             or _infer_country(b["companies"], avg_lat),
             "assets": b["assets"],
             "discharging": b["discharging"],
@@ -300,8 +301,12 @@ def build_entity_index(
         }
         if b["current_boundary"] is False:
             entry["boundary"] = "pre-2024"
-        if official.get("classification"):
-            entry["classification"] = official["classification"]
+        if listed.get("classification"):
+            entry["classification"] = listed["classification"]
+        if other_names := official.other_names(listed):
+            entry["other_names"] = list(other_names)
+        if kind == "beach" and official.is_unlisted(b["name"]):
+            entry["designated"] = False
         if kind == "river" and nk in shared_names:
             entry["separate_rivers"] = shared_names[nk]
         if b["rivers"] and kind != "river":

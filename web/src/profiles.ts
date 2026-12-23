@@ -107,14 +107,14 @@ export function eaCompanyNameFor(slug: string, names: Iterable<string>): string 
   return partial;
 }
 
-/** Some records list several waters in one field ("A; B; C"): one link each. */
+/** Some records list several waters in one field ("A; B; C"): one link each. Names can hold commas. */
 function placeLinks(kind: EntityKind, names: string): string {
   return names
     .split(/;\s*/)
     .map((n) => n.trim())
     .filter(Boolean)
     .map((n) => placeLink(kind, n))
-    .join(", ");
+    .join("; ");
 }
 
 function placeLink(kind: EntityKind, name: string): string {

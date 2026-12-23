@@ -836,13 +836,19 @@
             <article class="info-card" id="method-protected-waters">
               <h3>10. Designated Bathing &amp; Shellfish Waters</h3>
               <p>
-                Designated bathing waters are fetched from the Environment Agency Bathing Water
-                Quality API, with unlabelled coastal and Welsh assets matched within 2.0 km when
-                annual returns omit bathing-water fields. Shellfish waters are case-insensitively
+                Designated bathing waters and their annual classifications come from the official lists
+                for England (Environment Agency) and Wales (Natural Resources Wales). Names in annual
+                returns and company feeds are matched to those lists. Lists of waters are separated, and
+                an older name is updated only where an official source shows that it is the same water:
+                &ldquo;Sandgate&rdquo; became &ldquo;Seabrook&rdquo; in 2026. A name on neither list is
+                marked &ldquo;not designated&rdquo; and has no classification. Some are swimming places
+                that Welsh Water found in a 2023 survey, and some have lost their designation. A coastal,
+                estuary or Welsh Water monitor whose records name no designated bathing water is linked
+                to the nearest one within 2.0 km. Shellfish waters are case-insensitively
                 deduplicated across annual returns (preventing splits such as &ldquo;Solway&rdquo; vs
                 &ldquo;SOLWAY&rdquo;). Where a record names several waters in one field
                 (&ldquo;Langstone Harbour; Portsmouth Harbour&rdquo;), the monitor counts towards each
-                water. The API covers England only, so Welsh waters have no classification here. Annual
+                water. Scottish bathing waters are not included. Annual
                 bathing classifications never reflect current water safety.
               </p>
             </article>
@@ -1024,7 +1030,7 @@ duckdb data/csodata.duckdb -c "
             <li>Environment Agency annual returns, flood monitoring, hydrology and bathing water data: Open Government Licence v3.0. &copy; Environment Agency.</li>
             <li>Annual returns for 2023 to 2025, produced by The Rivers Trust: &copy; Environment Agency, D&#373;r Cymru Welsh Water, Hafren Dyfrdwy. Open Government Licence.</li>
             <li>Scottish annual returns: Scottish Water, SEPA, National Records of Scotland and Ordnance Survey. Open Government Licence.</li>
-            <li>Welsh discharge permits: contains Natural Resources Wales information. Open Government Licence.</li>
+            <li>Welsh discharge permits and bathing water classifications: contains Natural Resources Wales information &copy; Natural Resources Wales and Database Right. All rights reserved. Open Government Licence v3.0.</li>
             <li>English discharge permits: Environment Agency.</li>
             <li>Constituency boundaries and lookups: Office for National Statistics and Ordnance Survey. Open Government Licence v3.0.</li>
             <li>Landscape boundaries: Natural England and Ordnance Survey. Open Government Licence v3.0.</li>

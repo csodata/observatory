@@ -15,10 +15,12 @@ from csodata.cli import app
 from csodata.export.entity_index import build_entity_index
 from csodata.export.web_bundle import build_ea_trends, export_web_bundles
 from csodata.ingest import adapters
+from csodata.ingest.bathing_waters import OfficialWaters
 from csodata.ingest.ea_registry import apply_ea_crosswalk
 from csodata.ingest.environment import (
     EA_BWQ_ROOT,
     MET_OFFICE_UK_RAINFALL_URL,
+    NRW_BWQ_ROOT,
     parse_met_office_uk_rainfall_txt,
 )
 from csodata.ingest.protected_waters import (
@@ -113,7 +115,7 @@ def test_ea_crosswalk_carries_forward_bathing_and_proximity_retrofit(tmp_path: P
                 "country": "Wales",
             }
         ]
-        n = retrofit_bathing_waters_by_proximity(store, bw_catalog, max_km=2.0)
+        n = retrofit_bathing_waters_by_proximity(store, OfficialWaters(bw_catalog), max_km=2.0)
         assert n == 1
         w1 = store.query_df(
             "SELECT bathing_water_name, water_type FROM assets WHERE asset_uid = 'ww:W1'"
@@ -215,9 +217,7 @@ def test_protected_waters_geojson_dedup_shellfish_and_export(tmp_path: Path) -> 
             ]
         )
 
-        geo = build_protected_waters_geojson(
-            store, cache_path=cache_dir / "protected_waters.json"
-        )
+        geo = build_protected_waters_geojson(store)
         feats = geo["features"]
         sf = [f for f in feats if f["properties"]["kind"] == "shellfish"]
         assert len(sf) == 1
@@ -325,13 +325,13 @@ def test_recent_48h_anchored_to_observed_at_not_wall_clock(tmp_path: Path) -> No
         const = [e for e in eidx["entities"]["constituency"] if e["name"] == "Test Const"][0]
         assert const["recent_48h"] == 1
 
-        pw = build_protected_waters_geojson(store, cache_path=tmp_path / "missing_pw.json")
+        pw = build_protected_waters_geojson(store)
         bw = [f for f in pw["features"] if f["properties"]["name"] == "Test Beach"][0]
         assert bw["properties"]["recent_48h"] == 1
 
 
-def _ea_list(*waters: tuple[str, float, float, str]) -> httpx.Response:
-    """The parts of the EA bathing water list that are read."""
+def _official_list(*waters: tuple[str, float, float, str]) -> httpx.Response:
+    """The parts of an official bathing water list that are read. England and Wales use one format."""
     items = [
         {
             "eubwidNotation": f"ukx-{i}",
@@ -350,6 +350,11 @@ def _met_office(last_year: int) -> httpx.Response:
     return httpx.Response(200, text="\n".join([*lines, f"{last_year + 1}  80.0"]))
 
 
+WELSH_WATERS = (
+    ("Marine Lake, Rhyl", 53.3129, -3.5009, "Good"),
+    ("Kinmel Bay (Sandy Cove)", 53.3165, -3.5256, "Good"),
+    ("Watch House Bay", 51.388, -3.286, "Poor"),
+)
 WATERS = (("Southsea East", 50.78, -1.08, "Excellent"), ("Sandy Lane, Chester", 53.1866, -2.8848, "Poor"))
 
 
@@ -362,7 +367,7 @@ def _sync(root: Path) -> tuple[int, str]:
 
 def _beaches(root: Path) -> dict[str, dict]:
     with LakehouseStore(root) as store:
-        index = build_entity_index(store, root / "cache" / "protected_waters.json")
+        index = build_entity_index(store)
     return {e["name"]: e for e in index["entities"]["beach"]}
 
 
@@ -401,12 +406,13 @@ def lakehouse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @respx.mock
 def test_sync_grades_bathing_waters_and_asks_once_a_day(lakehouse: Path) -> None:
-    ea = respx.get(EA_BWQ_ROOT).mock(return_value=_ea_list(*WATERS))
+    ea = respx.get(EA_BWQ_ROOT).mock(return_value=_official_list(*WATERS))
+    nrw = respx.get(NRW_BWQ_ROOT).mock(return_value=_official_list(*WELSH_WATERS))
     met = respx.get(MET_OFFICE_UK_RAINFALL_URL).mock(return_value=_met_office(2026))
     for _build in range(3):
         code, _ = _sync(lakehouse)
         assert code == 0
-    assert (ea.call_count, met.call_count) == (1, 1)
+    assert (ea.call_count, nrw.call_count, met.call_count) == (1, 1, 1)
 
     beaches = _beaches(lakehouse)
     assert {n: b["classification"] for n, b in beaches.items()} == {
@@ -454,8 +460,9 @@ def test_map_counts_a_monitor_towards_every_water_its_record_names(tmp_path: Pat
             ]
         )
         official = {"name": "Southsea East", "lat": 50.78, "lon": -1.08, "classification": "Sufficient"}
-        features = build_protected_waters_geojson(store, cached_bw=[official])["features"]
-        pages = build_entity_index(store)["entities"]
+        waters = OfficialWaters([official])
+        features = build_protected_waters_geojson(store, waters)["features"]
+        pages = build_entity_index(store, waters)["entities"]
 
     on_map = {f["properties"]["name"]: f["properties"] for f in features}
     assert {n: (p["outfalls"], p["discharging"], p["classification"]) for n, p in on_map.items()} == {
@@ -484,6 +491,7 @@ def test_failed_sync_uses_the_last_copy_and_exits_1(lakehouse: Path) -> None:
         encoding="utf-8",
     )
     ea = respx.get(EA_BWQ_ROOT).mock(return_value=httpx.Response(429))
+    respx.get(NRW_BWQ_ROOT).mock(return_value=_official_list(*WELSH_WATERS))
     respx.get(MET_OFFICE_UK_RAINFALL_URL).mock(return_value=_met_office(2025))
 
     code, output = _sync(lakehouse)
@@ -500,10 +508,11 @@ def test_failed_sync_uses_the_last_copy_and_exits_1(lakehouse: Path) -> None:
 @respx.mock
 def test_failed_sync_with_no_copy_still_exports(lakehouse: Path) -> None:
     ea = respx.get(EA_BWQ_ROOT).mock(return_value=httpx.Response(429))
+    respx.get(NRW_BWQ_ROOT).mock(return_value=httpx.Response(503))
     respx.get(MET_OFFICE_UK_RAINFALL_URL).mock(side_effect=httpx.ConnectError("refused"))
     code, output = _sync(lakehouse)
     assert code == 1
-    assert output.count("No copy held") == 2
+    assert output.count("No copy held") == 3
 
     with LakehouseStore(lakehouse) as store:
         export_web_bundles(store, out_dir=lakehouse / "web")
@@ -515,3 +524,68 @@ def test_failed_sync_with_no_copy_still_exports(lakehouse: Path) -> None:
     asked = ea.call_count
     _sync(lakehouse)
     assert ea.call_count > asked
+
+
+WELSH_RECORDS = {
+    # name, position, recorded bathing water
+    "DCWW54": (53.3093, -3.523, "Kinmel Bay (Sandy Cove), Marine Lake, Rhyl"),
+    "DCWW193": (53.3219, -3.49, "Kinmel Bay (Sandy Cove)"),
+    "DCWW328": (53.1875, -2.8785, "Lower Dee"),
+    "DCWW335": (51.6978, -2.9013, "River Usk"),
+}
+
+
+@respx.mock
+@pytest.mark.parametrize("nrw_answers", [True, False])
+def test_welsh_waters_are_separate_graded_and_agree_with_the_map(tmp_path: Path, nrw_answers: bool) -> None:
+    respx.get(EA_BWQ_ROOT).mock(return_value=_official_list(*WATERS))
+    respx.get(NRW_BWQ_ROOT).mock(
+        return_value=_official_list(*WELSH_WATERS) if nrw_answers else httpx.Response(404)
+    )
+    respx.get(MET_OFFICE_UK_RAINFALL_URL).mock(return_value=_met_office(2025))
+    with LakehouseStore(tmp_path) as store:
+        store.upsert_assets(
+            [
+                Asset(
+                    asset_uid=f"welsh_water:{uid}",
+                    company="welsh_water",
+                    source_asset_id=uid,
+                    site_name=uid,
+                    lat=lat,
+                    lon=lon,
+                    bathing_water_name=name,
+                    constituency="Chester North and Neston Co Const" if uid == "DCWW328" else None,
+                )
+                for uid, (lat, lon, name) in WELSH_RECORDS.items()
+            ]
+        )
+    assert _sync(tmp_path)[0] == (0 if nrw_answers else 1)
+    beaches = _beaches(tmp_path)
+    with LakehouseStore(tmp_path) as store:
+        on_map = {
+            f["properties"]["name"]: f["properties"]
+            for f in build_protected_waters_geojson(store)["features"]
+            if f["properties"]["outfalls"]
+        }
+    assert {n: b["assets"] for n, b in beaches.items()} == {n: p["outfalls"] for n, p in on_map.items()}
+    assert {n: b["country"] for n, b in beaches.items()} == {n: p["country"] for n, p in on_map.items()}
+
+    if not nrw_answers:
+        # Nothing shows which Welsh names are waters, so they stay as recorded and are not judged.
+        assert set(beaches) == {name for _, _, name in WELSH_RECORDS.values()}
+        assert not any("designated" in b for b in beaches.values())
+        return
+    assert {n: (b["assets"], b.get("classification")) for n, b in beaches.items()} == {
+        "Kinmel Bay (Sandy Cove)": (2, "Good"),
+        "Marine Lake, Rhyl": (1, "Good"),
+        # The record names a place on neither list, so the listed water within 2 km is added.
+        "Lower Dee": (1, None),
+        "Sandy Lane, Chester": (1, "Poor"),
+        "River Usk": (1, None),
+    }
+    assert {n for n, b in beaches.items() if b.get("designated") is False} == {"Lower Dee", "River Usk"}
+    assert on_map["River Usk"]["classification"] == "Not designated"
+    assert beaches["Lower Dee"]["country"] == "England"
+    # A second run adds nothing.
+    _sync(tmp_path)
+    assert _beaches(tmp_path) == beaches
