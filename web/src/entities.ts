@@ -302,7 +302,7 @@ export function renderPlacesView(opts: {
                 ${escapeHtml(kindLabel(selected))} &middot; ${escapeHtml(selected.country)}
                 ${selected.boundary === "pre-2024" ? ` &middot; Pre-2024 boundary name, as recorded by the water company. Not comparable with current constituencies.` : ""}
                 ${selected.separate_rivers ? ` &middot; ${selected.separate_rivers} separate rivers have this name, and this page adds them together` : ""}
-                ${selected.classification ? ` &middot; Annual classification: ${escapeHtml(selected.classification)} (regulatory grade, not live water safety)` : ""}
+                ${selected.classification ? ` &middot; Annual classification${selected.classification_year ? `, ${selected.classification_year}` : ""}: ${escapeHtml(selected.classification)} (regulatory grade, not live water safety)` : ""}
                 ${selected.designated === false ? ` &middot; Named in company records, but not on the official list for England or Wales, so it has no annual classification ${explainBtn("protected_waters_layer")}` : ""}
                 ${selected.other_names?.length ? ` &middot; Records also call it ${escapeHtml(selected.other_names.join(", "))}` : ""}
                 &middot; ${selected.assets.toLocaleString()} monitored storm overflows

@@ -7,6 +7,7 @@ import csv
 import gzip
 import io
 import json
+import re
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -106,9 +107,9 @@ async def fetch_bathing_waters(
         sp = it.get("samplingPoint") or {}
         name_obj = it.get("name") or {}
         name = name_obj.get("_value") if isinstance(name_obj, dict) else str(name_obj)
-        comp = (it.get("latestComplianceAssessment") or {}).get(
-            "complianceClassification"
-        ) or {}
+        assessment = it.get("latestComplianceAssessment") or {}
+        year = re.search(r"/year/(\d{4})$", str(assessment.get("_about") or ""))
+        comp = assessment.get("complianceClassification") or {}
         comp_name = (
             (comp.get("name") or {}).get("_value")
             if isinstance(comp.get("name"), dict)
@@ -121,6 +122,7 @@ async def fetch_bathing_waters(
                 "lat": sp.get("lat"),
                 "long": sp.get("long"),
                 "classification": comp_name,
+                "classification_year": int(year[1]) if year else None,
             }
         )
     return out

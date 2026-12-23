@@ -54,6 +54,18 @@ def read_source_copy(path: Path) -> SourceCopy:
     )
 
 
+def read_newest_copy(path: Path, packaged: Path) -> SourceCopy:
+    """The copy at ``path``, with the rows of the ``packaged`` one if there are none or it is newer.
+
+    A copy at ``path`` with rows but no date is kept, as its age is not known.
+    """
+    held, kept = read_source_copy(path), read_source_copy(packaged)
+    older = held.fetched_at and kept.fetched_at and held.fetched_at < kept.fetched_at
+    if kept.rows and (not held.rows or older):
+        return replace(held, rows=kept.rows, fetched_at=kept.fetched_at)
+    return held
+
+
 def _write_source_copy(path: Path, copy: SourceCopy) -> None:
     payload = {
         "fetched_at": copy.fetched_at.isoformat() if copy.fetched_at else None,
@@ -72,14 +84,16 @@ async def refresh_source_copy(
     fetch: Callable[[], Awaitable[Rows]],
     max_age: timedelta = timedelta(0),
     now: datetime | None = None,
+    packaged: Path | None = None,
 ) -> SourceCopy:
     """The copy at ``path``, asking the source first if the last request is ``max_age`` old.
 
     A failed request keeps the rows already held, and counts as a request: the source is
     not asked again until ``max_age`` has passed. With no rows held, the next call asks.
+    Rows at ``packaged`` count as held.
     """
     now = now or datetime.now(UTC)
-    held = read_source_copy(path)
+    held = read_newest_copy(path, packaged) if packaged else read_source_copy(path)
     if held.rows and held.asked_at is not None and now - held.asked_at < max_age:
         return held
     rows: Rows = []

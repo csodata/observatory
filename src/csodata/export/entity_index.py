@@ -309,6 +309,8 @@ def build_entity_index(
             entry["boundary"] = "pre-2024"
         if listed.get("classification"):
             entry["classification"] = listed["classification"]
+            if listed.get("classification_year"):
+                entry["classification_year"] = listed["classification_year"]
         if other_names := official.other_names(listed):
             entry["other_names"] = list(other_names)
         if kind == "beach" and official.is_unlisted(b["name"]):

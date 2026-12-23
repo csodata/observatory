@@ -6,9 +6,11 @@ them, and often by an older name. ``OfficialWaters.split`` gives the names on th
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -16,9 +18,12 @@ import httpx
 
 from csodata.geo import is_valid_uk_latlon
 from csodata.ingest.environment import EA_BWQ_ROOT, NRW_BWQ_ROOT, fetch_bathing_waters
-from csodata.ingest.source_copy import read_source_copy
+from csodata.ingest.source_copy import read_newest_copy
 
 Row = dict[str, Any]
+
+# Dated copies for builds that hold no newer one: both services can refuse the hosted build.
+PACKAGED_DIR = Path(__file__).parents[1] / "export" / "assets"
 
 
 @dataclass(frozen=True)
@@ -27,13 +32,30 @@ class BathingWaterList:
     source: str
     url: str
     file: str  # the copy held in data/cache
+    packaged_file: str  # the copy kept in the package
+    credit: str
+
+    @property
+    def packaged(self) -> Path:
+        return PACKAGED_DIR / self.packaged_file
 
 
 ENGLAND = BathingWaterList(
-    "England", "EA Bathing Water Quality API", EA_BWQ_ROOT, "protected_waters.json"
+    "England",
+    "EA Bathing Water Quality API",
+    EA_BWQ_ROOT,
+    "protected_waters.json",
+    "bathing_waters_england.json",
+    "Contains Environment Agency information © Environment Agency and database right",
 )
 WALES = BathingWaterList(
-    "Wales", "NRW Bathing Water Quality API", NRW_BWQ_ROOT, "nrw_bathing_waters.json"
+    "Wales",
+    "NRW Bathing Water Quality API",
+    NRW_BWQ_ROOT,
+    "nrw_bathing_waters.json",
+    "bathing_waters_wales.json",
+    "Contains Natural Resources Wales information © Natural Resources Wales and Database Right. "
+    "All rights Reserved.",
 )
 BATHING_WATER_LISTS = (ENGLAND, WALES)
 
@@ -83,11 +105,29 @@ async def fetch_official_list(client: httpx.AsyncClient, source: BathingWaterLis
                 "lat": round(float(lat), 5),
                 "lon": round(float(lon), 5),
                 "classification": it.get("classification"),
+                "classification_year": it.get("classification_year"),
                 "country": source.country,
                 "source": source.source,
             }
         )
     return rows
+
+
+def write_packaged_list(source: BathingWaterList, rows: list[Row], now: datetime | None = None) -> None:
+    """Replace the copy of a list kept in the package, one water to a line."""
+    head = {
+        "source": source.source,
+        "url": source.url,
+        "licence": "Open Government Licence v3.0",
+        "credit": source.credit,
+        "refresh": "Run `uv run csodata package-bathing-waters` once each year's grades are published.",
+        "fetched_at": (now or datetime.now(UTC)).isoformat(timespec="seconds"),
+    }
+    fields = "".join(f" {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)},\n" for k, v in head.items())
+    lines = ",\n".join(
+        "  " + json.dumps(row, ensure_ascii=False) for row in sorted(rows, key=lambda r: str(r["id"]))
+    )
+    source.packaged.write_text(f'{{\n{fields} "rows": [\n{lines}\n ]\n}}\n', encoding="utf-8")
 
 
 class OfficialWaters:
@@ -104,7 +144,8 @@ class OfficialWaters:
 
     @classmethod
     def held(cls, cache_dir: Path) -> OfficialWaters:
-        copies = [read_source_copy(cache_dir / lst.file).rows for lst in BATHING_WATER_LISTS]
+        """Each list as last fetched, or as packaged if that is newer or none was fetched."""
+        copies = [read_newest_copy(cache_dir / x.file, x.packaged).rows for x in BATHING_WATER_LISTS]
         return cls((row for rows in copies for row in rows), complete=all(copies))
 
     @staticmethod

@@ -1036,7 +1036,7 @@ function renderProtectedWaterDrawer(props: ProtectedWaterProps): void {
         : "Designated bathing water";
   const hasGrade = props.kind === "bathing" && !undesignated && props.classification !== "Designated";
   const gradeHtml = hasGrade
-    ? `${escapeHtml(props.classification)} <span class="muted-inline">(annual regulatory grade)</span>`
+    ? `${escapeHtml(props.classification)} <span class="muted-inline">(${props.classification_year ? `${Number(props.classification_year)} ` : ""}annual regulatory grade)</span>`
     : `— <span class="muted-inline">(${undesignated ? "not on the official list for England or Wales" : "no grade in the source"})</span>`;
   // With no linked monitor nothing is measured here, so no row may read 0.
   const linked = Number(props.outfalls);

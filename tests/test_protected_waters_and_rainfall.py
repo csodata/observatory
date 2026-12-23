@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 from csodata.cli import app
 from csodata.export.entity_index import build_entity_index
 from csodata.export.web_bundle import build_ea_trends, export_web_bundles
-from csodata.ingest import adapters
+from csodata.ingest import adapters, bathing_waters
 from csodata.ingest.bathing_waters import OfficialWaters
 from csodata.ingest.ea_registry import apply_ea_crosswalk
 from csodata.ingest.environment import (
@@ -524,6 +524,38 @@ def test_failed_sync_with_no_copy_still_exports(lakehouse: Path) -> None:
     asked = ea.call_count
     _sync(lakehouse)
     assert ea.call_count > asked
+
+
+@respx.mock
+def test_packaged_grades_are_used_when_both_sources_refuse_and_none_is_held(
+    lakehouse: Path, no_packaged_bathing_waters: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bathing_waters, "PACKAGED_DIR", no_packaged_bathing_waters)
+    ea = respx.get(EA_BWQ_ROOT).mock(return_value=httpx.Response(429))
+    nrw = respx.get(NRW_BWQ_ROOT).mock(return_value=httpx.Response(429))
+    respx.get(MET_OFFICE_UK_RAINFALL_URL).mock(return_value=_met_office(2025))
+
+    code, output = _sync(lakehouse)
+    assert code == 1
+    assert output.count("failed (HTTP 429)") == 2 and "No copy held" not in output
+    southsea = _beaches(lakehouse)["Southsea East"]
+    assert southsea["classification"] and southsea["classification_year"] >= 2026
+
+    # The refusal is remembered, so later builds that day warn without asking.
+    asked = (ea.call_count, nrw.call_count)
+    assert _sync(lakehouse)[0] == 1
+    assert (ea.call_count, nrw.call_count) == asked
+
+
+def test_packaged_lists_are_whole_dated_and_credited(no_packaged_bathing_waters: Path) -> None:
+    for lst, fewest in ((bathing_waters.ENGLAND, 400), (bathing_waters.WALES, 100)):
+        stored = json.loads((no_packaged_bathing_waters / lst.packaged_file).read_text(encoding="utf-8"))
+        assert stored["credit"] == lst.credit and "Open Government Licence" in stored["licence"]
+        assert datetime.fromisoformat(stored["fetched_at"]).tzinfo
+        rows = stored["rows"]
+        assert len({r["id"] for r in rows}) == len(rows) >= fewest
+        assert all(r["classification"] and r["classification_year"] for r in rows)
+        assert {r["country"] for r in rows} == {lst.country}
 
 
 WELSH_RECORDS = {

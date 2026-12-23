@@ -230,6 +230,7 @@ def build_protected_waters_geojson(
                     "kind": "bathing",
                     "name": name,
                     "classification": bw.get("classification") or "Designated",
+                    "classification_year": bw.get("classification_year"),
                     "country": bw.get("country") or "England",
                     "outfalls": b["outfalls"] if b else 0,
                     "discharging": b["discharging"] if b else 0,

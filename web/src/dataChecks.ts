@@ -50,6 +50,10 @@ export interface DataChecks {
 export const CORRECTIONS_LOG: Array<{ date: string; text: string }> = [
   {
     date: "23 Dec 2026",
+    text: "Annual classifications of bathing waters now show on the published site. The entries below say that they did, but both official sources refused the requests from the site's build, so no water had one. Monitors were also not linked to a bathing water within 2 km. The build now has its own copy of both lists, fetched on 23 Dec 2026, for when a source refuses. Each classification now shows its year.",
+  },
+  {
+    date: "23 Dec 2026",
     text: "The coastal model used to start each run with an empty sea, so the first hours of the map timeline left out sewage discharged before them. It now starts 72 hours earlier. River mouths also receive discharges that were still on their way downstream when the timeline starts. Estimates for bathing and shellfish waters are higher as a result, by about a quarter at a typical water on 23 Dec 2026, and are not comparable with those shown before.",
   },
   {

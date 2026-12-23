@@ -504,7 +504,7 @@ export const GLOSSARY = {
     summary:
       "Bathing waters on the official lists for England and Wales, with their annual classification, and shellfish waters named in annual returns. Each shows its linked monitors and their 2025 totals.",
     formula:
-      "Lists: Environment Agency (England) and Natural Resources Wales. Joined names in records are separated, and older names updated, to match the lists. A monitor whose records name no listed bathing water is linked to the nearest within 2.0 km, if it is coastal, estuarine or Welsh Water's. A bathing water on neither list is marked \"not designated\". Shellfish waters are grouped by name.",
+      "Lists: Environment Agency (England) and Natural Resources Wales, as last fetched, or a copy from 23 Dec 2026 if the source refuses the site's build. Each grade shows its year. Joined names in records are separated, and older names updated, to match the lists. A monitor whose records name no listed bathing water is linked to the nearest within 2.0 km, if it is coastal, estuarine or Welsh Water's. A bathing water on neither list is marked \"not designated\". Shellfish waters are grouped by name.",
     caveat:
       "Annual bathing water classifications (Excellent, Good, Sufficient, Poor) are multi-year regulatory grades and never indicate current bacterial levels or whether water is safe to enter. For 15 Welsh waters the 2026 grade leaves out samples from 2024, and Natural Resources Wales says that some of these grades are less certain. Scottish bathing waters are not included.",
     methodAnchor: "method-protected-waters",
