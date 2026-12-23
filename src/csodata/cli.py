@@ -85,6 +85,12 @@ from csodata.ingest.rivers import (
     ingest_os_open_rivers,
     snap_assets_to_rivers,
 )
+from csodata.ingest.sector_rain import (
+    RAIN_ASSET,
+    fetch_sector_rain,
+    load_sector_rain,
+    write_sector_rain,
+)
 from csodata.ingest.sensors import apply_sensor_crosswalk, import_sensor_csv
 from csodata.ingest.source_copy import SourceCopy, read_source_copy, refresh_source_copy
 from csodata.ingest.thames_history import backfill_thames_history
@@ -417,15 +423,16 @@ def monthly_report(
 
 @app.command("coastal-study")
 def coastal_study(
-    offline: bool = typer.Option(False, "--offline", help="Use the cached ERA5 file only."),
     out_md: Path = typer.Option(Path("reports/solent_coastal_deep_dive.md"), "--out-md"),
     data_dir: Path = typer.Option(Path("data"), "--data-dir"),
 ) -> None:
-    """Run Track 3: Solent & Southern Coast 2020-2023 ERA5, tidal & E. coli deep-dive."""
+    """Run Track 3: Solent & Southern Coast 2020-2023 rainfall, tidal & E. coli deep-dive.
+
+    Uses rainfall and samples kept in the package, and makes no requests.
+    """
     with LakehouseStore(data_dir) as store:
         res = run_coastal_deep_dive(
             store,
-            fetch_live=not offline,
             out_md=out_md,
             out_json=data_dir / "exports" / "coastal_study.json",
         )
@@ -437,6 +444,37 @@ def coastal_study(
     linkage = res["solent_bwq_linkage"]
     colour = "green" if linkage["total_samples_2021_2023"] else "yellow"
     console.print(f"[{colour}]Bathing water samples:[/{colour}] {escape(describe_bwq_linkage(linkage))}")
+
+
+@app.command("sync-sector-rain")
+def sync_sector_rain_cmd(
+    refresh: bool = typer.Option(False, "--refresh", help="Fetch again even if the file is held."),
+    out: Path = typer.Option(RAIN_ASSET, "--out", help="Defaults to the file in the package."),
+) -> None:
+    """Fetch the 2020-2023 Open-Meteo rainfall for the coastal study, once. Not part of the site build."""
+    import httpx
+
+    if not refresh:
+        try:
+            load_sector_rain(out)
+        except ValueError:
+            pass
+        else:
+            console.print(f"Rainfall held in {out}. Nothing requested.")
+            return
+
+    async def _fetch() -> dict[str, list[float]]:
+        headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
+        async with httpx.AsyncClient(timeout=45.0, headers=headers, follow_redirects=True) as client:
+            return await fetch_sector_rain(client)
+
+    try:
+        series = asyncio.run(_fetch())
+    except (httpx.HTTPError, ValueError) as exc:
+        console.print(f"[red]Rainfall not fetched, nothing written:[/red] {escape(f'{type(exc).__name__}: {exc}')}")
+        raise typer.Exit(1) from exc
+    write_sector_rain(series, out)
+    console.print(f"[green]Rainfall for {len(series)} sectors written to {out}[/green]")
 
 
 @app.command("sync-solent-samples")

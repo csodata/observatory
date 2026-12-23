@@ -46,6 +46,8 @@ The HadUK-Grid row was checked on 23 December 2026. The [CEDA catalogue](https:/
 
 The Environment Agency's [bathing water page](https://environment.data.gov.uk/bwq/) gives OGL v3.0, checked on 23 December 2026. 740 of its samples are kept in `solent_bwq_samples_2021_2023.json`, with the licence and credit inside the file.
 
+Hourly Open-Meteo rainfall for six points on the south coast, December 2020 to December 2023, is kept in `sector_rain_2020_2023.json.gz` under CC BY 4.0. The credit, a link and a note of the changes are inside the file.
+
 OS Open Rivers is recorded in the code as OGL v3.0. Its own licence statement was not readable during this check.
 
 ## Can these be combined under CC BY-SA 4.0?

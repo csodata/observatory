@@ -39,3 +39,9 @@ def test_grades_are_synced_after_the_models_and_cannot_stop_the_build() -> None:
     assert names.index("sync-rivers") < names.index("model-transport") < sync
     assert sync < names.index("export-web")
     assert "--max-age-hours 24" in commands[sync] and "|| echo \"::warning" in commands[sync]
+
+
+def test_a_failed_coastal_study_is_not_hidden() -> None:
+    script = next(s["run"] for s in _steps() if "csodata coastal-study" in s.get("run", ""))
+    line = next(x for x in script.replace("\\\n", " ").splitlines() if "csodata coastal-study" in x)
+    assert '|| echo "::warning' in line

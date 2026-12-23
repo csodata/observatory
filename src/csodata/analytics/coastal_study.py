@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -11,26 +10,15 @@ from statistics import median
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import httpx
-
 from csodata.analytics.diurnal import compute_diurnal_profiles
 from csodata.analytics.dry_day import compute_rain_attribution
 from csodata.analytics.tidal import assess_tidal_persistence
 from csodata.ingest.bathing_samples import SAMPLES_ASSET, load_samples
-from csodata.ingest.environment import fetch_open_meteo_hourly
+from csodata.ingest.sector_rain import RAIN_ASSET, load_sector_rain
 from csodata.schema import ensure_utc
 from csodata.storage import LakehouseStore
 
 UK_TZ = ZoneInfo("Europe/London")
-
-COASTAL_SECTORS: dict[str, tuple[float, float]] = {
-    "solent_harbours": (50.79, -1.03),
-    "isle_of_wight": (50.67, -1.28),
-    "west_sussex": (50.80, -0.55),
-    "east_sussex": (50.81, 0.25),
-    "east_kent": (51.18, 1.38),
-    "north_kent": (51.37, 1.05),
-}
 
 SECTOR_KEYWORDS: dict[str, tuple[str, ...]] = {
     "solent_harbours": (
@@ -153,44 +141,6 @@ def classify_coastal_sector(name: str | None) -> str:
     return "west_sussex"
 
 
-async def _fetch_era5_sectors(
-    cache_path: Path,
-) -> dict[str, dict[datetime, float]]:
-    """Fetch (or load cached) 2020-12-25..2023-12-02 Open-Meteo ERA5 hourly rain for 6 sectors."""
-    if cache_path.exists():
-        raw = json.loads(cache_path.read_text(encoding="utf-8"))
-        return {
-            sec: {datetime.fromisoformat(k): float(v) for k, v in series.items()}
-            for sec, series in raw.items()
-        }
-
-    out: dict[str, dict[datetime, float]] = {}
-    headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
-    async with httpx.AsyncClient(timeout=45.0, headers=headers, follow_redirects=True) as client:
-        for sec, (lat, lon) in COASTAL_SECTORS.items():
-            ms = await fetch_open_meteo_hourly(
-                client,
-                station_id=f"era5_{sec}",
-                lat=lat,
-                lon=lon,
-                start_date="2020-12-25",
-                end_date="2023-12-02",
-                archive=True,
-            )
-            out[sec] = {
-                m.timestamp_utc: m.value for m in ms if m.parameter == "rainfall_mm"
-            }
-            await asyncio.sleep(0.4)
-
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    serial = {
-        sec: {k.isoformat(): v for k, v in series.items()}
-        for sec, series in out.items()
-    }
-    cache_path.write_text(json.dumps(serial), encoding="utf-8")
-    return out
-
-
 def _median_count(
     samples: list[dict[str, Any]], name: str
 ) -> tuple[float | None, bool]:
@@ -273,10 +223,10 @@ def describe_bwq_linkage(linkage: dict[str, Any]) -> str:
 
 def run_coastal_deep_dive(
     store: LakehouseStore,
-    fetch_live: bool = True,
     out_md: Path = Path("reports/solent_coastal_deep_dive.md"),
     out_json: Path = Path("data/exports/coastal_study.json"),
     bwq_path: Path = SAMPLES_ASSET,
+    rain_path: Path = RAIN_ASSET,
 ) -> dict[str, Any]:
     """Run Track 3 coastal deep-dive on the 2020-2023 Beachbuoy archive."""
     events_df = store.query_df(
@@ -308,12 +258,7 @@ def run_coastal_deep_dive(
     for r in receptors_df.to_dicts():
         receptors_by_event.setdefault(r["event_uid"], []).append(r)
 
-    era5_cache = store.root_dir / "cache" / "era5_coastal_2021_2023.json"
-    if fetch_live or not era5_cache.exists():
-        sector_rain = asyncio.run(_fetch_era5_sectors(era5_cache))
-    else:
-        sector_rain = asyncio.run(_fetch_era5_sectors(era5_cache))
-
+    sector_rain = load_sector_rain(rain_path)
     bwq_samples, no_samples_reason = load_samples(bwq_path)
 
     events = events_df.to_dicts()
