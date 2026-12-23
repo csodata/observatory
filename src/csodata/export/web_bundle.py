@@ -727,6 +727,11 @@ def export_web_bundles(
         ("plume_field_bact.bin", "plume_field_bact_bin"),
         ("plume_particles.bin", "plume_particles_bin"),
         ("rain_radar.bin", "rain_radar_bin"),
+        ("transport_earlier.json", "transport_earlier_json"),
+        ("plume_field_earlier.bin", "plume_field_earlier_bin"),
+        ("plume_field_bact_earlier.bin", "plume_field_bact_earlier_bin"),
+        ("plume_particles_earlier.bin", "plume_particles_earlier_bin"),
+        ("rain_radar_earlier.bin", "rain_radar_earlier_bin"),
         ("wwtw_forensics.json", "wwtw_forensics_json"),
     ):
         src_f = store.root_dir / "exports" / fname
@@ -734,6 +739,9 @@ def export_web_bundles(
         if src_f.exists():
             shutil.copy2(src_f, dst_f)
             outputs[key] = str(dst_f)
+        elif "_earlier" in fname:
+            # Left from another build, these hours would not join on to the timeline.
+            dst_f.unlink(missing_ok=True)
 
     # Export 5-year EA Annual Returns trends if ea_annual_returns is populated
     ea_rows_cnt = int(

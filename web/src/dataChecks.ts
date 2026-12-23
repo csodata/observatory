@@ -37,6 +37,10 @@ export interface DataChecks {
 export const CORRECTIONS_LOG: Array<{ date: string; text: string }> = [
   {
     date: "23 Dec 2026",
+    text: "The coastal model used to start each run with an empty sea, so the first hours of the map timeline left out sewage discharged before them. It now starts 72 hours earlier. River mouths also receive discharges that were still on their way downstream when the timeline starts. Estimates for bathing and shellfish waters are higher as a result, by about a quarter at a typical water on 23 Dec 2026, and are not comparable with those shown before.",
+  },
+  {
+    date: "23 Dec 2026",
     text: "Monitor pages named the wrong bathing or shellfish water for thousands of overflows. Every overflow in a river basin was given one designated water from anywhere in that basin. In the 19 Dec 2026 data, 2,883 were said to feed the Nidd at Knaresborough; the corrected rule finds 37. The name now follows the river downstream. The map's bathing and shellfish filter uses the same link, so its results have changed too.",
   },
   {

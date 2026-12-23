@@ -46,6 +46,76 @@ def test_tidal_reversal_and_okubo_growth() -> None:
     assert s0 < s6 < s24
 
 
+def _harbour_run(n_hours: int, sources: tuple[str, ...] = ("a", "b", "c"), seed: int = 1, **kwargs):
+    """A run of steady sources in and outside Portsmouth Harbour, without a store."""
+    from csodata.analytics import coastal_plume as cp
+
+    loaded = load_mask(PACKAGED_MASK_PATH)
+    assert loaded is not None
+    mask = LandMask(grid=loaded[0], cell_m=loaded[1])
+    t0 = datetime(2026, 12, 19, tzinfo=UTC)
+    places = {"a": (50.815, -1.105), "b": (50.77, -1.09), "c": (50.86, -1.37)}
+    rows = []
+    for name in sources:
+        e, n = wgs84_to_osgb(*places[name])
+        rows.append(
+            {
+                "source_id": name,
+                "source_name": name,
+                "source_type": "direct_coastal",
+                "release_e": e,
+                "release_n": n,
+                "flux": np.ones(n_hours),
+            }
+        )
+    nan = np.full((len(rows), n_hours), np.nan)
+    return cp._Run(
+        mask=mask,
+        sources=rows,
+        forcing=SourceForcing(nan, nan, nan, nan, np.tile([1.0, 0.2], (len(rows), 1)), None, "synthetic", 0.03),
+        kernels=[],
+        t_dts=[t0 + timedelta(hours=i) for i in range(n_hours)],
+        n_released=np.full(len(rows), 8),
+        n_map=8,
+        first_frame=0,
+        first_stats=0,
+        seed=seed,
+        **kwargs,
+    )
+
+
+def test_a_source_moves_the_same_whatever_else_is_in_the_run() -> None:
+    """What lets a later build use stored fields: no particle depends on another."""
+    from csodata.analytics import coastal_plume as cp
+
+    alone = cp._simulate_sources(_harbour_run(12, ("b",)), 0, 1).hours
+    together = cp._simulate_sources(_harbour_run(12), 0, 3).hours
+    for one, all_three in zip(alone, together, strict=True):
+        n = one.x.size  # hours are ordered by source, so "b" is the middle third
+        assert np.array_equal(one.x, all_three.x[n : 2 * n])
+        assert np.array_equal(one.y, all_three.y[n : 2 * n])
+
+    # A run that starts later moves the releases they share in the same way.
+    late = _harbour_run(12, ("b",))
+    late.t_dts, late.sources[0]["flux"] = late.t_dts[4:], np.ones(8)
+    hour = cp._simulate_sources(late, 0, 1).hours[-1]
+    assert np.array_equal(hour.x, alone[-1].x[-hour.x.size :])
+
+
+def test_particle_draws_are_standard_normal_and_unrelated() -> None:
+    from csodata.analytics.coastal_plume import particle_keys, particle_normals, source_key
+
+    keys = np.concatenate([particle_keys(source_key("s", 1), h, 96) for h in range(500_000, 501_000)])
+    assert np.unique(keys).size == keys.size
+    x0, y0 = particle_normals(keys, 0)
+    x1, _ = particle_normals(keys, 1)
+    for z in (x0, y0, x1):
+        assert abs(z.mean()) < 0.015 and abs(z.std() - 1.0) < 0.015
+        assert abs((np.abs(z) > 1.96).mean() - 0.05) < 0.005
+    for a, b in ((x0, y0), (x0, x1), (x0[:-1], x0[1:]), (x0[:-96], x0[96:])):
+        assert abs(np.corrcoef(a, b)[0, 1]) < 0.015
+
+
 def test_unified_coastal_and_river_mouth_plumes(tmp_path: Path) -> None:
     t0 = datetime(2026, 12, 19, 0, 0, tzinfo=UTC)
     timestamps = [(t0 + timedelta(hours=i)).isoformat() for i in range(13)]
@@ -135,7 +205,21 @@ def test_unified_coastal_and_river_mouth_plumes(tmp_path: Path) -> None:
             for lon, lat, *_ in frame:
                 easting, northing = wgs84_to_osgb(lat, lon)
                 assert easting is not None and northing is not None
-                assert not mask.is_land(easting, northing)
+                # Dots are rounded to 0.0001 degrees, up to 7 m, which can cross a cell edge.
+                near = np.array([-7.0, 0.0, 7.0])
+                dx, dy = np.meshgrid(near, near)
+                assert not mask.land_at(easting + dx, northing + dy).all()
+
+
+def test_every_particle_of_a_run_is_in_water(tmp_path: Path) -> None:
+    """The unrounded positions, for a source in a narrow harbour."""
+    from csodata.analytics import coastal_plume as cp
+
+    run = _harbour_run(n_hours=30)
+    batch = cp._simulate_sources(run, 0, len(run.sources))
+    assert sum(h.x.size for h in batch.hours) > 1000
+    for hour in batch.hours:
+        assert not run.mask.land_at(hour.x, hour.y).any()
 
 
 def test_small_sources_not_starved_by_large_rivers(tmp_path: Path) -> None:

@@ -124,7 +124,7 @@ Contrast: body text and figures at least 4.5:1 against their surface; large figu
 | --- | --- | --- |
 | Which monitors? | Filter bar | Status buttons with counts, company, water type, name, flags |
 | What am I looking at? | Key and layers | What colour shows, and a tick box on the row of each layer |
-| When? | Timeline (spread estimate only) | Play, speed, step, hour. Nothing that is not about time |
+| When? | Timeline (spread estimate only) | Play, speed, hours shown, step, hour. Nothing that is not about time |
 
 - The status buttons are the summary, the filter and the key for live status. With all shown, none is pressed. Pressing one shows only that status, and pressing others adds them. Each count respects every filter except status. Their dots are hidden when colour shows something else.
 - At 1100 px and above: the filter bar is always visible above the map, the key floats on the map and is open by default, and `Lists` (companies, river basins) opens beside the map and is closed by default. Open and closed states persist in `localStorage`.

@@ -16,6 +16,9 @@ Method (see ``docs/design/plume-model.md``):
   conserved and every such contact is counted.
 * Field: particle mass is deposited on the water cells of the mask and smoothed
   by masked (no-flux) diffusion, so concentration never crosses or sits on land.
+* Repeatability: each particle draws its random numbers from its own source, release hour
+  and number, so nothing else in the run affects its path. A later build that sees the same
+  release and currents gets the same path, and can use the stored field (``plume_cache.py``).
 * Receptors: exposure is the value of that field at the receptor's water cell, read
   through the smoothing kernel of that one cell. Sources near a receptor release
   extra particles that count only here, which cuts random noise at little cost.
@@ -24,18 +27,26 @@ Method (see ``docs/design/plume-model.md``):
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import math
+import mmap
+import multiprocessing
+import os
+import pickle
 import struct
+import tempfile
 import zlib
+from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
 import numpy as np
-from pyproj import Transformer
+from pyproj import Transformer, proj_version_str
 from scipy import ndimage
 
 from csodata.analytics.marine_forcing import (
@@ -45,6 +56,16 @@ from csodata.analytics.marine_forcing import (
     GriddedCurrents,
     fetch_amm15_currents,
 )
+from csodata.analytics.plume_cache import (
+    Floors,
+    HourStore,
+    TileHour,
+    from_codes,
+    hour_path,
+    prune_hours,
+    to_codes,
+)
+from csodata.analytics.point_forcing import VARIABLES, sync_point_forcing
 from csodata.analytics.river_transport import RiverTransportResult
 from csodata.analytics.tidal import M2_TIDAL_PERIOD_HOURS
 from csodata.analytics.water_mask import (
@@ -81,6 +102,7 @@ WIND_DRIFT_FALLBACK = 0.03
 NEARSHORE_M = 500.0
 CROSS_SHORE_K_FACTOR = 0.1
 DISTANCE_CAP_M = 600.0
+OPEN_SEA_BLOCK_M = 1000.0
 
 FIELD_YOUNG_AGE_H = 6.0
 FIELD_YOUNG_ITERS = 8  # at 1 mask cell: sigma ~ 2 cells
@@ -95,6 +117,19 @@ EXPORT_LOG_DECADES = 2.5  # matches the map colour range; fainter tails are not 
 PARTICLE_SAMPLE_PER_FRAME = 1500
 RECEPTOR_SEARCH_M = 1000.0
 RNG_SEED = 20261221
+# Part of every stored field's digest. Raise it when the field's method changes in a way
+# that the constants above do not show.
+FIELD_VERSION = 1
+# Stored fields keep values this many times fainter than the map draws, so that they still
+# serve when the highest value, which sets what is drawn, comes down.
+FLOOR_MARGIN = 3.0
+PEAK_SAMPLE_HOURS = 12
+
+
+def worker_count() -> int:
+    """Threads for the model: the processors this process may use, at most eight."""
+    count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    return max(1, min(8, count))
 
 
 # ---------------------------------------------------------------------------
@@ -111,6 +146,7 @@ class LandMask:
     source: str = MASK_SOURCE_GENERALISED
     coast: np.ndarray | None = None  # cells a shoreline passes through (display exclusion)
     _dist: np.ndarray | None = field(default=None, repr=False)
+    _open: np.ndarray | None = field(default=None, repr=False)
 
     # -- point lookups -----------------------------------------------------
     def land_at(self, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
@@ -139,22 +175,56 @@ class LandMask:
             return True
         return not bool(self.grid[y0:y1, x0:x1].any())
 
+    def _open_sea(self) -> np.ndarray:
+        """Blocks of ``OPEN_SEA_BLOCK_M`` with no land in them or in the eight around them."""
+        if self._open is None:
+            k = max(1, int(round(OPEN_SEA_BLOCK_M / self.cell_m)))
+            ny, nx = self.grid.shape
+            padded = np.pad(self.grid, ((0, -ny % k), (0, -nx % k)))
+            land = padded.reshape(padded.shape[0] // k, k, padded.shape[1] // k, k).any(axis=(1, 3))
+            self._open = ~ndimage.binary_dilation(land, structure=np.ones((3, 3), dtype=bool))
+        return self._open
+
     def path_is_water(
         self, x0: np.ndarray, y0: np.ndarray, x1: np.ndarray, y1: np.ndarray
     ) -> np.ndarray:
-        """Vectorised segment test sampled at half-cell spacing (endpoint included)."""
+        """Vectorised segment test sampled at half-cell spacing (endpoint included).
+
+        The number of samples depends only on a segment's own length, so the answer for
+        one segment never depends on the others.
+        """
         x0 = np.asarray(x0, dtype=float)
         y0 = np.asarray(y0, dtype=float)
-        x1 = np.asarray(x1, dtype=float)
-        y1 = np.asarray(y1, dtype=float)
+        dx = np.asarray(x1, dtype=float) - x0
+        dy = np.asarray(y1, dtype=float) - y0
+        out = np.ones(x0.shape, dtype=bool)
         if x0.size == 0:
-            return np.zeros(0, dtype=bool)
-        length = np.hypot(x1 - x0, y1 - y0)
-        steps = max(1, int(math.ceil(float(length.max()) / (0.5 * self.cell_m))))
-        frac = np.arange(1, steps + 1, dtype=float) / steps
-        xs = x0[:, None] + (x1 - x0)[:, None] * frac[None, :]
-        ys = y0[:, None] + (y1 - y0)[:, None] * frac[None, :]
-        return ~self.land_at(xs, ys).any(axis=1)
+            return out
+        length = np.hypot(dx, dy)
+        # Most steps start too far from land to reach it. First by the distance grid, whose
+        # value d means land is more than d - 1 cells away, centre to centre.
+        near = self._distance_cells()
+        ix = np.clip(np.floor(x0 / self.cell_m).astype(np.int64), 0, near.shape[1] - 1)
+        iy = np.clip(np.floor(y0 / self.cell_m).astype(np.int64), 0, near.shape[0] - 1)
+        reach = length >= (near[iy, ix] - 2.5) * self.cell_m
+        # Then by blocks: a step shorter than a block that starts in open sea.
+        open_sea = self._open_sea()
+        block = max(1, int(round(OPEN_SEA_BLOCK_M / self.cell_m))) * self.cell_m
+        bx = np.floor(x0 / block).astype(np.int64)
+        by = np.floor(y0 / block).astype(np.int64)
+        inside = (bx >= 0) & (by >= 0) & (bx < open_sea.shape[1]) & (by < open_sea.shape[0])
+        clear = np.zeros(x0.shape, dtype=bool)
+        clear[inside] = open_sea[by[inside], bx[inside]]
+        check = np.flatnonzero(reach & (~clear | (length >= block)))
+        # At least one sample per half cell, in multiples of four to keep the groups few.
+        steps = np.maximum(1, np.ceil(length[check] / (2.0 * self.cell_m))).astype(np.int64) * 4
+        for n in np.unique(steps):
+            i = check[steps == n]
+            frac = np.arange(1, n + 1, dtype=float) / n
+            xs = x0[i, None] + dx[i, None] * frac
+            ys = y0[i, None] + dy[i, None] * frac
+            out[i] = ~self.land_at(xs, ys).any(axis=1)
+        return out
 
     def is_water_path(self, start_e: float, start_n: float, end_e: float, end_n: float) -> bool:
         return bool(
@@ -180,6 +250,11 @@ class LandMask:
             self._dist = dist
         return self._dist
 
+    def prepare(self) -> None:
+        """Work out the lookup grids now, before threads share this mask."""
+        self._distance_cells()
+        self._open_sea()
+
     def distance_m(self, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
         """Approximate distance to land (m), capped at about ``DISTANCE_CAP_M``."""
         dist = self._distance_cells()
@@ -189,15 +264,15 @@ class LandMask:
 
     def normal_xy(self, xs: np.ndarray, ys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Unit vectors pointing away from land (zero where undefined, e.g. open sea)."""
-        dist = self._distance_cells().astype(np.int16)
+        dist = self._distance_cells()
         ny, nx = dist.shape
         ix = np.clip(np.floor(np.asarray(xs) / self.cell_m).astype(np.int64), 2, nx - 3)
         iy = np.clip(np.floor(np.asarray(ys) / self.cell_m).astype(np.int64), 2, ny - 3)
         gx = np.zeros(ix.shape, dtype=float)
         gy = np.zeros(ix.shape, dtype=float)
         for d in (1, 2):
-            gx += (dist[iy, ix + d] - dist[iy, ix - d]) / d
-            gy += (dist[iy + d, ix] - dist[iy - d, ix]) / d
+            gx += (dist[iy, ix + d].astype(np.int16) - dist[iy, ix - d]) / d
+            gy += (dist[iy + d, ix].astype(np.int16) - dist[iy - d, ix]) / d
         mag = np.hypot(gx, gy)
         ok = mag > 1e-9
         nxv = np.where(ok, gx / np.where(ok, mag, 1.0), 0.0)
@@ -393,11 +468,15 @@ def _grid_key(lat: float, lon: float, grid_deg: float) -> tuple[float, float]:
 
 async def fetch_marine_and_wind_grid(
     coords: list[tuple[float, float]],
-    forecast_days: int = 4,
+    forecast_days: int = 2,
     grid_deg: float = 0.25,
     include_currents: bool = True,
+    past_days: int = 3,
 ) -> dict[tuple[float, float], dict[str, dict[str, float]]]:
-    """Fetch Open-Meteo Marine surface currents and 10 m wind on ``grid_deg`` cells."""
+    """Fetch Open-Meteo Marine surface currents and 10 m wind on ``grid_deg`` cells.
+
+    A cell lacks the keys of a feed whose request failed or was not made.
+    """
     cells = sorted({_grid_key(lat, lon, grid_deg) for lat, lon in coords})
     if not cells:
         return {}
@@ -409,12 +488,7 @@ async def fetch_marine_and_wind_grid(
     async with httpx.AsyncClient(timeout=20.0, headers=headers, follow_redirects=True) as client:
 
         async def _fetch_cell(glat: float, glon: float) -> None:
-            cell_data: dict[str, dict[str, float]] = {
-                "u_cur": {},
-                "v_cur": {},
-                "u_wind": {},
-                "v_wind": {},
-            }
+            cell_data: dict[str, dict[str, float]] = {}
             async with sem:
                 if include_currents:
                     try:
@@ -425,13 +499,14 @@ async def fetch_marine_and_wind_grid(
                                 "latitude": glat,
                                 "longitude": glon,
                                 "hourly": "ocean_current_velocity,ocean_current_direction",
-                                "past_days": 3,
+                                "past_days": past_days,
                                 "forecast_days": forecast_days,
                                 "timezone": "UTC",
                             },
                             max_retries=2,
                             base_delay=1.0,
                         )
+                        cell_data["u_cur"], cell_data["v_cur"] = {}, {}
                         mh = m_json.get("hourly") or {}
                         for ts, vel_kmh, deg in zip(
                             mh.get("time") or [],
@@ -457,13 +532,14 @@ async def fetch_marine_and_wind_grid(
                             "latitude": glat,
                             "longitude": glon,
                             "hourly": "wind_speed_10m,wind_direction_10m",
-                            "past_days": 3,
+                            "past_days": past_days,
                             "forecast_days": forecast_days,
                             "timezone": "UTC",
                         },
                         max_retries=2,
                         base_delay=1.0,
                     )
+                    cell_data["u_wind"], cell_data["v_wind"] = {}, {}
                     wh = w_json.get("hourly") or {}
                     for ts, wspd_kmh, wdeg in zip(
                         wh.get("time") or [],
@@ -557,24 +633,33 @@ def _build_source_forcing(
             cache_dir=data_dir / "cache" / "amm15",
             land_at=land_at,
         )
-        try:
-            weather = asyncio.run(
-                fetch_marine_and_wind_grid(
-                    list(zip(lats, lons, strict=True)), include_currents=gridded is None
-                )
+        include_currents = gridded is None
+
+        async def _fetch(
+            cells: list[tuple[float, float]], past_days: int
+        ) -> dict[tuple[float, float], dict[str, dict[str, float]]]:
+            return await fetch_marine_and_wind_grid(
+                cells, include_currents=include_currents, past_days=past_days
             )
-        except Exception:  # noqa: BLE001
-            weather = {}
-        keys = [dt.strftime("%Y-%m-%dT%H:00") for dt in t_dts]
-        for i, s in enumerate(sources):
-            cell = weather.get(_grid_key(s["lat"], s["lon"], 0.25), {})
-            for j, key in enumerate(keys):
-                if key in cell.get("u_cur", {}):
-                    u_cur[i, j] = cell["u_cur"][key]
-                    v_cur[i, j] = cell["v_cur"][key]
-                if key in cell.get("u_wind", {}):
-                    u_wind[i, j] = cell["u_wind"][key]
-                    v_wind[i, j] = cell["v_wind"][key]
+
+        keys = [_grid_key(lat, lon, 0.25) for lat, lon in zip(lats, lons, strict=True)]
+        point = asyncio.run(
+            sync_point_forcing(
+                keys,
+                t_dts[0],
+                t_dts[-1],
+                data_dir / "cache" / "open_meteo" / "point_forcing.npz",
+                _fetch,
+                datetime.now(UTC),
+                currents=include_currents,
+            )
+        )
+        row = {cell: i for i, cell in enumerate(point.cells)}
+        rows = np.array([row[k] for k in keys], dtype=np.int64)
+        per_source = dict(zip(VARIABLES, point.values[:, rows, :n_steps], strict=True))
+        u_wind, v_wind = per_source["u_wind"], per_source["v_wind"]
+        if include_currents:
+            u_cur, v_cur = per_source["u_cur"], per_source["v_cur"]
 
     if gridded is not None:
         tier, wind_factor = FORCING_AMM15, WIND_DRIFT_AMM15
@@ -598,6 +683,41 @@ def _build_source_forcing(
 # ---------------------------------------------------------------------------
 # Particle transport
 # ---------------------------------------------------------------------------
+
+_GOLDEN = np.uint64(0x9E3779B97F4A7C15)
+_RELEASE_DRAW = 0  # draw numbers from 1 on belong to the substeps after release
+
+
+def _mix64(z: np.ndarray) -> np.ndarray:
+    """SplitMix64 finaliser: scatters 64-bit integers so that near inputs look unrelated."""
+    z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    return z ^ (z >> np.uint64(31))
+
+
+def source_key(source_id: str, seed: int) -> int:
+    digest = hashlib.blake2b(f"{seed}:{source_id}".encode(), digest_size=8).digest()
+    return int.from_bytes(digest, "little")
+
+
+def particle_keys(source: int, release_hour: int, n: int) -> np.ndarray:
+    """One 64-bit key per particle, from its source, release hour and number alone."""
+    base = np.array([source ^ (release_hour * 0xD1342543DE82EF95 & 0xFFFFFFFFFFFFFFFF)], np.uint64)
+    return _mix64(_mix64(base) + np.arange(1, n + 1, dtype=np.uint64) * _GOLDEN)
+
+
+def particle_normals(keys: np.ndarray, draw: np.ndarray | int) -> tuple[np.ndarray, np.ndarray]:
+    """Two independent standard normal values per particle for draw number ``draw``.
+
+    A particle's draws do not depend on which other particles are in the run, unlike draws
+    taken in turn from one stream.
+    """
+    at = np.atleast_1d(np.asarray(draw, dtype=np.uint64)) * np.uint64(2)
+    a = _mix64(keys + (at + np.uint64(1)) * _GOLDEN)
+    b = _mix64(keys + (at + np.uint64(2)) * _GOLDEN)
+    r = np.sqrt(-2.0 * np.log(((a >> np.uint64(11)).astype(float) + 0.5) * 2.0**-53))
+    angle = (b >> np.uint64(11)).astype(float) * (2.0 * math.pi * 2.0**-53)
+    return r * np.cos(angle), r * np.sin(angle)
 
 
 def advance_particles(
@@ -639,10 +759,13 @@ def random_walk_step(
     xs: np.ndarray,
     ys: np.ndarray,
     dt_s: float,
-    rng: np.random.Generator,
+    zx: np.ndarray,
+    zy: np.ndarray,
     k_h: float = OKUBO_KH_M2_S,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Random displacement with nearshore cross-shore damping and Visser drift.
+
+    ``zx`` and ``zy`` are standard normal values, one pair per particle.
 
     Away from the shore the walk is isotropic with diffusivity ``k_h``. Within
     ``NEARSHORE_M`` the cross-shore diffusivity ramps linearly from
@@ -650,12 +773,7 @@ def random_walk_step(
     (1997) correction adds a seaward drift dK/dn * dt and evaluates K half a
     drift step ahead, which keeps a uniform concentration uniform.
     """
-    n = xs.size
     std_iso = math.sqrt(2.0 * k_h * dt_s)
-    zx = rng.standard_normal(n)
-    zy = rng.standard_normal(n)
-    if n == 0:
-        return zx, zy
     dist = mask.distance_m(xs, ys)
     near = dist < NEARSHORE_M
     dx = zx * std_iso
@@ -698,9 +816,13 @@ def masked_diffusion(values: np.ndarray, water: np.ndarray, iterations: int) -> 
     # Pair weights: alpha where both neighbours are water. Leading axes are layers.
     wx = alpha * (w[:, 1:] * w[:, :-1])
     wy = alpha * (w[1:, :] * w[:-1, :])
+    fx = np.empty_like(c[..., :, 1:])
+    fy = np.empty_like(c[..., 1:, :])
     for _ in range(iterations):
-        fx = wx * (c[..., :, 1:] - c[..., :, :-1])
-        fy = wy * (c[..., 1:, :] - c[..., :-1, :])
+        np.subtract(c[..., :, 1:], c[..., :, :-1], out=fx)
+        np.subtract(c[..., 1:, :], c[..., :-1, :], out=fy)
+        fx *= wx
+        fy *= wy
         c[..., :, :-1] += fx
         c[..., :, 1:] -= fx
         c[..., :-1, :] += fy
@@ -720,69 +842,108 @@ class FieldWindow:
     water: np.ndarray  # fine water mask (ny, nx)
     display: np.ndarray  # water cells no shoreline passes through (export footprint)
     coarse_water: np.ndarray  # 2x2 block water mask
+    key: tuple[int, int] = (0, 0)  # tile column and row on the national grid
+    digest: str = ""  # of everything about the tile that shapes its field
     pixel_cell: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
     lon0: float = 0.0
     lat1: float = 0.0
     width: int = 0
     height: int = 0
+    # Pixels that are drawn, and the cell under each
+    pix: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int32))
+    pix_cell: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int32))
+
+
+def _tile_members(
+    mask: LandMask, xs: np.ndarray, ys: np.ndarray
+) -> dict[tuple[int, int], np.ndarray]:
+    """Particles in each tile's core plus halo, as ascending indices by tile key."""
+    if xs.size == 0:
+        return {}
+    cells = int(round(FIELD_TILE_M / mask.cell_m))
+    halo = int(round(FIELD_HALO_M / mask.cell_m))
+    ix = np.floor(xs / mask.cell_m).astype(np.int64)
+    iy = np.floor(ys / mask.cell_m).astype(np.int64)
+    x_lo, x_hi = (ix - halo) // cells, (ix + halo) // cells
+    y_lo, y_hi = (iy - halo) // cells, (iy + halo) // cells
+    parts_x, parts_y, parts_i = [], [], []
+    for tx, x_new in ((x_lo, None), (x_hi, x_hi != x_lo)):
+        for ty, y_new in ((y_lo, None), (y_hi, y_hi != y_lo)):
+            use = np.ones(ix.size, dtype=bool)
+            if x_new is not None:
+                use &= x_new
+            if y_new is not None:
+                use &= y_new
+            i = np.flatnonzero(use)
+            parts_x.append(tx[i])
+            parts_y.append(ty[i])
+            parts_i.append(i)
+    tx, ty, i = (np.concatenate(p) for p in (parts_x, parts_y, parts_i))
+    order = np.lexsort((i, ty, tx))
+    tx, ty, i = tx[order], ty[order], i[order]
+    starts = np.flatnonzero(np.r_[True, (np.diff(tx) != 0) | (np.diff(ty) != 0)])
+    return {
+        (int(tx[a]), int(ty[a])): i[a:b]
+        for a, b in zip(starts, np.r_[starts[1:], tx.size], strict=True)
+    }
 
 
 def _plan_windows(mask: LandMask, xs: np.ndarray, ys: np.ndarray) -> list[FieldWindow]:
     """Fixed tiles of ``FIELD_TILE_M`` that hold particles within their core plus halo."""
-    if xs.size == 0:
-        return []
-    tile, halo = FIELD_TILE_M, FIELD_HALO_M
-    keys: set[tuple[int, int]] = set()
-    for ddx in (-halo, halo):
-        for ddy in (-halo, halo):
-            tx = np.floor((xs + ddx) / tile).astype(np.int64)
-            ty = np.floor((ys + ddy) / tile).astype(np.int64)
-            keys.update(zip(tx.tolist(), ty.tolist(), strict=True))
+    windows = (_window_at(mask, *key) for key in sorted(_tile_members(mask, xs, ys)))
+    return [w for w in windows if w is not None]
+
+
+def _window_at(mask: LandMask, tx: int, ty: int) -> FieldWindow | None:
+    """The tile in column ``tx`` and row ``ty``, or None if it holds no water."""
     gy_n, gx_n = mask.grid.shape
     cell = mask.cell_m
-    windows: list[FieldWindow] = []
-    for tx, ty in sorted(keys):
-        core_x0 = int(round(tx * tile / cell))
-        core_y0 = int(round(ty * tile / cell))
-        core_x1 = min(gx_n, int(round((tx + 1) * tile / cell)))
-        core_y1 = min(gy_n, int(round((ty + 1) * tile / cell)))
-        if core_x1 <= max(core_x0, 0) or core_y1 <= max(core_y0, 0):
-            continue
-        h = int(round(halo / cell))
-        ix0 = max(0, core_x0 - h)
-        iy0 = max(0, core_y0 - h)
-        ix1 = min(gx_n, core_x1 + h)
-        iy1 = min(gy_n, core_y1 + h)
-        # Even sizes so 2x2 coarse blocks tile exactly.
-        ix1 -= (ix1 - ix0) % 2
-        iy1 -= (iy1 - iy0) % 2
-        if ix1 - ix0 < 2 or iy1 - iy0 < 2:
-            continue
-        water = ~mask.grid[iy0:iy1, ix0:ix1]
-        if not water.any():
-            continue
-        blocks = water.reshape((iy1 - iy0) // 2, 2, (ix1 - ix0) // 2, 2).sum(axis=(1, 3))
-        display = water.copy()
-        if mask.coast is not None:
-            display &= ~mask.coast[iy0:iy1, ix0:ix1]
-        windows.append(
-            FieldWindow(
-                ix0=ix0,
-                iy0=iy0,
-                nx=ix1 - ix0,
-                ny=iy1 - iy0,
-                core=(
-                    max(core_x0, 0) - ix0,
-                    max(core_y0, 0) - iy0,
-                    min(core_x1, ix1) - ix0,
-                    min(core_y1, iy1) - iy0,
-                ),
-                water=water,
-                display=display,
-                coarse_water=blocks >= 2,
-            )
-        )
-    return windows
+    core_x0 = int(round(tx * FIELD_TILE_M / cell))
+    core_y0 = int(round(ty * FIELD_TILE_M / cell))
+    core_x1 = min(gx_n, int(round((tx + 1) * FIELD_TILE_M / cell)))
+    core_y1 = min(gy_n, int(round((ty + 1) * FIELD_TILE_M / cell)))
+    if core_x1 <= max(core_x0, 0) or core_y1 <= max(core_y0, 0):
+        return None
+    h = int(round(FIELD_HALO_M / cell))
+    ix0 = max(0, core_x0 - h)
+    iy0 = max(0, core_y0 - h)
+    ix1 = min(gx_n, core_x1 + h)
+    iy1 = min(gy_n, core_y1 + h)
+    # Even sizes so 2x2 coarse blocks tile exactly.
+    ix1 -= (ix1 - ix0) % 2
+    iy1 -= (iy1 - iy0) % 2
+    if ix1 - ix0 < 2 or iy1 - iy0 < 2:
+        return None
+    water = ~mask.grid[iy0:iy1, ix0:ix1]
+    if not water.any():
+        return None
+    blocks = water.reshape((iy1 - iy0) // 2, 2, (ix1 - ix0) // 2, 2).sum(axis=(1, 3))
+    display = water.copy()
+    if mask.coast is not None:
+        display &= ~mask.coast[iy0:iy1, ix0:ix1]
+    core = (
+        max(core_x0, 0) - ix0,
+        max(core_y0, 0) - iy0,
+        min(core_x1, ix1) - ix0,
+        min(core_y1, iy1) - iy0,
+    )
+    shape = (FIELD_VERSION, proj_version_str, cell, ix0, iy0, water.shape, core)
+    grid = (EXPORT_DLON, EXPORT_DLAT, FIELD_YOUNG_ITERS, FIELD_OLD_ITERS)
+    digest = hashlib.blake2b(repr((shape, grid)).encode(), digest_size=16)
+    digest.update(np.packbits(water).tobytes())
+    digest.update(np.packbits(display).tobytes())
+    return FieldWindow(
+        ix0=ix0,
+        iy0=iy0,
+        nx=ix1 - ix0,
+        ny=iy1 - iy0,
+        core=core,
+        water=water,
+        display=display,
+        coarse_water=blocks >= 2,
+        key=(tx, ty),
+        digest=digest.hexdigest(),
+    )
 
 
 def _diffuse_cropped(
@@ -900,27 +1061,111 @@ def _prepare_window_pixels(win: FieldWindow, cell_m: float) -> None:
             corner = _cells(glon + sx * EXPORT_DLON, glat + sy * EXPORT_DLAT, (0, 0, win.nx, win.ny))
             cell[corner < 0] = -1
     win.pixel_cell = cell
+    win.pix = np.flatnonzero(cell >= 0).astype(np.int32)
+    win.pix_cell = cell[win.pix].astype(np.int32)
     win.lon0 = lon0
     win.lat1 = lat1
     win.width = width
     win.height = height
 
 
+def _load_or_prepare_pixels(win: FieldWindow, cell_m: float, cache_dir: Path | None) -> None:
+    """``_prepare_window_pixels``, from the cache when the tile has not changed."""
+    path = None if cache_dir is None else cache_dir / "tiles" / f"{win.digest}.npz"
+    if path is not None:
+        try:
+            with np.load(path) as d:
+                win.pix, win.pix_cell = (np.cumsum(d[k], dtype=np.int32) for k in ("pix", "cell"))
+                win.lon0, win.lat1 = (float(v) for v in d["corner"])
+                win.width, win.height = (int(v) for v in d["size"])
+            return
+        except (OSError, KeyError, ValueError):
+            pass  # not cached yet, or unreadable: work it out
+    _prepare_window_pixels(win, cell_m)
+    win.pixel_cell = np.zeros(0, dtype=np.int64)  # pix and pix_cell hold all that is needed
+    if path is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp.npz")
+        np.savez_compressed(
+            tmp,
+            pix=np.diff(win.pix, prepend=0),  # differences compress far better
+            cell=np.diff(win.pix_cell, prepend=0),
+            corner=[win.lon0, win.lat1],
+            size=[win.width, win.height],
+        )
+        tmp.replace(path)
+
+
+@dataclass
+class ParticleHour:
+    """Particles on the map at one hour, ordered by source, then release hour, then number."""
+
+    x: np.ndarray
+    y: np.ndarray
+    pers: np.ndarray
+    bact: np.ndarray
+    age: np.ndarray
+    rm: np.ndarray  # 1 = from a river mouth
+
+
+def _tile_hour(
+    win: FieldWindow,
+    cell_m: float,
+    hour: ParticleHour,
+    members: np.ndarray,
+    store: HourStore,
+    drawn: Floors | None,
+) -> tuple[str, TileHour, bool]:
+    """The field on one tile for one hour: its digest, the field, and whether it is new.
+
+    It comes from ``store`` when nothing in the tile changed. ``drawn`` is the smallest
+    value of each tracer that the map can show, or None when only the highest is wanted.
+    """
+    xs, ys = hour.x[members], hour.y[members]
+    masses = np.vstack([hour.pers[members], hour.bact[members]])
+    young = hour.age[members] < FIELD_YOUNG_AGE_H
+    # The field depends on the cells that particles are in, not on where they are inside them.
+    digest = hashlib.blake2b(win.digest.encode(), digest_size=16)
+    for part in (
+        np.floor(xs / cell_m).astype(np.int32),
+        np.floor(ys / cell_m).astype(np.int32),
+        young,
+        masses.astype(np.float32),
+    ):
+        digest.update(part.tobytes())
+    key = digest.hexdigest()
+    found = store.entries.get(key)
+    if found is not None and (drawn is None or found.covers(drawn)):
+        return key, found, False
+    pers, bact = _window_field(win, cell_m, xs, ys, masses, young).reshape(2, -1)[:, win.pix_cell]
+    floors = (drawn[0] / FLOOR_MARGIN, drawn[1] / FLOOR_MARGIN) if drawn else (0.0, 0.0)
+    codes = to_codes(pers, floors[0]), to_codes(bact, floors[1])
+    kept = (codes[0] > 0) | (codes[1] > 0)
+    return key, TileHour(win.pix[kept], codes[0][kept], codes[1][kept], floors), True
+
+
 PLUME_FIELD_FILE = "plume_field.bin"
 PLUME_BACT_FILE = "plume_field_bact.bin"
 PLUME_PARTICLES_FILE = "plume_particles.bin"
+# The same three layers for the hours before the statistics window.
+EARLIER_FIELD_FILES = ("plume_field_earlier.bin", "plume_field_bact_earlier.bin")
+EARLIER_PARTICLES_FILE = "plume_particles_earlier.bin"
 FIELD_Q_LEVELS = 63  # codes 1..63 (0 = no value): about 10% steps over 2.5 decades
 
 
 def _varint(values: np.ndarray) -> bytes:
     """Unsigned LEB128 encoding of non-negative integers."""
-    out = bytearray()
-    for v in np.asarray(values, dtype=np.int64).tolist():
-        while v >= 0x80:
-            out.append((v & 0x7F) | 0x80)
-            v >>= 7
-        out.append(v)
-    return bytes(out)
+    v = np.asarray(values, dtype=np.uint64)
+    size = np.ones(v.shape, dtype=np.int64)
+    for k in range(1, 10):
+        size += v >= np.uint64(1 << (7 * k))
+    at = np.cumsum(size) - size
+    out = np.zeros(int(size.sum()), dtype=np.uint8)
+    for k in range(int(size.max(initial=0))):
+        more = size > k
+        low = (v[more] >> np.uint64(7 * k)) & np.uint64(0x7F)
+        out[at[more] + k] = low + np.where(size[more] > k + 1, 0x80, 0).astype(np.uint64)
+    return out.tobytes()
 
 
 def _quantise(vals: np.ndarray, v_max: float, decades: float) -> np.ndarray:
@@ -936,7 +1181,9 @@ def _delta_bytes(q: np.ndarray) -> bytes:
     return (np.diff(q, prepend=0).astype(np.int16) & 0xFF).astype(np.uint8).tobytes()
 
 
-def encode_plume_field(field_result: dict[str, Any]) -> dict[str, bytes]:
+def encode_plume_field(
+    field_result: dict[str, Any], files: tuple[str, str] = (PLUME_FIELD_FILE, PLUME_BACT_FILE)
+) -> dict[str, bytes]:
     """Encode the sparse per-frame field as two deflate-compressed files.
 
     ``plume_field.bin`` holds the header, the cell indices and the persistent
@@ -983,15 +1230,15 @@ def encode_plume_field(field_result: dict[str, Any]) -> dict[str, bytes]:
             "q_levels": FIELD_Q_LEVELS,
             "index_bytes": len(index_sec),
             "pers_bytes": len(pers_sec),
-            "bact_file": PLUME_BACT_FILE,
+            "bact_file": files[1],
         }
     )
     head = json.dumps(header, separators=(",", ":")).encode("utf-8")
     main = struct.pack("<I", len(head)) + head + bytes(index_sec) + bytes(pers_sec)
-    return {
-        PLUME_FIELD_FILE: zlib.compress(main, level=9),
-        PLUME_BACT_FILE: zlib.compress(bytes(bact_sec), level=9),
-    }
+    # Compression is most of the work, and runs well on threads.
+    with ThreadPoolExecutor(2) as pool:
+        packed = pool.map(lambda raw: zlib.compress(raw, level=9), (main, bytes(bact_sec)))
+        return dict(zip(files, packed, strict=True))
 
 
 def encode_particles(particle_frames: list[list[list[float]]]) -> bytes:
@@ -1237,6 +1484,221 @@ def _empty_result(**extra: Any) -> dict[str, Any]:
     }
 
 
+@dataclass
+class _Run:
+    """What every batch of sources shares."""
+
+    mask: LandMask
+    sources: list[dict[str, Any]]
+    forcing: SourceForcing
+    kernels: list[ReceptorKernel | None]
+    t_dts: list[datetime]
+    n_released: np.ndarray
+    n_map: int
+    first_frame: int  # earlier hours only build up the particles already at sea
+    first_stats: int  # receptor loads and shoreline contacts count from here
+    seed: int
+
+
+@dataclass
+class _Batch:
+    hours: list[ParticleHour]
+    loads: np.ndarray  # (receptors, sources in the batch)
+    contacts: int
+
+
+def _hourly_flux(src: dict[str, Any], step: int) -> tuple[float, float]:
+    """(E. coli, persistent) release in one hour."""
+    if src["source_type"] == "river_mouth":
+        return float(src["bact_flux"][step]), float(src["pers_flux"][step])
+    flux = float(src["flux"][step])
+    return flux, flux
+
+
+def _simulate_sources(run: _Run, first: int, last: int) -> _Batch:
+    """Move the particles of ``sources[first:last]``. Batches do not affect each other."""
+    mask, n_map = run.mask, run.n_map
+    keys_of = [source_key(src["source_id"], run.seed) for src in run.sources[first:last]]
+    loads = np.zeros((len(run.kernels), last - first))
+    hours: list[ParticleHour] = []
+    contacts = 0
+    dt_sub = 3600.0 / SUBSTEPS_PER_HOUR
+    # The extra particles only serve the receptor index, so earlier releases need none.
+    extra_from = run.first_stats - int(PARTICLE_LIFETIME_H)
+
+    # Particle state. bact and pers are the mass a particle carries on the map, so its
+    # share of the receptor index is pers * n_map / n_released[source].
+    px, py, bact, pers, age = (np.zeros(0) for _ in range(5))
+    src_idx = np.zeros(0, dtype=np.int64)
+    is_rm = np.zeros(0, dtype=np.int8)
+    on_map = np.zeros(0, dtype=bool)
+    keys = np.zeros(0, dtype=np.uint64)
+
+    for step_idx, dt in enumerate(run.t_dts):
+        t_unix = dt.timestamp()
+        k_bact = BACT_DECAY_DAY_K if 7 <= dt.hour <= 18 else BACT_DECAY_NIGHT_K
+
+        if px.size:
+            age = age + 1.0
+            bact = bact * math.exp(-k_bact)
+            alive = age <= PARTICLE_LIFETIME_H
+            px, py, bact, pers, age, src_idx, is_rm, on_map, keys = (
+                a[alive] for a in (px, py, bact, pers, age, src_idx, is_rm, on_map, keys)
+            )
+        if px.size:
+            for sub in range(SUBSTEPS_PER_HOUR):
+                t_sub = t_unix - 3600.0 + sub * dt_sub
+                mx, my = px, py
+                if run.forcing.gridded is not None:  # else the current is the same everywhere
+                    u1, v1 = run.forcing.velocity(px, py, src_idx, step_idx, t_sub)
+                    mx = px + 0.5 * dt_sub * u1
+                    my = py + 0.5 * dt_sub * v1
+                u2, v2 = run.forcing.velocity(mx, my, src_idx, step_idx, t_sub + 0.5 * dt_sub)
+                # age is 1.5 in the first hour after release, so draws run 1, 2, 3, ...
+                draw = (age - 1.5) * SUBSTEPS_PER_HOUR + sub + _RELEASE_DRAW + 1
+                rx, ry = random_walk_step(mask, px, py, dt_sub, *particle_normals(keys, draw))
+                px, py, contact = advance_particles(mask, px, py, u2 * dt_sub + rx, v2 * dt_sub + ry)
+                if step_idx >= run.first_stats:
+                    contacts += int((contact & on_map).sum())
+
+        # Release this hour's particles
+        new: list[tuple[np.ndarray, ...]] = []
+        for s_i in range(first, last):
+            src = run.sources[s_i]
+            b_m, p_m = _hourly_flux(src, step_idx)
+            if p_m < 0.01:
+                continue
+            n_per = int(run.n_released[s_i]) if step_idx >= extra_from else n_map
+            key = particle_keys(keys_of[s_i - first], int(t_unix // 3600), n_per)
+            zx, zy = particle_normals(key, _RELEASE_DRAW)
+            x0, y0 = np.full(n_per, src["release_e"]), np.full(n_per, src["release_n"])
+            jx, jy = x0 + RELEASE_SIGMA_M * zx, y0 + RELEASE_SIGMA_M * zy
+            bad = ~mask.path_is_water(x0, y0, jx, jy)
+            new.append(
+                (
+                    np.where(bad, x0, jx),
+                    np.where(bad, y0, jy),
+                    np.full(n_per, b_m / n_map),
+                    np.full(n_per, p_m / n_map),
+                    np.full(n_per, 0.5),
+                    np.full(n_per, s_i, dtype=np.int64),
+                    np.full(n_per, src["source_type"] == "river_mouth", dtype=np.int8),
+                    np.arange(n_per) < n_map,
+                    key,
+                )
+            )
+        if new:
+            state = (px, py, bact, pers, age, src_idx, is_rm, on_map, keys)
+            px, py, bact, pers, age, src_idx, is_rm, on_map, keys = (
+                np.concatenate(col) for col in zip(state, *new, strict=True)
+            )
+
+        if step_idx >= run.first_stats:
+            _add_receptor_loads(
+                loads,
+                run.kernels,
+                mask.cell_m,
+                px,
+                py,
+                age,
+                src_idx - first,
+                pers * (n_map / run.n_released)[src_idx],
+            )
+        if step_idx >= run.first_frame:
+            # Older releases come first, so this order is the same in every build.
+            shown = np.flatnonzero(on_map)
+            shown = shown[np.argsort(src_idx[shown], kind="stable")]
+            hours.append(
+                ParticleHour(
+                    x=px[shown].astype(np.float32),
+                    y=py[shown].astype(np.float32),
+                    pers=pers[shown].astype(np.float32),
+                    bact=bact[shown].astype(np.float32),
+                    age=age[shown].astype(np.float32),
+                    rm=is_rm[shown],
+                )
+            )
+    return _Batch(hours, loads, contacts)
+
+
+def _source_batches(run: _Run, n_batches: int) -> list[tuple[int, int]]:
+    """Split the sources into runs of about equal work."""
+    active = np.array(
+        [
+            sum(_hourly_flux(src, i)[1] >= 0.01 for i in range(len(run.t_dts))) * n + 1
+            for src, n in zip(run.sources, run.n_released, strict=True)
+        ],
+        dtype=float,
+    )
+    done = np.cumsum(active) / active.sum()
+    cuts = np.searchsorted(done, np.arange(1, n_batches) / n_batches) + 1
+    edges = np.unique(np.clip(np.r_[0, cuts, active.size], 0, active.size))
+    return [(int(a), int(b)) for a, b in zip(edges[:-1], edges[1:], strict=True)]
+
+
+# Below this many released particles, starting other processes takes longer than it saves.
+PARALLEL_MIN_PARTICLES = 200_000
+_shared_run: _Run | None = None
+
+
+def _share_run(run: _Run, path: Path) -> tuple[bytes, list[tuple[int, int]]]:
+    """Write the arrays of ``run`` to ``path``, for other processes to map without copying."""
+    buffers: list[pickle.PickleBuffer] = []
+    head = pickle.dumps(run, protocol=5, buffer_callback=buffers.append)
+    spans = []
+    with path.open("wb") as f:
+        for buf in buffers:
+            f.write(b"\0" * (-f.tell() % 64))
+            raw = buf.raw()
+            spans.append((f.tell(), raw.nbytes))
+            f.write(raw)
+        f.write(b"\0")  # an empty file cannot be mapped
+    return head, spans
+
+
+def _open_shared_run(path: Path, head: bytes, spans: list[tuple[int, int]]) -> None:
+    global _shared_run
+    with path.open("rb") as f:
+        view = memoryview(mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ))
+    _shared_run = pickle.loads(head, buffers=[view[a : a + n] for a, n in spans])
+
+
+def _simulate_shared(batch: tuple[int, int]) -> _Batch:
+    assert _shared_run is not None
+    return _simulate_sources(_shared_run, *batch)
+
+
+def _simulate_all(run: _Run, workers: int) -> _Batch:
+    """All sources, in several processes when there are many particles."""
+    releases = sum(
+        int(n) * sum(_hourly_flux(src, i)[1] >= 0.01 for i in range(len(run.t_dts)))
+        for src, n in zip(run.sources, run.n_released, strict=True)
+    )
+    if workers <= 1 or releases < PARALLEL_MIN_PARTICLES:
+        return _simulate_sources(run, 0, len(run.sources))
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "run.bin"
+        head, spans = _share_run(run, path)
+        with ProcessPoolExecutor(
+            workers,
+            # "spawn" because this process has threads, which "fork" does not copy safely.
+            mp_context=multiprocessing.get_context("spawn"),
+            initializer=_open_shared_run,
+            initargs=(path, head, spans),
+        ) as pool:
+            parts = list(pool.map(_simulate_shared, _source_batches(run, 4 * workers)))
+    return _Batch(
+        [_join_hours(list(h)) for h in zip(*(p.hours for p in parts), strict=True)],
+        np.hstack([p.loads for p in parts]),
+        sum(p.contacts for p in parts),
+    )
+
+
+def _join_hours(parts: list[ParticleHour]) -> ParticleHour:
+    names = ("x", "y", "pers", "bact", "age", "rm")
+    return ParticleHour(*(np.concatenate([getattr(p, n) for p in parts]) for n in names))
+
+
 def simulate_coastal_plumes(
     store: LakehouseStore,
     river_result: RiverTransportResult,
@@ -1245,27 +1707,39 @@ def simulate_coastal_plumes(
     land_mask: LandMask | None = None,
     receptor_particles_per_source_hour: int = RECEPTOR_PARTICLES_PER_SOURCE_HOUR,
     seed: int = RNG_SEED,
+    cache_dir: Path | None = None,
+    workers: int | None = None,
 ) -> dict[str, Any]:
     """Run the water-bounded particle model for direct coastal CSOs and river mouths.
 
     Every source releases ``particles_per_source_hour`` particles for the map. Sources near
     a receptor release ``receptor_particles_per_source_hour`` in all: the extra ones follow
     the same physics but count only towards ``bathing_water_attribution``.
+
+    ``river_result`` sets the hours. Its ``lead_hours`` run first and are not returned, so
+    the first hour shown already holds what was released before it. Statistics cover the
+    hours from ``stats_from``. Hours before that come back as the ``earlier`` layers.
+
+    With ``cache_dir``, fields that an earlier run worked out are used again when nothing
+    that shapes them has changed. The result is the same with or without the cache.
     """
     timestamps = river_result.timestamps
     if not timestamps:
         return _empty_result()
+    lead, stats_from = river_result.lead_hours, river_result.stats_from
 
-    t_dts: list[datetime] = []
+    shown: list[datetime] = []
     for ts in timestamps:
         dt = ensure_utc(datetime.fromisoformat(ts))
         assert dt is not None
-        t_dts.append(dt)
-    n_steps = len(t_dts)
+        shown.append(dt)
+    t_dts = [shown[0] - timedelta(hours=h) for h in range(lead, 0, -1)] + shown
+    n_shown = len(shown)
 
     sources: list[dict[str, Any]] = _gather_direct_sources(store, t_dts)
     for m_id, mf in river_result.mouth_fluxes.items():
-        if mf["total_pers_dose"] <= 0.01:
+        pers_flux = np.r_[mf.get("pers_lead", np.zeros(lead)), mf["pers_flux"]]
+        if pers_flux.sum() <= 0.01:
             continue
         sources.append(
             {
@@ -1276,13 +1750,17 @@ def simulate_coastal_plumes(
                 "northing": float(mf["northing"]),
                 "lat": float(mf["lat"]),
                 "lon": float(mf["lon"]),
-                "bact_flux": np.array(mf["bact_flux"], dtype=float),
-                "pers_flux": np.array(mf["pers_flux"], dtype=float),
+                "bact_flux": np.r_[mf.get("bact_lead", np.zeros(lead)), mf["bact_flux"]],
+                "pers_flux": pers_flux,
             }
         )
+    no_frames: dict[str, Any] = {
+        "particle_frames": [[] for _ in range(n_shown - stats_from)],
+        "particle_frames_earlier": [[] for _ in range(stats_from)],
+    }
     if not sources:
-        return _empty_result(particle_frames=[[] for _ in range(n_steps)])
-    # Random draws are taken in source order, which SQL does not guarantee.
+        return _empty_result(**no_frames)
+    # Stored fields depend on the order of their sources, which SQL does not guarantee.
     sources.sort(key=lambda s: s["source_id"])
 
     mask = land_mask if land_mask is not None else build_gb_land_mask(store)
@@ -1308,7 +1786,7 @@ def simulate_coastal_plumes(
         "mask_source": mask.source,
     }
     if not sources:
-        return _empty_result(particle_frames=[[] for _ in range(n_steps)], **base_meta)
+        return _empty_result(**no_frames, **base_meta)
 
     forcing = _build_source_forcing(
         sources, t_dts, fetch_live_marine, store.root_dir, land_at=mask.land_at
@@ -1316,7 +1794,6 @@ def simulate_coastal_plumes(
     receptors = _load_receptors(store)
     receptor_cells = [_nearest_water_cell(mask, r["easting"], r["northing"]) for r in receptors]
     kernels = [_receptor_kernel(mask, *cell) if cell else None for cell in receptor_cells]
-    receptor_loads = np.zeros((len(receptors), len(sources)))
     n_map = particles_per_source_hour
     n_released = np.full(len(sources), n_map, dtype=np.int64)
     cell_rc = np.array([c for c in receptor_cells if c], dtype=float).reshape(-1, 2)
@@ -1325,170 +1802,89 @@ def simulate_coastal_plumes(
         d_m = np.hypot(cell_e - src["release_e"], cell_n - src["release_n"])
         if d_m.min(initial=np.inf) <= RECEPTOR_SOURCE_RANGE_M:
             n_released[s_i] = max(n_map, receptor_particles_per_source_hour)
-    rng = np.random.default_rng(seed)
+    run = _Run(
+        mask=mask,
+        sources=sources,
+        forcing=forcing,
+        kernels=kernels,
+        t_dts=t_dts,
+        n_released=n_released,
+        n_map=n_map,
+        first_frame=lead,
+        first_stats=lead + stats_from,
+        seed=seed,
+    )
+    mask.prepare()
+    workers = workers or worker_count()
+
+    moved = _simulate_all(run, workers)
+    receptor_loads, shoreline_contacts, particles = moved.loads, moved.contacts, moved.hours
+
+    with ThreadPoolExecutor(workers) as pool:
+        members = list(pool.map(lambda h: _tile_members(mask, h.x, h.y), particles))
+        tile_keys = sorted(set().union(*members))
+        found = pool.map(lambda key: _window_at(mask, *key), tile_keys)
+        windows = [w for w in found if w is not None]
+        list(pool.map(lambda w: _load_or_prepare_pixels(w, mask.cell_m, cache_dir), windows))
+
+        def hour_tiles(i: int, drawn: Floors | None) -> Iterator[tuple[int, str, TileHour, bool]]:
+            hours = HourStore.load(hour_path(cache_dir, shown[i]))
+            for k, win in enumerate(windows):
+                here = members[i].get(win.key)
+                if here is not None:
+                    yield k, *_tile_hour(win, mask.cell_m, particles[i], here, hours, drawn)
+
+        def peaks(i: int) -> list[float]:
+            top_p = top_b = 0
+            for _, _, tile, _ in hour_tiles(i, None):
+                top_p = max(top_p, int(tile.pers.max(initial=0)))
+                top_b = max(top_b, int(tile.bact.max(initial=0)))
+            return from_codes(np.array([top_p, top_b])).tolist()
+
+        # The map leaves out values far below the highest one, and so can the cache. The
+        # highest value in a few of the hours can only be too low, which is safe to use.
+        sampled = list(pool.map(peaks, range(n_shown - 1, stats_from - 1, -PEAK_SAMPLE_HOURS)))
+        faintest = 10.0**-EXPORT_LOG_DECADES
+        drawn = (max(p[0] for p in sampled) * faintest, max(p[1] for p in sampled) * faintest)
+
+        def field_hour(i: int) -> tuple[list[tuple[np.ndarray, np.ndarray, np.ndarray]], int, int]:
+            nothing = (np.zeros(0, np.int32), np.zeros(0, np.float32), np.zeros(0, np.float32))
+            frame = [nothing] * len(windows)
+            out = HourStore(hour_path(cache_dir, shown[i]))
+            computed = 0
+            for k, digest, tile, new in hour_tiles(i, drawn):
+                out.entries[digest] = tile
+                computed += new
+                pers = from_codes(tile.pers).astype(np.float32)
+                bact = from_codes(tile.bact).astype(np.float32)
+                seen = (pers >= drawn[0]) | (bact >= drawn[1])
+                frame[k] = (tile.pix[seen], pers[seen], bact[seen])
+            if computed:
+                out.save()
+            return frame, len(out.entries), computed
+
+        fields = list(pool.map(field_hour, range(n_shown)))
+    prune_hours(cache_dir, shown)
+    # Checked against the mask, because the pixel lists may come from the cache.
+    land_pixels = sum(int((~w.water.ravel()[w.pix_cell]).sum()) for w in windows)
+    frames_sparse = [f for f, _, _ in fields]
+
+    # Sampled particle dots for the optional layer (always in water)
     to_wgs = Transformer.from_crs("EPSG:27700", "EPSG:4326", always_xy=True)
-
-    # Particle state. bact and pers are the mass a particle carries on the map, so its
-    # share of the receptor index is pers * n_map / n_released[source].
-    px = np.zeros(0)
-    py = np.zeros(0)
-    bact = np.zeros(0)
-    pers = np.zeros(0)
-    age = np.zeros(0)
-    src_idx = np.zeros(0, dtype=np.int64)
-    is_rm = np.zeros(0, dtype=np.int8)
-    on_map = np.zeros(0, dtype=bool)
-    shoreline_contacts = 0
-    snapshots: list[dict[str, np.ndarray]] = []
-    dt_sub = 3600.0 / SUBSTEPS_PER_HOUR
-
-    for step_idx, dt in enumerate(t_dts):
-        t_unix = dt.timestamp()
-        k_bact = BACT_DECAY_DAY_K if 7 <= dt.hour <= 18 else BACT_DECAY_NIGHT_K
-
-        if px.size:
-            age = age + 1.0
-            bact = bact * math.exp(-k_bact)
-            alive = (age <= PARTICLE_LIFETIME_H) & (pers >= 0.01 / n_map)
-            px, py, bact, pers, age, src_idx, is_rm, on_map = (
-                a[alive] for a in (px, py, bact, pers, age, src_idx, is_rm, on_map)
-            )
-            for sub in range(SUBSTEPS_PER_HOUR):
-                t_sub = t_unix - 3600.0 + sub * dt_sub
-                u1, v1 = forcing.velocity(px, py, src_idx, step_idx, t_sub)
-                mx = px + 0.5 * dt_sub * u1
-                my = py + 0.5 * dt_sub * v1
-                u2, v2 = forcing.velocity(mx, my, src_idx, step_idx, t_sub + 0.5 * dt_sub)
-                rx, ry = random_walk_step(mask, px, py, dt_sub, rng)
-                px, py, contact = advance_particles(
-                    mask, px, py, u2 * dt_sub + rx, v2 * dt_sub + ry
-                )
-                shoreline_contacts += int((contact & on_map).sum())
-
-        # Emit this hour's particles
-        new_x: list[np.ndarray] = []
-        new_y: list[np.ndarray] = []
-        new_b: list[np.ndarray] = []
-        new_p: list[np.ndarray] = []
-        new_s: list[np.ndarray] = []
-        new_r: list[np.ndarray] = []
-        new_m: list[np.ndarray] = []
-        for s_i, src in enumerate(sources):
-            if src["source_type"] == "river_mouth":
-                b_m = float(src["bact_flux"][step_idx])
-                p_m = float(src["pers_flux"][step_idx])
-                rm = 1
-            else:
-                b_m = p_m = float(src["flux"][step_idx])
-                rm = 0
-            if p_m < 0.01:
-                continue
-            n_per = int(n_released[s_i])
-            jx = src["release_e"] + rng.normal(0.0, RELEASE_SIGMA_M, n_per)
-            jy = src["release_n"] + rng.normal(0.0, RELEASE_SIGMA_M, n_per)
-            bad = ~mask.path_is_water(
-                np.full(n_per, src["release_e"]), np.full(n_per, src["release_n"]), jx, jy
-            )
-            jx[bad] = src["release_e"]
-            jy[bad] = src["release_n"]
-            new_x.append(jx)
-            new_y.append(jy)
-            new_b.append(np.full(n_per, b_m / n_map))
-            new_p.append(np.full(n_per, p_m / n_map))
-            new_s.append(np.full(n_per, s_i, dtype=np.int64))
-            new_r.append(np.full(n_per, rm, dtype=np.int8))
-            new_m.append(np.arange(n_per) < n_map)
-        if new_x:
-            px = np.concatenate([px, *new_x])
-            py = np.concatenate([py, *new_y])
-            bact = np.concatenate([bact, *new_b])
-            pers = np.concatenate([pers, *new_p])
-            age = np.concatenate([age, np.full(sum(a.size for a in new_x), 0.5)])
-            src_idx = np.concatenate([src_idx, *new_s])
-            is_rm = np.concatenate([is_rm, *new_r])
-            on_map = np.concatenate([on_map, *new_m])
-
-        _add_receptor_loads(
-            receptor_loads,
-            kernels,
-            mask.cell_m,
-            px,
-            py,
-            age,
-            src_idx,
-            pers * (n_map / n_released)[src_idx],
-        )
-        snapshots.append(
-            {
-                "x": px[on_map],
-                "y": py[on_map],
-                "bact": bact[on_map],
-                "pers": pers[on_map],
-                "age": age[on_map],
-                "rm": is_rm[on_map],
-            }
-        )
-
-    # Field windows over every particle position in the run
-    all_x = np.concatenate([s["x"] for s in snapshots]) if snapshots else np.zeros(0)
-    all_y = np.concatenate([s["y"] for s in snapshots]) if snapshots else np.zeros(0)
-    windows = _plan_windows(mask, all_x, all_y)
-    for win in windows:
-        _prepare_window_pixels(win, mask.cell_m)
-
-    frames_sparse: list[list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = []
     particle_frames: list[list[list[float]]] = []
-    v_max_p = 0.0
-    v_max_b = 0.0
-    land_cells_nonzero = 0
-    for snap in snapshots:
-        young = snap["age"] < FIELD_YOUNG_AGE_H
-        frame_sparse: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
-        for win in windows:
-            layers = np.vstack(
-                [
-                    snap["pers"] * (snap["rm"] == 0),
-                    snap["pers"] * (snap["rm"] == 1),
-                    snap["bact"],
-                ]
-            )
-            f_direct, f_river, f_bact = _window_field(
-                win, mask.cell_m, snap["x"], snap["y"], layers, young
-            )
-            f_pers = f_direct + f_river
-            land_cells_nonzero += int(((f_pers > 0) & ~win.water).sum())
-
-            valid = win.pixel_cell >= 0
-            pix_idx = np.nonzero(valid)[0]
-            cells = win.pixel_cell[valid]
-            vp = f_pers.ravel()[cells]
-            vb = f_bact.ravel()[cells]
-            nz = (vp > 0) | (vb > 0)
-            frame_sparse.append(
-                (pix_idx[nz].astype(np.int64), vp[nz].astype(np.float32), vb[nz].astype(np.float32))
-            )
-            if nz.any():
-                v_max_p = max(v_max_p, float(vp[nz].max()))
-                v_max_b = max(v_max_b, float(vb[nz].max()))
-        frames_sparse.append(frame_sparse)
-
-        # Sampled particle dots for the optional layer (always in water)
-        n = snap["x"].size
-        if n:
-            pick = (
-                np.sort(rng.choice(n, PARTICLE_SAMPLE_PER_FRAME, replace=False))
-                if n > PARTICLE_SAMPLE_PER_FRAME
-                else np.arange(n)
-            )
-            lons, lats = to_wgs.transform(snap["x"][pick], snap["y"][pick])
-            particle_frames.append(
-                [
-                    [round(float(lo), 4), round(float(la), 4), int(rm)]
-                    for lo, la, rm in zip(lons, lats, snap["rm"][pick], strict=True)
-                ]
-            )
-        else:
-            particle_frames.append([])
+    for dt, hour in zip(shown, particles, strict=True):
+        n = hour.x.size
+        pick = np.arange(n)
+        if n > PARTICLE_SAMPLE_PER_FRAME:
+            rng = np.random.default_rng([seed, int(dt.timestamp() // 3600)])
+            pick = np.sort(rng.choice(n, PARTICLE_SAMPLE_PER_FRAME, replace=False))
+        lons, lats = to_wgs.transform(hour.x[pick], hour.y[pick])
+        particle_frames.append(
+            [
+                [round(float(lo), 4), round(float(la), 4), int(rm)]
+                for lo, la, rm in zip(lons, lats, hour.rm[pick], strict=True)
+            ]
+        )
 
     bw_attr: list[dict[str, Any]] = []
     river_source = np.array([src["source_type"] == "river_mouth" for src in sources])
@@ -1516,36 +1912,46 @@ def simulate_coastal_plumes(
         )
     bw_attr.sort(key=lambda x: -x["total_exposure"])
 
-    plume_field = {
-        "version": 2,
-        "timestamps": timestamps,
-        "dlon": EXPORT_DLON,
-        "dlat": EXPORT_DLAT,
-        "windows": [
-            {"lon0": round(w.lon0, 6), "lat1": round(w.lat1, 6), "w": w.width, "h": w.height}
-            for w in windows
-        ],
-        "v_max_pers": v_max_p,
-        "v_max_bact": v_max_b,
-        "log_decades": EXPORT_LOG_DECADES,
-        "units": "relative CSO-hour index per 100 m cell",
-        "forcing_tier": forcing.tier,
-        "forcing_note": forcing.reason,
-        "mask_source": mask.source,
-        "mask_attribution": OSM_ATTRIBUTION if mask.source != MASK_SOURCE_GENERALISED else "",
-        "land_cells_nonzero": land_cells_nonzero,
-        "frames": frames_sparse,
-    }
+    def peak(frames: list[list[tuple[np.ndarray, ...]]], tracer: int) -> float:
+        return max((float(t[tracer].max(initial=0.0)) for f in frames for t in f), default=0.0)
 
+    def field_result(part: slice, scale_frames: list[Any]) -> dict[str, Any]:
+        return {
+            "version": 2,
+            "timestamps": timestamps[part],
+            "dlon": EXPORT_DLON,
+            "dlat": EXPORT_DLAT,
+            "windows": [
+                {"lon0": round(w.lon0, 6), "lat1": round(w.lat1, 6), "w": w.width, "h": w.height}
+                for w in windows
+            ],
+            "v_max_pers": peak(scale_frames, 1),
+            "v_max_bact": peak(scale_frames, 2),
+            "log_decades": EXPORT_LOG_DECADES,
+            "units": "relative CSO-hour index per 100 m cell",
+            "forcing_tier": forcing.tier,
+            "forcing_note": forcing.reason,
+            "mask_source": mask.source,
+            "mask_attribution": OSM_ATTRIBUTION if mask.source != MASK_SOURCE_GENERALISED else "",
+            "land_cells_nonzero": land_pixels,
+            "frames": frames_sparse[part],
+        }
+
+    recent, earlier = slice(stats_from, None), slice(0, stats_from)
     return {
-        "particle_frames": particle_frames,
-        "plume_field": plume_field,
+        "particle_frames": particle_frames[recent],
+        "particle_frames_earlier": particle_frames[earlier],
+        "plume_field": field_result(recent, frames_sparse[recent]),
+        # Shown only together with the recent hours, so scaled to the highest value of both.
+        "plume_field_earlier": field_result(earlier, frames_sparse) if stats_from else None,
         "bathing_water_attribution": bw_attr[:200],
         "marine_sources": len(sources),
         "river_mouth_sources": sum(1 for s in sources if s["source_type"] == "river_mouth"),
         "direct_coastal_sources": sum(1 for s in sources if s["source_type"] == "direct_coastal"),
         "shoreline_contacts": shoreline_contacts,
         "forcing_tier": forcing.tier,
-        "land_cells_nonzero": land_cells_nonzero,
+        "land_cells_nonzero": land_pixels,
+        "tile_hours": sum(n for _, n, _ in fields),
+        "tile_hours_computed": sum(n for _, _, n in fields),
         **base_meta,
     }

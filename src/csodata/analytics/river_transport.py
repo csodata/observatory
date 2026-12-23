@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import multiprocessing
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -23,9 +25,12 @@ BACTERIA_K_PER_HOUR = math.log(10.0) / BACTERIA_T90_HOURS  # ~0.09594 h^-1
 
 # Spill water released more than this long before the window start is not routed.
 ROUTING_LOOKBACK_HOURS = 96.0
-# Each spill is split into release parcels at most this long, and at most this many.
-PARCEL_MIN_HOURS = 0.5
-PARCEL_MAX_COUNT = 320
+# Events that ended longer than this before the first modelled hour are left out.
+EVENT_LOOKBACK_HOURS = 72.0
+# Each spill is split into release parcels this long. The last one is shorter.
+PARCEL_HOURS = 0.5
+# Below this many events, starting other processes takes longer than it saves.
+PARALLEL_MIN_EVENTS = 3000
 # Arrival-time histogram resolution (hours) before Gaussian dispersion is applied.
 FINE_STEP_HOURS = 0.25
 # Gauge-to-estimate flow ratios are clipped to this range, as for single readings.
@@ -54,6 +59,11 @@ class RiverTransportResult:
     events_modeled: int
     # Gauges whose readings span at least 6 h of the run, so flow varies hour by hour.
     gauges_with_history: int = 0
+    # First timestamp that contributors, totals and basin rankings cover.
+    stats_from: int = 0
+    # Hours before the first timestamp for which river mouths also carry a flux
+    # (``pers_lead`` and ``bact_lead``), so the sea is not empty when the timeline starts.
+    lead_hours: int = 0
 
 
 @dataclass
@@ -74,6 +84,8 @@ class FlowField:
     basin_factor: dict[str, np.ndarray]
     gauges_matched: int
     gauges_with_history: int
+    # Hours after the window start from which flow counts towards the reference discharge
+    reference_from_h: float = -math.inf
 
     def _factor(self, link: int, t_h: np.ndarray) -> np.ndarray:
         bid = self.basin_ids[link]
@@ -102,6 +114,11 @@ class FlowField:
         f = self.basin_factor.get(bid) if bid else None
         if f is None:
             return float(self.q_base[link])
+        if f.size > 1:
+            skip = max(0, math.ceil(self.reference_from_h - self.grid_h0)) if (
+                math.isfinite(self.reference_from_h)
+            ) else 0
+            f = f[min(skip, f.size - 1) :]
         return float(np.clip(self.q_base[link] * float(np.median(f)), 0.05, 500.0))
 
     def travel_hours(self, link: int, t_h: np.ndarray) -> np.ndarray:
@@ -234,25 +251,28 @@ def _parcel_series(
     weights: np.ndarray,
     sigma_h: float,
     hours: int,
+    lead: int = 0,
 ) -> np.ndarray | None:
     """Hourly concentration from parcels arriving at given times.
 
     Each parcel carries ``weight`` release-hours of unit-strength spill. Parcels are
     binned at FINE_STEP_HOURS and spread by a Gaussian of ``sigma_h``. A steady
-    release therefore reads 1.0, matching the analytic pulse. Returns None when no
-    parcel reaches the window.
+    release therefore reads 1.0, matching the analytic pulse. The result runs from
+    ``lead`` hours before the window start to ``hours`` after it. Returns None when no
+    parcel reaches that span.
     """
     kernel = _gaussian_kernel(sigma_h)
     half = (kernel.size - 1) // 2
     steps_per_hour = int(round(1.0 / FINE_STEP_HOURS))
-    n_fine = hours * steps_per_hour + 1 + 2 * half
-    idx = np.rint(arrive_h / FINE_STEP_HOURS).astype(np.int64) + half
+    span = (hours + lead) * steps_per_hour + 1
+    n_fine = span + 2 * half
+    idx = np.rint(arrive_h / FINE_STEP_HOURS).astype(np.int64) + lead * steps_per_hour + half
     keep = (idx >= 0) & (idx < n_fine)
     if not np.any(keep):
         return None
     hist = np.bincount(idx[keep], weights=weights[keep], minlength=n_fine) / FINE_STEP_HOURS
     conv = np.convolve(hist, kernel, mode="same")
-    return conv[half : half + hours * steps_per_hour + 1 : steps_per_hour]
+    return conv[half : half + span : steps_per_hour]
 
 
 def _sigma_hours(lag_h: float, tidal: bool) -> float:
@@ -261,14 +281,248 @@ def _sigma_hours(lag_h: float, tidal: bool) -> float:
     return max(0.30, 0.18 * math.sqrt(max(0.05, lag_h)))
 
 
+@dataclass
+class _Network:
+    """What routing needs, in a form that is cheap to send to another process."""
+
+    flow: FlowField
+    next_idx: list[int | None]
+    tidal: list[bool]
+    outlet: list[str | None]
+    basin_name: list[str | None]
+    hours: int
+    lead: int
+    stats_from: int
+
+
+@dataclass
+class _Reach:
+    bact: np.ndarray
+    pers: np.ndarray
+    spillers: np.ndarray
+    contributors: list[dict[str, Any]]  # the four largest, by dose in the statistics window
+
+
+@dataclass
+class _Mouth:
+    bact: np.ndarray  # from ``lead`` hours before the window
+    pers: np.ndarray
+    spillers: np.ndarray
+    contributors: list[dict[str, Any]]
+
+
+@dataclass
+class _Accumulator:
+    """Load at one reach or mouth, and who sent it."""
+
+    n: int
+    stats_from: int
+
+    def __post_init__(self) -> None:
+        self.bact = np.zeros(self.n)
+        self.pers = np.zeros(self.n)
+        self.masks: dict[str, np.ndarray] = {}
+        self.sent: dict[str, dict[str, Any]] = {}
+
+    def add(
+        self, uid: str, name: str, pers: np.ndarray, bact: np.ndarray, unit: np.ndarray, lag_h: float
+    ) -> dict[str, Any]:
+        self.bact += bact
+        self.pers += pers
+        active = unit >= 0.05
+        if uid in self.masks:
+            self.masks[uid] |= active
+        else:
+            self.masks[uid] = active
+        entry = self.sent.get(uid)
+        if entry is None:
+            entry = {"asset_uid": uid, "site_name": name, "lag_h": round(lag_h, 1), "dose_pers": 0.0}
+            self.sent[uid] = entry
+        entry["dose_pers"] += float(np.sum(pers[self.stats_from :]))
+        return entry
+
+    def spillers(self) -> np.ndarray:
+        return np.sum(list(self.masks.values()), axis=0, dtype=np.int32)
+
+    def largest(self, n: int) -> list[dict[str, Any]]:
+        sent = [c for c in self.sent.values() if c["dose_pers"] > 0.0]
+        return sorted(sent, key=lambda c: -c["dose_pers"])[:n]
+
+
+def _route_events(
+    net: _Network, events: list[dict[str, Any]]
+) -> tuple[dict[int, _Reach], dict[str, _Mouth]]:
+    """Route each event down to the sea, and add up the load on every reach and mouth.
+
+    Events are dicts with ``link``, ``asset_uid``, ``site_name``, ``start_h``, ``end_h``
+    (hours after the window start), ``rem_frac`` and ``basin_id``.
+    """
+    flow, next_idx, tidal_of = net.flow, net.next_idx, net.tidal
+    hours, lead = net.hours, net.lead
+    t_hours = np.arange(0, hours + 1, dtype=float)
+    t_mouth = np.arange(-lead, hours + 1, dtype=float)
+    first_release = -(lead + ROUTING_LOOKBACK_HOURS)
+    reaches: dict[int, _Accumulator] = {}
+    mouths: dict[str, _Accumulator] = {}
+    sqrt2 = math.sqrt(2.0)
+
+    for ev in events:
+        start_idx, asset_uid, site_name = ev["link"], ev["asset_uid"], ev["site_name"]
+        s_h, e_h = ev["start_h"], ev["end_h"]
+        q_src = max(0.2, flow.reference_discharge(start_idx))
+
+        # Release parcels. While every link so far has steady flow, all parcels share
+        # one lag and the analytic block pulse is used. Once a link's flow varies in
+        # time, each parcel is timed separately: water entering a link during high
+        # flow crosses it faster than water entering at low flow. Parcels are counted
+        # from the start of the spill, so they stay the same as a spill goes on.
+        rel_s = max(s_h, first_release)
+        rel_e = max(e_h, rel_s + 0.25)
+        n_par = max(1, math.ceil((rel_e - rel_s) / PARCEL_HOURS - 1e-9))
+        edges = np.minimum(rel_s + np.arange(n_par + 1, dtype=float) * PARCEL_HOURS, rel_e)
+        t0 = 0.5 * (edges[:-1] + edges[1:])
+        w_par = np.diff(edges)
+        w_sum = float(w_par.sum())
+        cum = np.zeros(n_par)
+        steady = True
+        steady_lag = 0.0
+
+        cur: int | None = start_idx
+        visited = 0
+        last_outlet = net.outlet[start_idx]
+        last_basin_name = net.basin_name[start_idx]
+        last_basin = flow.basin_ids[start_idx]
+
+        while cur is not None and visited < 5000:
+            visited += 1
+            frac = ev["rem_frac"] if visited == 1 else 1.0
+            tidal = tidal_of[cur]
+            p_unit: np.ndarray | None = None
+            b_unit: np.ndarray | None = None
+
+            if steady and flow.is_steady(cur):
+                step_tau = float(flow.travel_hours(cur, np.zeros(1))[0]) * frac
+                lag = steady_lag + 0.5 * step_tau
+                denom = sqrt2 * _sigma_hours(lag, tidal)
+                p_unit = 0.5 * (
+                    erf((t_hours - (s_h + lag)) / denom) - erf((t_hours - (e_h + lag)) / denom)
+                )
+                b_unit = math.exp(-BACTERIA_K_PER_HOUR * lag) * p_unit
+                steady_lag += step_tau
+            else:
+                if steady:
+                    steady = False
+                    cum = np.full(n_par, steady_lag)
+                tau = flow.travel_hours(cur, t0 + cum) * frac
+                lag_mid = cum + 0.5 * tau
+                lag = float(np.dot(lag_mid, w_par)) / w_sum
+                sigma = _sigma_hours(lag, tidal)
+                arrive = t0 + lag_mid
+                if float(arrive.min()) <= hours + 4.0 * sigma and float(arrive.max()) >= -4.0 * sigma:
+                    p_unit = _parcel_series(arrive, w_par, sigma, hours)
+                    if p_unit is not None:
+                        b_w = w_par * np.exp(-BACTERIA_K_PER_HOUR * lag_mid)
+                        b_unit = _parcel_series(arrive, b_w, sigma, hours)
+                cum = cum + tau
+
+            if p_unit is not None and b_unit is not None and float(np.max(p_unit)) >= 1e-4:
+                dil = min(1.0, q_src / max(0.2, flow.reference_discharge(cur)))
+                if cur not in reaches:
+                    reaches[cur] = _Accumulator(hours + 1, net.stats_from)
+                reaches[cur].add(asset_uid, site_name, dil * p_unit, dil * b_unit, p_unit, lag)
+
+            last_outlet = net.outlet[cur] or last_outlet
+            last_basin = flow.basin_ids[cur] or last_basin
+            last_basin_name = net.basin_name[cur] or last_basin_name
+            cur = next_idx[cur]
+
+        # Accumulate undiluted river-mouth flux at the terminal sea outlet
+        if not last_outlet:
+            continue
+        lag = steady_lag if steady else float(np.dot(cum, w_par)) / w_sum
+        sigma_m = max(0.35, 0.18 * math.sqrt(max(0.05, lag)))
+        if steady:
+            denom_m = sqrt2 * sigma_m
+            pers_m: np.ndarray | None = 0.5 * (
+                erf((t_mouth - (s_h + lag)) / denom_m) - erf((t_mouth - (e_h + lag)) / denom_m)
+            )
+            bact_m: np.ndarray | None = math.exp(-BACTERIA_K_PER_HOUR * lag) * pers_m
+        else:
+            decay = np.exp(-BACTERIA_K_PER_HOUR * cum)
+            pers_m = _parcel_series(t0 + cum, w_par, sigma_m, hours, lead)
+            bact_m = _parcel_series(t0 + cum, w_par * decay, sigma_m, hours, lead)
+        if pers_m is None or bact_m is None or float(np.max(pers_m)) < 1e-4:
+            continue
+        if last_outlet not in mouths:
+            mouths[last_outlet] = _Accumulator(lead + hours + 1, lead + net.stats_from)
+        entry = mouths[last_outlet].add(asset_uid, site_name, pers_m, bact_m, pers_m, lag)
+        entry.setdefault("basin_id", last_basin)
+        entry.setdefault("basin_name", last_basin_name)
+
+    return (
+        {i: _Reach(a.bact, a.pers, a.spillers(), a.largest(4)) for i, a in reaches.items()},
+        {
+            # A mouth quiet in the statistics window still names its basin.
+            m: _Mouth(a.bact, a.pers, a.spillers(), a.largest(6) or list(a.sent.values())[:1])
+            for m, a in mouths.items()
+        },
+    )
+
+
+def _event_batches(
+    next_idx: list[int | None], events: list[dict[str, Any]], n_batches: int
+) -> list[list[dict[str, Any]]]:
+    """Split events so that no two batches share a reach, with about equal work in each."""
+    last = np.array([i if n is None else n for i, n in enumerate(next_idx)], dtype=np.int64)
+    # Follow the network to its end by doubling the step each time.
+    for _ in range(14):
+        last = last[last]
+    by_end: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for ev in events:
+        by_end[int(last[ev["link"]])].append(ev)
+    batches: list[list[dict[str, Any]]] = [[] for _ in range(n_batches)]
+    for group in sorted(by_end.values(), key=len, reverse=True):
+        min(batches, key=len).extend(group)
+    return [b for b in batches if b]
+
+
+def _route_all(
+    net: _Network, events: list[dict[str, Any]], workers: int
+) -> tuple[dict[int, _Reach], dict[str, _Mouth]]:
+    """``_route_events`` over all events, in several processes when there are many."""
+    if workers <= 1 or len(events) < PARALLEL_MIN_EVENTS:
+        reaches, mouths = _route_events(net, events)
+    else:
+        reaches, mouths = {}, {}
+        batches = _event_batches(net.next_idx, events, workers)
+        # "spawn" because this process has threads, which "fork" does not copy safely.
+        with ProcessPoolExecutor(
+            len(batches), mp_context=multiprocessing.get_context("spawn")
+        ) as pool:
+            for r, m in pool.map(_route_events, [net] * len(batches), batches):
+                reaches.update(r)
+                mouths.update(m)
+    # The same order however the events were split.
+    return dict(sorted(reaches.items())), dict(sorted(mouths.items()))
+
+
 def run_river_transport(
     store: LakehouseStore,
     hours: int = 72,
     flow_mode: str = "gauged",
     flow_readings: list[EnvMeasurement] | None = None,
     reference_time_utc: datetime | None = None,
+    stats_hours: int | None = None,
+    lead_hours: int = 0,
+    workers: int = 1,
 ) -> RiverTransportResult:
-    """Run linear-superposition 1D advection-dispersion-decay across all snapped river spills."""
+    """Run linear-superposition 1D advection-dispersion-decay across all snapped river spills.
+
+    The timeline covers ``hours``. Contributors, totals and rankings cover the last
+    ``stats_hours`` of it (all of it by default). River mouths also get a flux for
+    ``lead_hours`` before the timeline, for the coastal model to start from.
+    """
+    stats_from = 0 if stats_hours is None else max(0, hours - stats_hours)
     links_df = store.query_df(
         """
         SELECT
@@ -311,6 +565,8 @@ def run_river_transport(
             top_basins=[],
             gauges_matched=0,
             events_modeled=0,
+            stats_from=stats_from,
+            lead_hours=lead_hours,
         )
 
     links = links_df.to_dicts()
@@ -336,8 +592,6 @@ def run_river_transport(
         ).to_dicts()
     }
 
-    is_tidal_arr = ["tidal" in (lk.get("form") or "").lower() for lk in links]
-
     # Determine hourly timeline grid [t_0 .. t_H]
     if reference_time_utc is None:
         max_obs_row = store.conn.execute(
@@ -351,7 +605,7 @@ def run_river_transport(
         t_end = t_end.replace(minute=0, second=0, microsecond=0)
 
     t_start = t_end - timedelta(hours=hours)
-    t_lookback = t_start - timedelta(hours=72)
+    t_lookback = t_start - timedelta(hours=lead_hours + EVENT_LOOKBACK_HOURS)
     t_hours = np.arange(0, hours + 1, dtype=float)
     timestamps = [(t_start + timedelta(hours=int(h))).isoformat() for h in t_hours]
 
@@ -361,10 +615,12 @@ def run_river_transport(
         links,
         flow_readings or [],
         t_start,
-        grid_h0=-ROUTING_LOOKBACK_HOURS,
+        grid_h0=-(lead_hours + ROUTING_LOOKBACK_HOURS),
         grid_h1=float(hours) + 1.0,
         flow_mode=flow_mode,
     )
+    # Dilution uses the median flow around the statistics window, however long the timeline.
+    flow.reference_from_h = stats_from - ROUTING_LOOKBACK_HOURS
     gauges_matched = flow.gauges_matched
 
     # Fetch snapped live spill events overlapping [t_lookback, t_end]
@@ -445,59 +701,7 @@ def run_river_transport(
                 }
             )
 
-    n_steps = len(t_hours)
-    reach_bact_arr: dict[int, np.ndarray] = {}
-    reach_pers_arr: dict[int, np.ndarray] = {}
-    reach_spiller_masks: dict[tuple[int, str], np.ndarray] = {}
-    reach_contrib_map: dict[int, dict[str, dict[str, Any]]] = defaultdict(dict)
-
-    mouth_bact_arr: dict[str, np.ndarray] = {}
-    mouth_pers_arr: dict[str, np.ndarray] = {}
-    mouth_spiller_masks: dict[tuple[str, str], np.ndarray] = {}
-    mouth_contrib_map: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
-
-    sqrt2 = math.sqrt(2.0)
-    events_modeled = 0
-
-    def _add_reach(
-        cur: int,
-        asset_uid: str,
-        site_name: str,
-        p_unit: np.ndarray,
-        b_unit: np.ndarray,
-        lag_h: float,
-        dil: float,
-    ) -> None:
-        p_vec = dil * p_unit
-        b_vec = dil * b_unit
-        if cur not in reach_bact_arr:
-            reach_bact_arr[cur] = np.zeros(n_steps, dtype=float)
-            reach_pers_arr[cur] = np.zeros(n_steps, dtype=float)
-        reach_bact_arr[cur] += b_vec
-        reach_pers_arr[cur] += p_vec
-
-        mask_key = (cur, asset_uid)
-        active_mask = p_unit >= 0.05
-        if mask_key not in reach_spiller_masks:
-            reach_spiller_masks[mask_key] = active_mask
-        else:
-            reach_spiller_masks[mask_key] |= active_mask
-
-        c_entry = reach_contrib_map[cur].get(asset_uid)
-        dose_add = float(np.sum(p_vec))
-        peak_add = float(np.max(p_vec))
-        if c_entry is None:
-            reach_contrib_map[cur][asset_uid] = {
-                "asset_uid": asset_uid,
-                "site_name": site_name,
-                "lag_h": round(lag_h, 1),
-                "peak_pers": peak_add,
-                "dose_pers": dose_add,
-            }
-        else:
-            c_entry["peak_pers"] = max(c_entry["peak_pers"], peak_add)
-            c_entry["dose_pers"] += dose_add
-
+    routed: list[dict[str, Any]] = []
     for ev in events:
         # Near-mouth estuarine outfalls (<=0.5 km) are routed directly as marine sources in Phase 4
         if (
@@ -505,181 +709,64 @@ def run_river_transport(
             and float(ev.get("dist_to_sea_km") or 0.0) <= 0.5
         ):
             continue
-
-        start_idx = link_idx_by_id.get(ev["link_id"])
-        if start_idx is None:
-            continue
-
+        link = link_idx_by_id.get(ev["link_id"])
         s_dt = ensure_utc(ev["start_utc"])
-        e_dt = ensure_utc(ev["end_utc"]) or t_end
-        if s_dt is None:
+        if link is None or s_dt is None:
             continue
+        e_dt = ensure_utc(ev["end_utc"]) or t_end
         if e_dt < s_dt:
             e_dt = s_dt + timedelta(minutes=15)
-
         s_h = (s_dt - t_start).total_seconds() / 3600.0
         e_h = (e_dt - t_start).total_seconds() / 3600.0
-        if e_h < -72.0 or s_h > hours:
+        if e_h < -(lead_hours + EVENT_LOOKBACK_HOURS) or s_h > hours:
             continue
-
-        events_modeled += 1
+        # Fraction of the first link that lies downstream of the outfall
+        len0 = max(1.0, float(links[link]["length_m"]))
         asset_uid = str(ev["asset_uid"])
-        site_name = str(ev.get("site_name") or asset_uid)
-        q_src = max(0.2, flow.reference_discharge(start_idx))
+        routed.append(
+            {
+                "link": link,
+                "asset_uid": asset_uid,
+                "site_name": str(ev.get("site_name") or asset_uid),
+                "start_h": s_h,
+                "end_h": e_h,
+                "rem_frac": max(0.05, min(1.0, 1.0 - float(ev.get("chainage_m") or 0.0) / len0)),
+            }
+        )
+    # Sums do not depend on the order that SQL returned the events in.
+    routed.sort(key=lambda e: (e["link"], e["asset_uid"], e["start_h"], e["end_h"]))
+    events_modeled = len(routed)
 
-        # Fraction of initial link remaining downstream of the outfall snap point
-        lk0 = links[start_idx]
-        len0 = max(1.0, float(lk0["length_m"]))
-        rem_frac = max(0.05, min(1.0, 1.0 - float(ev.get("chainage_m") or 0.0) / len0))
+    def _text(value: Any) -> str | None:
+        return str(value) if value else None
 
-        # Release parcels. While every link so far has steady flow, all parcels share
-        # one lag and the analytic block pulse is used. Once a link's flow varies in
-        # time, each parcel is timed separately: water entering a link during high
-        # flow crosses it faster than water entering at low flow.
-        rel_s = max(s_h, -ROUTING_LOOKBACK_HOURS)
-        rel_e = max(e_h, rel_s + 0.25)
-        n_par = max(1, min(PARCEL_MAX_COUNT, math.ceil((rel_e - rel_s) / PARCEL_MIN_HOURS)))
-        dt_par = (rel_e - rel_s) / n_par
-        t0 = rel_s + (np.arange(n_par, dtype=float) + 0.5) * dt_par
-        w_par = np.full(n_par, dt_par)
-        cum = np.zeros(n_par)
-        steady = True
-        steady_lag = 0.0
-
-        cur: int | None = start_idx
-        visited = 0
-        last_outlet: str | None = lk0.get("outlet_node_id")
-        last_basin: str | None = lk0.get("basin_id")
-        last_basin_name: str | None = lk0.get("basin_name")
-
-        while cur is not None and visited < 5000:
-            visited += 1
-            frac = rem_frac if visited == 1 else 1.0
-            dil = min(1.0, q_src / max(0.2, flow.reference_discharge(cur)))
-            tidal = is_tidal_arr[cur]
-
-            if steady and flow.is_steady(cur):
-                step_tau = float(flow.travel_hours(cur, np.zeros(1))[0]) * frac
-                eval_t_h = steady_lag + 0.5 * step_tau
-                denom = sqrt2 * _sigma_hours(eval_t_h, tidal)
-                pulse = 0.5 * (
-                    erf((t_hours - (s_h + eval_t_h)) / denom)
-                    - erf((t_hours - (e_h + eval_t_h)) / denom)
-                )
-                if float(np.max(pulse)) >= 1e-4:
-                    decay_b = math.exp(-BACTERIA_K_PER_HOUR * eval_t_h)
-                    _add_reach(cur, asset_uid, site_name, pulse, decay_b * pulse, eval_t_h, dil)
-                steady_lag += step_tau
-            else:
-                if steady:
-                    steady = False
-                    cum = np.full(n_par, steady_lag)
-                tau = flow.travel_hours(cur, t0 + cum) * frac
-                lag_mid = cum + 0.5 * tau
-                mean_lag = float(np.mean(lag_mid))
-                sigma = _sigma_hours(mean_lag, tidal)
-                arrive = t0 + lag_mid
-                if float(arrive.min()) <= hours + 4.0 * sigma and float(arrive.max()) >= -4.0 * sigma:
-                    p_unit = _parcel_series(arrive, w_par, sigma, hours)
-                    if p_unit is not None and float(np.max(p_unit)) >= 1e-4:
-                        b_w = w_par * np.exp(-BACTERIA_K_PER_HOUR * lag_mid)
-                        b_unit = _parcel_series(arrive, b_w, sigma, hours)
-                        _add_reach(
-                            cur,
-                            asset_uid,
-                            site_name,
-                            p_unit,
-                            b_unit if b_unit is not None else np.zeros(n_steps),
-                            mean_lag,
-                            dil,
-                        )
-                cum = cum + tau
-
-            if links[cur].get("outlet_node_id"):
-                last_outlet = str(links[cur]["outlet_node_id"])
-            if links[cur].get("basin_id"):
-                last_basin = str(links[cur]["basin_id"])
-            if links[cur].get("basin_name"):
-                last_basin_name = str(links[cur]["basin_name"])
-            cur = next_idx[cur]
-
-        # Accumulate undiluted river-mouth flux at the terminal sea outlet
-        if last_outlet:
-            if steady:
-                cum_t_h = steady_lag
-                sigma_m = max(0.35, 0.18 * math.sqrt(max(0.05, cum_t_h)))
-                denom_m = sqrt2 * sigma_m
-                pulse_m = 0.5 * (
-                    erf((t_hours - (s_h + cum_t_h)) / denom_m)
-                    - erf((t_hours - (e_h + cum_t_h)) / denom_m)
-                )
-                bact_m = math.exp(-BACTERIA_K_PER_HOUR * cum_t_h) * pulse_m
-            else:
-                cum_t_h = float(np.mean(cum))
-                sigma_m = max(0.35, 0.18 * math.sqrt(max(0.05, cum_t_h)))
-                pm = _parcel_series(t0 + cum, w_par, sigma_m, hours)
-                bm = _parcel_series(
-                    t0 + cum, w_par * np.exp(-BACTERIA_K_PER_HOUR * cum), sigma_m, hours
-                )
-                pulse_m = pm if pm is not None else np.zeros(n_steps)
-                bact_m = bm if bm is not None else np.zeros(n_steps)
-            if float(np.max(pulse_m)) >= 1e-4:
-                if last_outlet not in mouth_bact_arr:
-                    mouth_bact_arr[last_outlet] = np.zeros(n_steps, dtype=float)
-                    mouth_pers_arr[last_outlet] = np.zeros(n_steps, dtype=float)
-                mouth_bact_arr[last_outlet] += bact_m
-                mouth_pers_arr[last_outlet] += pulse_m
-
-                mkey = (last_outlet, asset_uid)
-                amask = pulse_m >= 0.05
-                if mkey not in mouth_spiller_masks:
-                    mouth_spiller_masks[mkey] = amask
-                else:
-                    mouth_spiller_masks[mkey] |= amask
-
-                mc = mouth_contrib_map[last_outlet].get(asset_uid)
-                mdose = float(np.sum(pulse_m))
-                if mc is None:
-                    mouth_contrib_map[last_outlet][asset_uid] = {
-                        "asset_uid": asset_uid,
-                        "site_name": site_name,
-                        "lag_h": round(cum_t_h, 1),
-                        "dose_pers": mdose,
-                        "basin_id": last_basin,
-                        "basin_name": last_basin_name,
-                    }
-                else:
-                    mc["dose_pers"] += mdose
+    net = _Network(
+        flow=flow,
+        next_idx=next_idx,
+        tidal=["tidal" in (lk.get("form") or "").lower() for lk in links],
+        outlet=[_text(lk.get("outlet_node_id")) for lk in links],
+        basin_name=[_text(lk.get("basin_name")) for lk in links],
+        hours=hours,
+        lead=lead_hours,
+        stats_from=stats_from,
+    )
+    reaches, mouths = _route_all(net, routed, workers)
 
     # Summarize reach outputs
-    reach_spiller_counts: dict[int, np.ndarray] = {}
-    for (r_idx, _uid), mask in reach_spiller_masks.items():
-        if r_idx not in reach_spiller_counts:
-            reach_spiller_counts[r_idx] = mask.astype(np.int32)
-        else:
-            reach_spiller_counts[r_idx] += mask.astype(np.int32)
-
     reach_bact: dict[str, list[float]] = {}
     reach_pers: dict[str, list[float]] = {}
     reach_spillers: dict[str, list[int]] = {}
     reach_cum_pers: dict[str, list[float]] = {}
     reach_contributors: dict[str, list[dict[str, Any]]] = {}
 
-    for r_idx, p_arr in reach_pers_arr.items():
+    for r_idx, reach in reaches.items():
         lid = links[r_idx]["link_id"]
-        b_arr = reach_bact_arr[r_idx]
-        s_arr = reach_spiller_counts.get(r_idx, np.zeros(n_steps, dtype=np.int32))
-        reach_bact[lid] = [round(float(v), 4) for v in b_arr]
-        reach_pers[lid] = [round(float(v), 4) for v in p_arr]
-        reach_spillers[lid] = [int(v) for v in s_arr]
-        reach_cum_pers[lid] = [round(float(v), 3) for v in np.cumsum(p_arr)]
-
-        contribs = sorted(
-            reach_contrib_map[r_idx].values(),
-            key=lambda c: -c["dose_pers"],
-        )[:4]
-        total_dose = max(1e-9, sum(c["dose_pers"] for c in contribs))
-        if float(np.max(p_arr)) >= 0.05:
+        reach_bact[lid] = np.round(reach.bact, 4).tolist()
+        reach_pers[lid] = np.round(reach.pers, 4).tolist()
+        reach_spillers[lid] = reach.spillers.tolist()
+        reach_cum_pers[lid] = np.round(np.cumsum(reach.pers), 3).tolist()
+        total_dose = max(1e-9, sum(c["dose_pers"] for c in reach.contributors))
+        if float(np.max(reach.pers[stats_from:])) >= 0.05:
             reach_contributors[lid] = [
                 {
                     "asset_uid": c["asset_uid"],
@@ -687,47 +774,34 @@ def run_river_transport(
                     "lag_h": c["lag_h"],
                     "share_pct": round(c["dose_pers"] / total_dose * 100.0, 1),
                 }
-                for c in contribs
+                for c in reach.contributors
             ]
 
     # Summarize river mouth fluxes
-    mouth_spiller_counts: dict[str, np.ndarray] = {}
-    for (m_id, _uid), mask in mouth_spiller_masks.items():
-        if m_id not in mouth_spiller_counts:
-            mouth_spiller_counts[m_id] = mask.astype(np.int32)
-        else:
-            mouth_spiller_counts[m_id] += mask.astype(np.int32)
-
     mouth_fluxes: dict[str, dict[str, Any]] = {}
-    for m_id, p_arr in mouth_pers_arr.items():
+    for m_id, mouth in mouths.items():
         oc = outlet_coords.get(m_id)
         if not oc or oc.get("lat") is None or oc.get("lon") is None:
             continue
-        contribs = sorted(
-            mouth_contrib_map[m_id].values(),
-            key=lambda c: -c["dose_pers"],
-        )
-        b_name = contribs[0].get("basin_name") if contribs else None
-        b_id = contribs[0].get("basin_id") if contribs else m_id
+        first = mouth.contributors[0]
+        in_stats = slice(lead_hours + stats_from, None)
         mouth_fluxes[m_id] = {
             "outlet_node_id": m_id,
-            "basin_id": b_id,
-            "basin_name": b_name or f"River Mouth {m_id[:8]}",
+            "basin_id": first.get("basin_id"),
+            "basin_name": first.get("basin_name") or f"River Mouth {m_id[:8]}",
             "easting": release_xy.get(m_id, (float(oc["easting"]), 0.0))[0],
             "northing": release_xy.get(m_id, (0.0, float(oc["northing"])))[1],
             "lat": float(oc["lat"]),
             "lon": float(oc["lon"]),
-            "bact_flux": [round(float(v), 4) for v in mouth_bact_arr[m_id]],
-            "pers_flux": [round(float(v), 4) for v in p_arr],
-            "max_spillers": int(np.max(mouth_spiller_counts.get(m_id, [0]))),
-            "total_pers_dose": round(float(np.sum(p_arr)), 2),
+            "bact_flux": np.round(mouth.bact[lead_hours:], 4).tolist(),
+            "pers_flux": np.round(mouth.pers[lead_hours:], 4).tolist(),
+            "bact_lead": np.round(mouth.bact[:lead_hours], 4).tolist(),
+            "pers_lead": np.round(mouth.pers[:lead_hours], 4).tolist(),
+            "max_spillers": int(np.max(mouth.spillers[in_stats])),
+            "total_pers_dose": round(float(np.sum(mouth.pers[in_stats])), 2),
             "top_contributors": [
-                {
-                    "asset_uid": c["asset_uid"],
-                    "site_name": c["site_name"],
-                    "lag_h": c["lag_h"],
-                }
-                for c in contribs[:6]
+                {"asset_uid": c["asset_uid"], "site_name": c["site_name"], "lag_h": c["lag_h"]}
+                for c in mouth.contributors
             ],
         }
 
@@ -770,7 +844,7 @@ def run_river_transport(
     basin_summary: dict[str, dict[str, Any]] = {}
     for i, lk in enumerate(links):
         ah = float(annual_hrs_arr[i])
-        if ah <= 0.0 and i not in reach_pers_arr:
+        if ah <= 0.0 and i not in reaches:
             continue
         lid = lk["link_id"]
         annual_2025[lid] = {
@@ -798,13 +872,12 @@ def run_river_transport(
                 bs["annual_2025_hours"] = round(ah, 1)
                 bs["annual_2025_spills"] = int(annual_spills_arr[i])
                 bs["annual_2025_outfalls"] = int(annual_outfalls_arr[i])
-            if i in reach_pers_arr:
+            if i in reaches:
                 bs["active_72h_dose"] = max(
-                    bs["active_72h_dose"], round(float(np.sum(reach_pers_arr[i])), 2)
+                    bs["active_72h_dose"], round(float(np.sum(reaches[i].pers[stats_from:])), 2)
                 )
                 bs["max_concurrent_spillers"] = max(
-                    bs["max_concurrent_spillers"],
-                    int(np.max(reach_spiller_counts.get(i, [0]))),
+                    bs["max_concurrent_spillers"], int(np.max(reaches[i].spillers[stats_from:]))
                 )
 
     top_basins = sorted(
@@ -825,7 +898,61 @@ def run_river_transport(
         gauges_matched=gauges_matched,
         events_modeled=events_modeled,
         gauges_with_history=flow.gauges_with_history,
+        stats_from=stats_from,
+        lead_hours=lead_hours,
     )
+
+
+EARLIER_TIMELINE_FILE = "transport_earlier.json"
+
+
+def timeline_hours(
+    wanted: int, stats_hours: int, first_poll: datetime | None, end: datetime
+) -> int:
+    """Hours of timeline to show, no further back than polling goes.
+
+    Before the first poll most companies' discharges are unknown, so those hours would look
+    quieter than they were. The statistics window is always shown.
+    """
+    first = ensure_utc(first_poll)
+    last = ensure_utc(end)
+    if first is None or last is None:
+        return max(wanted, stats_hours)
+    last = last.replace(minute=0, second=0, microsecond=0)
+    known = math.floor((last - first).total_seconds() / 3600.0)
+    return max(stats_hours, min(wanted, known))
+
+
+def build_reach_frames(
+    result: RiverTransportResult, lid_to_fid: dict[str, int]
+) -> tuple[list[list[list[Any]]], list[list[Any]]]:
+    """Rows of ``[feature, bact, pers, spillers, cumulative pers]`` for each hour.
+
+    The cumulative load starts from zero twice: at the first hour, and again at the start of
+    the statistics window. The second list gives ``[feature, load]`` at that restart.
+    """
+    since = result.stats_from
+    frames: list[list[list[Any]]] = [[] for _ in result.timestamps]
+    totals: list[list[Any]] = []
+    for lid, pers in result.reach_pers.items():
+        fid = lid_to_fid.get(lid)
+        if fid is None:
+            continue
+        bact, spillers, cum = (
+            result.reach_bact[lid],
+            result.reach_spillers[lid],
+            result.reach_cum_pers[lid],
+        )
+        before = cum[since - 1] if since else 0.0
+        if before >= 0.01:
+            totals.append([fid, round(before, 2)])
+        for i, p in enumerate(pers):
+            if p >= 0.04 or spillers[i] > 0:
+                total = cum[i] - (before if i >= since else 0.0)
+                frames[i].append(
+                    [fid, round(bact[i], 2), round(p, 2), spillers[i], round(total, 2)]
+                )
+    return frames, totals
 
 
 def export_impacted_river_geojson(
@@ -855,7 +982,7 @@ def export_impacted_river_geojson(
     ).to_dicts()
 
     row_by_lid = {r["link_id"]: r for r in rows}
-    # Every reach the 72 h model routed a spill through is always exported, so an
+    # Every reach the model routed a spill through is always exported, so an
     # outfall's path to the sea and its reach_frames are never dropped from the map.
     # max_links caps only the annual-load background reaches.
     modelled: list[tuple[float, dict[str, Any]]] = []
@@ -891,10 +1018,11 @@ def export_impacted_river_geojson(
     for fid, (_score, r) in enumerate(candidates):
         lid = r["link_id"]
         ann = result.annual_2025.get(lid, {})
-        b_series = result.reach_bact.get(lid)
-        p_series = result.reach_pers.get(lid)
-        d_series = result.reach_cum_pers.get(lid)
-        s_series = result.reach_spillers.get(lid)
+        # Peaks and totals cover the statistics window, not the whole timeline.
+        since = result.stats_from
+        b_series = result.reach_bact.get(lid, [])[since:]
+        p_series = result.reach_pers.get(lid, [])[since:]
+        s_series = result.reach_spillers.get(lid, [])[since:]
 
         props: dict[str, Any] = {
             "lid": lid,
@@ -911,7 +1039,7 @@ def export_impacted_river_geojson(
             "ao": ann.get("outfalls", 0),
             "pkb": round(max(b_series), 3) if b_series else 0.0,
             "pkp": round(max(p_series), 3) if p_series else 0.0,
-            "dp": d_series[-1] if d_series else 0.0,
+            "dp": round(sum(p_series), 3),
             "ms": max(s_series) if s_series else 0,
         }
         if r.get("mouth_bw_sf_km") is not None:

@@ -35,7 +35,7 @@ uv run csodata build-water-mask land_polygons.shp --islands anglesey_coastline.j
 | Tier | Source | Notes |
 | --- | --- | --- |
 | `amm15` | Met Office AMM15 via Copernicus Marine, dataset `cmems_mod_nws_phy-cur_anfc_1.5km-2D_PT1H-i` | 1.5 km, hourly, tides included. Archive from 4 Aug 2024. Needs a free Copernicus Marine account (`copernicusmarine login`, or the `COPERNICUSMARINE_SERVICE_USERNAME`/`_PASSWORD` variables) and `uv sync --extra marine`. Wind drift 1.5%. Cached per hour in `data/cache/amm15/` (int16 mm/s, 1.5 km OSGB grid, kept within 40 km of land); only hours not cached are downloaded, and an hour from the last two days is refetched once when its copy is a day old, so the analysis replaces the forecast. |
-| `open_meteo` | Open-Meteo marine point currents on 0.25° cells | Coarse. Wind drift 3%. The synthetic tide is used only for hours with no current, so tides are no longer counted twice. |
+| `open_meteo` | Open-Meteo marine point currents on 0.25° cells | Coarse. Wind drift 3%. The synthetic tide is used only for hours with no current, so tides are no longer counted twice. Cached: see [Stored results](#stored-results). |
 | `synthetic` | M2 + S2 alongshore tide | Used offline or when no current data exists. |
 
 **Transport.** Particles, 8 per source-hour on the map and 96 for the index of nearby waters (see [Random noise](#random-noise)), move in 15-minute substeps (RK2 advection) with a random walk of K_h = 12 m²/s. Within 500 m of land the cross-shore diffusivity ramps down to 10% at the waterline. Surf-zone alongshore exchange far exceeds cross-shore exchange (Grant et al. 2005). The Visser (1997) drift term stops particles piling up where diffusivity is low. A step that would cross land is reflected about the shore normal; if the reflection is blocked too, the particle stays put. This is standard practice in Lagrangian codes such as PyLag. Mass is conserved, and contacts are counted as `shoreline_contacts`.
@@ -98,9 +98,44 @@ Options compared:
 - **More particles for sources near a water (used).** On the 19 Dec run, all but 0.1% of the index at every water over 0.05 came from sources within 20 km. Sources with a bathing or shellfish water in that range, 69% of them, release 96. The others release 8.
 - **Averaging several seeds for the index only.** The particles do not affect each other, so 12 seeds of 8 are the same as one run of 96, with no saving.
 
-The extra particles are not drawn and are not counted in `shoreline_contacts`. Sources are sorted by ID before the run, so the same inputs and seed always use the same random numbers.
+The extra particles are not drawn and are not counted in `shoreline_contacts`. Only releases that can still be at sea in the statistics window get them.
+
+**Random numbers.** Each particle draws its own, from a hash of the seed, its source, its release hour, its number and the substep (`particle_normals`). Until 23 Dec 2026 all particles took turns drawing from one sequence, so one new discharge changed every path after it. Now a particle takes the same path in every build that sees the same release and currents. The table above was measured with the old sequence. As a check on the new one, both versions ran on the same 72 h to 23 Dec 2026, from an empty sea: 96.4% of the 249 waters over 0.05 agreed within 25%, and the median difference was 2.8%, which is what a change of seed did before.
 
 **What still varies.** Small values are noisier. Pooling the three cases, 97% of comparisons stay within 25% for an index of 0.05 to 0.2, 91% for 0.01 to 0.05, and 69% for 0.001 to 0.01. Do not compare an index below 0.05 between builds. A few waters above 0.05 can still move by more than 25%, mostly where few particles arrive: Lowestoft (North of Claremont Pier), Swans E and Shaldon in these runs. This measures random noise only, not the error in the currents, the discharge or the method.
+
+## Hours
+
+The model runs for 72 h (one particle lifetime) before the first hour it shows. Until 23 Dec 2026 it started with an empty sea, and the first hours lacked whatever had been released before them.
+
+The timeline is 8 days. The exposure index and `shoreline_contacts` still cover its last 72 h, but now include sewage released before those hours, so values are higher than in earlier builds: on 23 Dec 2026, by 24% at the median of the 249 waters over 0.05, and by 166% or more at one in ten. The last 72 h go to the files above and the hours before them to `plume_field_earlier.bin`, `plume_field_bact_earlier.bin` and `plume_particles_earlier.bin`, which the browser fetches only for the longer timeline. Both field files list the same tiles, so the browser can join them.
+
+## Stored results
+
+A build repeats most of the work of the one before it. `data/cache/plume/` keeps the slow parts (`plume_cache.py`):
+
+| Kept | Used again when |
+| --- | --- |
+| `tiles/`: the mask cell under each pixel of a 50 km tile | The shoreline in that tile, the grid and the PROJ version are the same |
+| `hours/`: the field on each tile for each hour | The particles in the tile are in the same cells with the same load and age group |
+
+Each entry is found by a digest of exactly those inputs, so nothing has to decide what has changed. If a company revises a discharge, the tiles and hours it reaches get new digests and are worked out again. The map files are byte for byte the same with or without the cache, and a test holds them to that. Raise `FIELD_VERSION` when the field's method changes in a way its constants do not show.
+
+The map leaves out values more than 2.5 decades below the highest one, so storing them would be waste: they made the cache 1.8 GB. Entries keep values down to a third of the faintest one drawn. If a quiet spell lowers that limit past what an entry holds, the entry is worked out again.
+
+**Currents.** Particles only repeat their paths if past currents and wind hold still. Open-Meteo revises recent hours, so `point_forcing.py` keeps its own copy. It asks again every 6 h, replaces only hours from the last 24, and keeps the first value of anything older. Hours since the last request use that request's forecast. AMM15 hours were already kept this way.
+
+**Measured** with four workers on a 10-core Mac, on the live build's data from 23 Dec 2026 (958 sources, 193 hours, 22,817 tile-hours, of which polling covers about half the window):
+
+| | From an empty cache | An hour later |
+| --- | --- | --- |
+| Tile-hours worked out | 22,817 | 529 |
+| Coastal model | 176 s | 58 s |
+| Cache size | 81 MB | 81 MB |
+
+Moving the particles is 40 to 45 s of both and is not stored.
+
+Polling began on 19 December, so that run had about half its hours empty. To test a full window, the same discharges were copied 4 and 8 days back (49,225 river events). The build an hour later took 29 s for the rivers and 104 s for the coast while the computer was busy with other work, with a 108 MB cache and 4.0 GB of memory at most.
 
 ## Scheduled builds
 
@@ -108,6 +143,7 @@ The 15-minute rebuild (`.github/workflows/pages.yml`, chained after `poll.yml`) 
 
 - **Shoreline:** the packaged mask in `src/csodata/export/assets/`. The OSM shapefile is only needed to refresh it.
 - **Currents:** with the repository secrets `COPERNICUSMARINE_SERVICE_USERNAME` and `COPERNICUSMARINE_SERVICE_PASSWORD`, the build uses AMM15. It restores `data/cache/amm15` from the Actions cache, downloads only hours it lacks, and saves at most one cache entry per UTC hour. Without the secrets it falls back to Open-Meteo, and the map and glossary name the tier.
+- **Stored results:** `data/cache/plume` and `data/cache/open_meteo` are restored from the Actions cache and saved at most once per UTC hour. An empty cache makes one build slower and changes nothing on the site.
 - **Failures:** if `model-transport` fails, the run shows a warning annotation and the site deploys without updated transport layers. The front end hides plume layers when the files are missing.
 
 ## Open questions

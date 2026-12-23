@@ -1884,6 +1884,20 @@ body {
     align-items: stretch;
   }
 
+  /* The time goes above the buttons, which fill the row on a phone. */
+  .scrubber-transport {
+    flex-wrap: wrap;
+  }
+
+  .scrubber-when {
+    flex: 1 0 100%;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 0.5rem;
+    order: -1;
+  }
+
   .live-bottom-bar {
     display: grid;
     grid-template-columns: 1fr 1.4fr 1fr;

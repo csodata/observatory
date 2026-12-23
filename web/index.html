@@ -585,9 +585,13 @@
                     <option value="180" selected>4&times;</option>
                     <option value="70">12&times;</option>
                   </select>
+                  <select id="scrub-span" aria-label="Hours on the timeline" class="scrubber-select" hidden>
+                    <option value="recent" selected>Last 72 h</option>
+                    <option value="long">Earlier too</option>
+                  </select>
                   <span class="scrubber-when">
                     <span id="scrub-time" class="scrubber-time">&mdash;</span>
-                    <span id="scrub-freshness" class="scrubber-freshness"></span>
+                    <span id="scrub-freshness" class="scrubber-freshness" aria-live="polite"></span>
                   </span>
                 </div>
                 <div class="timeline-track-row">
@@ -822,7 +826,7 @@
             <article class="info-card" id="method-rainfall-context">
               <h3>9. Synchronised Rainfall &amp; Met Office Annual Rainfall Context</h3>
               <p>
-                The 72-hour replay pairs modelled river and coastal transport with hourly
+                The map timeline pairs modelled river and coastal transport with hourly
                 rainfall from the Met Office 1 km radar, averaged to a grid of about 5 km
                 (<code>rain_radar.bin</code>). Each hour is the mean of four radar scans, 15 minutes
                 apart. The map smooths the picture between grid cells and fades between hours. The

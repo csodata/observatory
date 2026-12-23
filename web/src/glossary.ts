@@ -373,17 +373,17 @@ export const GLOSSARY = {
   coastal_plume_model: {
     title: "Coastal plume model",
     summary:
-      "Estimates where discharges from coastal outfalls and river mouths spread at sea over the last 72 hours. The shaded field is drawn only on water cells of a 100 m shoreline mask, so it cannot cover land.",
+      "Estimates where discharges from coastal outfalls and river mouths spread at sea, hour by hour, over the hours on the timeline. The shaded field is drawn only on water cells of a 100 m shoreline mask, so it cannot cover land.",
     formula:
       "Particles (8 per source-hour, mass = hourly CSO-hour load / 8) move with surface currents (tier `forcing_tier`: Met Office AMM15 1.5 km when available, else Open-Meteo point currents, else a synthetic M2 + S2 tide used only for hours with no current) plus wind drift (1.5% on AMM15, 3% otherwise), and a random walk with K_h = 12 m²/s. Within 500 m of land the cross-shore K_h ramps down to 10% with the Visser (1997) drift correction. A step that would cross land is reflected about the shore normal, or held. Mass is deposited on water cells of a 100 m OSGB mask from OpenStreetMap land polygons and smoothed by no-flux diffusion (about 200 m for particles under 6 h old, 600 m after). Value = relative CSO-hour index per 100 m cell. E. coli tracer decays with T90 = 8 h by day, 30 h by night.",
     caveat:
-      "Screening estimate, not yet checked against bathing-water samples. Coarse forcing tiers miss harbour and channel circulation, and the upper tidal reaches of some estuaries (for example the Thames above Southend) sit outside the coastal mask and are covered by the river model instead.",
+      "Screening estimate, not yet checked against bathing-water samples. The colour scale runs up to the highest value on the timeline, so it can change with the hours shown. Coarse forcing tiers miss harbour and channel circulation, and the upper tidal reaches of some estuaries (for example the Thames above Southend) sit outside the coastal mask and are covered by the river model instead.",
     methodAnchor: "method-transport",
   },
   map_mode: {
     title: "Monitors or spread estimate",
     summary:
-      "The map shows one kind of evidence at a time. Monitors (observed) shows what each storm overflow monitor last reported. Spread estimate (model) adds the 72-hour river and coastal model, with its timeline.",
+      "The map shows one kind of evidence at a time. Monitors (observed) shows what each storm overflow monitor last reported. Spread estimate (model) adds the river and coastal model, with a timeline of the last 72 hours or up to 8 days.",
     formula:
       "Observed: latest company feed status per monitor. Model: river load and coastal plume field from the transport model, driven by reported discharge durations (Model estimate).",
     caveat:
@@ -403,9 +403,10 @@ export const GLOSSARY = {
     title: "Cumulative over the window",
     summary:
       "Adds up the estimated load, hour by hour, to the time on the timeline instead of showing that hour alone.",
-    formula: "Cumulative(r, t) = Σ_{τ=0..t} C(r, τ) Δτ (unit-hours of CSO load).",
+    formula:
+      "Cumulative(r, t) = Σ_{τ=0..t} C(r, τ) Δτ (unit-hours of CSO load), where 0 is the first hour on the timeline. The river colour scale grows with the length of the timeline.",
     caveat:
-      "A relative index with no physical unit. One short, strong pulse and a long, weak one can give the same total.",
+      "Totals start from the first hour shown, so they change when you change the hours on the timeline. A relative index with no physical unit. One short, strong pulse and a long, weak one can give the same total.",
     methodAnchor: "method-transport",
   },
   top_basins: {
@@ -422,7 +423,7 @@ export const GLOSSARY = {
     summary:
       "Shows what each colour and shape on the map means. Use the same rows to change what colour shows and to turn layers on or off.",
     formula:
-      "Monitors use the latest poll, at the time shown in the header. Spread estimate layers and rain use the hour on the timeline (`transport_timeline.json`, `rain_radar.bin`), which is rounded to the hour and can trail the latest poll.",
+      "Monitors use the latest poll, at the time shown in the header. Spread estimate layers and rain use the hour on the timeline (`transport_timeline.json`, `rain_radar.bin`, and their `earlier` files for hours before the last 72), which is rounded to the hour and can trail the latest poll.",
     caveat:
       "Each layer has its own data time. Spread estimate layers appear only when the map shows the spread estimate.",
   },

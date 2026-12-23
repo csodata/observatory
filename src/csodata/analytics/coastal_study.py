@@ -268,7 +268,7 @@ async def _fetch_solent_bwq_samples(
             if len(targets) >= 12:
                 break
 
-        consecutive_failures = 0
+        failures = consecutive_failures = 0
         for name, about in targets:
             await asyncio.sleep(1.5)
             s_payload = await _get_json_polite(
@@ -281,6 +281,7 @@ async def _fetch_solent_bwq_samples(
                 },
             )
             if not s_payload:
+                failures += 1
                 consecutive_failures += 1
                 if consecutive_failures >= 2:
                     break
@@ -306,7 +307,8 @@ async def _fetch_solent_bwq_samples(
                     }
                 )
 
-    if samples:
+    # These years no longer change, so a full set is kept for good. A partial one is not.
+    if samples and not failures:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(json.dumps(samples), encoding="utf-8")
     return samples
