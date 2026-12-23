@@ -1,4 +1,4 @@
-import { renderBarChartSvg, wireChartInteractivity } from "./charts";
+import { mountBarChart, type BarChartOptions } from "./charts";
 import {
   COMPANY_LABELS,
   RECEPTOR_COLORS,
@@ -92,6 +92,7 @@ export function renderOverview(opts: OverviewRenderOptions): void {
 
   // 5-year per-monitor headline (Reported)
   let trendCardHtml = `<p class="muted-inline">Annual return trend data is not available for this build.</p>`;
+  let trendChart: BarChartOptions | null = null;
   let trendHeading = "Five-year spill trend across UK monitors";
   let trendSub = "Spill hours per monitor, England, Wales and Scotland, 2021–2025 annual returns";
   if (trends && trends.by_year.length > 0) {
@@ -116,15 +117,16 @@ export function renderOverview(opts: OverviewRenderOptions): void {
     const buildLabel = stats?.generated_at_utc
       ? `Built ${formatUkDateTime(stats.generated_at_utc)}.`
       : "";
+    trendChart = {
+      data: chartData,
+      color: "var(--accent)",
+      label: "Spill hours per monitor by year, UK",
+      yUnit: "Hours / monitor",
+      breakBeforeIndex: breakIdx > 0 ? breakIdx : undefined,
+      breakLabel: breakIdx > 0 ? "2023 coverage expansion" : undefined,
+    };
     trendCardHtml = `
-      ${renderBarChartSvg({
-        data: chartData,
-        color: "var(--accent)",
-        title: "",
-        yUnit: "Hours / monitor",
-        breakBeforeIndex: breakIdx > 0 ? breakIdx : undefined,
-        breakLabel: breakIdx > 0 ? "2023 coverage expansion" : undefined,
-      })}
+      <div id="overview-trend-bars"></div>
       <div class="chart-actions">
         <span class="muted-inline">Source: EA, NRW &amp; SEPA annual returns ${tierTag("Reported")} ${escapeHtml(buildLabel)}</span>
         <div class="chart-actions-btns">
@@ -480,9 +482,8 @@ export function renderOverview(opts: OverviewRenderOptions): void {
     compEl.innerHTML = `<p class="muted-inline">Loading company monitor counts…</p>`;
   }
 
-  // Wire chart interactivity
-  const chartWrap = root.querySelector<HTMLElement>("#overview-trend-chart");
-  if (chartWrap) wireChartInteractivity(chartWrap);
+  const trendBars = root.querySelector<HTMLElement>("#overview-trend-bars");
+  if (trendBars && trendChart) mountBarChart(trendBars, trendChart);
 
   // Wire primary CTAs + intent prefetch
   const openMapBtn = root.querySelector<HTMLButtonElement>("#overview-open-map");

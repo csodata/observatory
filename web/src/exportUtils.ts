@@ -153,6 +153,8 @@ export async function downloadSvgChartAsPng(
   clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   clone.setAttribute("width", String(svgW));
   clone.setAttribute("height", String(svgH));
+  // On its own the drawing no longer inherits the page's font.
+  clone.setAttribute("font-family", getComputedStyle(document.body).fontFamily);
 
   const svgStr = inlineSvgCssVars(clone);
   const blob = new Blob([svgStr], { type: "image/svg+xml;charset=utf-8" });

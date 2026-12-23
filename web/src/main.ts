@@ -1,6 +1,6 @@
 import "./style.css";
 import {
-  renderBarChartSvg,
+  mountBarChart,
   renderDailyActivityChartSvg,
   renderDailyRainSpillCalendarSvg,
   renderDiurnalChartSvg,
@@ -2286,15 +2286,14 @@ function renderEATrends(
 
     document.getElementById("trend-chart-heading")!.textContent = `${scopeLabel} — ${metricLabel}`;
     const chartBox = document.getElementById("trend-chart-box")!;
-    chartBox.innerHTML = renderBarChartSvg({
+    mountBarChart(chartBox, {
       data: chartData,
       color: "var(--accent)",
-      title: `${scopeLabel} (${metricLabel}, ${rows[0]?.year ?? 2021}–${rows[rows.length - 1]?.year ?? 2025})`,
+      label: `${scopeLabel} (${metricLabel}, ${rows[0]?.year ?? 2021}–${rows[rows.length - 1]?.year ?? 2025})`,
       yUnit,
       breakBeforeIndex,
       breakLabel,
     });
-    wireChartInteractivity(chartBox);
 
     const ecdfBox = document.getElementById("trend-ecdf-box");
     if (ecdfBox) {

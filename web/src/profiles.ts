@@ -4,7 +4,7 @@
 // (docs/design/ux-review-2026-12-21.md, finding 1). The status summary is
 // shared with the map popup so the two never say different things.
 
-import { renderBarChartSvg, wireChartInteractivity } from "./charts";
+import { mountBarChart } from "./charts";
 import { limitsCardHtml, rainNoteHtml, ukRainDiff } from "./context";
 import { copyCitation, downloadCsv } from "./exportUtils";
 import {
@@ -208,19 +208,6 @@ export function renderMonitorProfile(opts: {
 
   // Annual returns: [year, spills, hours, edm_pct]
   const ea = [...(history?.ea ?? [])].sort((a, b) => a[0] - b[0]);
-  const annualChart = ea.length
-    ? renderBarChartSvg({
-        data: ea.map(([y, sp, hr, pct]) => ({
-          label: String(y),
-          value: hr ?? 0,
-          readout: `${y} · ${hours(hr).replace("&mdash;", "no data")}, ${sp ?? "unknown"} counted spills, monitor working ${pct ?? "unknown"}% of the year`,
-        })),
-        color: "var(--accent)",
-        title: "",
-        yUnit: "Hours",
-        rainDiffs: ea.map(([y]) => ukRainDiff(rainfall, y)),
-      })
-    : `<p class="muted-inline">No annual returns are matched to this monitor.</p>`;
   const latestEa = ea[ea.length - 1];
   const historyTitle = latestEa
     ? `${escapeHtml(props.n)} discharged for ${hours(latestEa[2])} in ${latestEa[0]}`
@@ -265,7 +252,7 @@ export function renderMonitorProfile(opts: {
           <p class="footnote">Discharge hours by year, ${escapeHtml(reg)} annual returns ${explainBtn("spills_12_24h")}. ${tierTag("Reported")}</p>
         </div>
       </div>
-      <div id="profile-annual-chart">${annualChart}</div>
+      <div id="profile-annual-chart">${ea.length ? "" : `<p class="muted-inline">No annual returns are matched to this monitor.</p>`}</div>
       ${rainNoteHtml(rainfall, ea.map(([y]) => y))}
       <div id="profile-annual-table"></div>
     </div>
@@ -315,7 +302,19 @@ export function renderMonitorProfile(opts: {
   wireUpstreamLinks(root, cb.onOpenMonitor);
 
   const chartEl = document.getElementById("profile-annual-chart");
-  if (chartEl && ea.length) wireChartInteractivity(chartEl);
+  if (chartEl && ea.length) {
+    mountBarChart(chartEl, {
+      data: ea.map(([y, sp, hr, pct]) => ({
+        label: String(y),
+        value: hr ?? 0,
+        readout: `${y} · ${hours(hr).replace("&mdash;", "no data")}, ${sp ?? "unknown"} counted spills, monitor working ${pct ?? "unknown"}% of the year`,
+      })),
+      color: "var(--accent)",
+      label: `${props.n}: discharge hours by year`,
+      yUnit: "Hours",
+      rainDiffs: ea.map(([y]) => ukRainDiff(rainfall, y)),
+    });
+  }
 
   const annualTable = document.getElementById("profile-annual-table");
   if (annualTable && ea.length) {
@@ -451,19 +450,6 @@ export function renderCompanyProfile(opts: {
     "Not discharging does not mean the water is safe.",
   ].filter(Boolean);
 
-  const chart = years.length
-    ? renderBarChartSvg({
-        data: years.map((r) => ({
-          label: String(r.year),
-          value: Math.round(perMon(r) * 10) / 10,
-          readout: `${r.year} · ${perMon(r).toFixed(1)} h per monitor across ${r.assets.toLocaleString()} monitors (${r.total_hours.toLocaleString()} h in total)`,
-        })),
-        color: "var(--accent)",
-        title: "",
-        yUnit: "Hours / monitor",
-        rainDiffs: years.map((r) => ukRainDiff(trends?.uk_rainfall_by_year, r.year)),
-      })
-    : `<p class="muted-inline">No annual returns are matched to this company.</p>`;
   const histTitle = latest
     ? `${escapeHtml(label)} monitors discharged for ${perMon(latest).toFixed(1)} h each on average in ${latest.year}`
     : "Annual returns";
@@ -497,7 +483,7 @@ export function renderCompanyProfile(opts: {
           <p class="footnote">Spill hours per monitor, ${escapeHtml(reg)} annual returns. Per monitor because the number of monitors changes between years. ${tierTag("Reported")}</p>
         </div>
       </div>
-      <div id="profile-company-chart">${chart}</div>
+      <div id="profile-company-chart">${years.length ? "" : `<p class="muted-inline">No annual returns are matched to this company.</p>`}</div>
       ${rainNoteHtml(trends?.uk_rainfall_by_year, years.map((r) => r.year))}
       <div id="profile-company-years"></div>
     </div>
@@ -530,7 +516,19 @@ export function renderCompanyProfile(opts: {
   `;
 
   const chartEl = document.getElementById("profile-company-chart");
-  if (chartEl && years.length) wireChartInteractivity(chartEl);
+  if (chartEl && years.length) {
+    mountBarChart(chartEl, {
+      data: years.map((r) => ({
+        label: String(r.year),
+        value: Math.round(perMon(r) * 10) / 10,
+        readout: `${r.year} · ${perMon(r).toFixed(1)} h per monitor across ${r.assets.toLocaleString()} monitors (${r.total_hours.toLocaleString()} h in total)`,
+      })),
+      color: "var(--accent)",
+      label: `${label}: spill hours per monitor by year`,
+      yUnit: "Hours / monitor",
+      rainDiffs: years.map((r) => ukRainDiff(trends?.uk_rainfall_by_year, r.year)),
+    });
+  }
 
   const yearsEl = document.getElementById("profile-company-years");
   if (yearsEl && years.length) {

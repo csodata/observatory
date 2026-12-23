@@ -2639,6 +2639,10 @@ tr.active-row .row-link {
 }
 
 /* Charts */
+.bar-chart {
+  max-width: 100%;
+  height: auto;
+}
 .chart-wrap {
   display: flex;
   flex-direction: column;

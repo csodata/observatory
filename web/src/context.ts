@@ -11,7 +11,7 @@ export function ukRainDiff(rows: UkAnnualRainfallYear[] | undefined, year: numbe
   return pct === null || pct === undefined ? null : pct - 100;
 }
 
-/** Sentence under an annual chart. It repeats the chart's rainfall strip in text that stays readable on a phone. */
+/** Sentence under an annual chart: the latest years of its rainfall strip in words. */
 export function rainNoteHtml(rows: UkAnnualRainfallYear[] | undefined, years: number[]): string {
   const newestFirst = [...years].sort((a, b) => b - a);
   const said = newestFirst

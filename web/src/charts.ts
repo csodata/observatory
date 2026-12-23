@@ -35,7 +35,8 @@ export interface CategoricalBarDatum {
 export interface BarChartOptions {
   data: CategoricalBarDatum[];
   color: string;
-  title: string;
+  /** Name for screen readers. The page shows its own heading above the chart. */
+  label: string;
   yUnit: string;
   breakBeforeIndex?: number;
   breakLabel?: string;
@@ -44,6 +45,11 @@ export interface BarChartOptions {
 }
 
 const RAIN_STRIP_H = 72;
+/** A bar chart is drawn at the width it is shown at, between these limits. */
+const BAR_CHART_MIN_W = 280;
+const BAR_CHART_MAX_W = 960;
+/** Downloads use one size, whatever screen they come from. */
+const BAR_CHART_DOWNLOAD_W = 760;
 
 /** Same columns as the bars above, but its own baseline and title, so it is not a second axis. */
 function rainStripSvg(diffs: Array<number | null>, padL: number, slotW: number, barW: number, top: number): string {
@@ -57,33 +63,64 @@ function rainStripSvg(diffs: Array<number | null>, padL: number, slotW: number, 
         d === null
           ? ""
           : `<rect x="${(cx - barW / 2).toFixed(1)}" y="${(d > 0 ? yAvg - h : yAvg).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="var(--muted)" />`;
-      const label = d === null ? "—" : formatRainDiff(d).replace(" average", "");
+      const words = d === null ? "—" : formatRainDiff(d).replace(" average", "");
+      // Narrow columns have room for a sign, not a word.
+      const label = d === null || slotW >= 70 ? words : `${d > 0 ? "+" : "−"}${Math.round(Math.abs(d))}%`;
       return `${bar}<text x="${cx.toFixed(1)}" y="${top + 67}" fill="var(--text)" font-size="11" text-anchor="middle">${label}</text>`;
     })
     .join("");
   return `
     <g class="chart-rain-strip">
-      <text x="${padL}" y="${top + 13}" fill="var(--muted)" font-size="10.5">UK rainfall against the 1991–2020 average</text>
+      <text x="0" y="${top + 13}" fill="var(--muted)" font-size="11">UK rainfall against the 1991–2020 average</text>
       <line x1="${padL}" y1="${yAvg}" x2="${(padL + slotW * diffs.length).toFixed(1)}" y2="${yAvg}" stroke="var(--border)" />
       ${columns}
     </g>`;
 }
 
-export function renderBarChartSvg(opts: BarChartOptions): string {
-  const { color, title, yUnit, breakBeforeIndex, breakLabel } = opts;
+const barChartObservers = new WeakMap<HTMLElement, ResizeObserver>();
+
+/** Draws a bar chart to fit its box, and again when the box changes width, so its text stays one size. */
+export function mountBarChart(box: HTMLElement, opts: BarChartOptions): void {
+  let drawnAt = 0;
+  const draw = () => {
+    // A box in a hidden view has no width yet. The observer runs again when it is shown.
+    if (!box.clientWidth) return;
+    const width = Math.min(BAR_CHART_MAX_W, Math.max(BAR_CHART_MIN_W, box.clientWidth));
+    if (width === drawnAt) return;
+    drawnAt = width;
+    box.innerHTML = renderBarChartSvg(opts, width);
+    wireChartInteractivity(box);
+  };
+  draw();
+  barChartObservers.get(box)?.disconnect();
+  const observer = new ResizeObserver(() => requestAnimationFrame(draw));
+  observer.observe(box);
+  barChartObservers.set(box, observer);
+}
+
+/** A copy off the page, for downloadSvgChartAsPng. */
+export function barChartForDownload(opts: BarChartOptions): HTMLElement {
+  const box = document.createElement("div");
+  box.innerHTML = renderBarChartSvg(opts, BAR_CHART_DOWNLOAD_W);
+  return box;
+}
+
+function renderBarChartSvg(opts: BarChartOptions, width: number): string {
+  const { color, label: chartLabel, yUnit, breakBeforeIndex, breakLabel } = opts;
   const rainDiffs = opts.rainDiffs?.some((d) => d !== null) ? opts.rainDiffs : null;
   const data = opts.data.map((d, i) => {
     const rain = rainDiffs?.[i] ?? null;
     return rain === null ? d : { ...d, readout: `${d.readout} · UK rainfall ${formatRainDiff(rain)}` };
   });
-  const width = 760;
-  const height = 262;
-  const padL = 62;
-  const padR = 20;
-  const padT = 56;
+  const hasBreak =
+    breakBeforeIndex !== undefined && breakBeforeIndex > 0 && breakBeforeIndex < data.length;
+  const padL = 44;
+  const padR = 8;
+  const padT = hasBreak ? 44 : 28;
   const padB = 34;
   const plotW = width - padL - padR;
-  const plotH = height - padT - padB;
+  const plotH = 172;
+  const height = padT + plotH + padB;
 
   const maxRaw = Math.max(0, ...data.map((d) => d.value));
   const { top, ticks } = niceTicks(maxRaw, 4);
@@ -102,17 +139,15 @@ export function renderBarChartSvg(opts: BarChartOptions): string {
     .join("");
 
   let breakOverlay = "";
-  if (
-    breakBeforeIndex !== undefined &&
-    breakBeforeIndex > 0 &&
-    breakBeforeIndex < data.length
-  ) {
+  if (hasBreak) {
     const bx = padL + breakBeforeIndex * slotW;
     const lbl = breakLabel ?? "Coverage change";
+    // Beside the line, but moved left if it would run past the edge.
+    const lblW = lbl.length * 6.3;
     breakOverlay = `
-      <line x1="${bx.toFixed(1)}" y1="${padT - 18}" x2="${bx.toFixed(1)}" y2="${padT + plotH}"
+      <line x1="${bx.toFixed(1)}" y1="${padT - 26}" x2="${bx.toFixed(1)}" y2="${padT + plotH}"
             stroke="var(--muted)" stroke-width="1.4" stroke-dasharray="4 3" />
-      <text x="${(bx + 5).toFixed(1)}" y="${padT - 24}" fill="var(--text)" font-size="10.5" font-weight="600">${escapeHtml(lbl)}</text>
+      <text x="${Math.max(0, Math.min(bx + 5, width - lblW)).toFixed(1)}" y="${padT - 32}" fill="var(--text)" font-size="11" font-weight="600">${escapeHtml(lbl)}</text>
     `;
   }
 
@@ -130,6 +165,7 @@ export function renderBarChartSvg(opts: BarChartOptions): string {
             <title>${escapeHtml(d.readout)}</title>
           </rect>
           <text x="${cx.toFixed(1)}" y="${Math.max(padT - 2, y - 6).toFixed(1)}"
+                stroke="var(--surface)" stroke-width="3" paint-order="stroke"
                 fill="var(--text)" font-size="11.5" font-weight="600" text-anchor="middle">${escapeHtml(formatCompact(d.value))}</text>
           <text x="${cx.toFixed(1)}" y="${height - 10}"
                 fill="var(--muted)" font-size="12" font-weight="600" text-anchor="middle">${escapeHtml(d.label)}</text>
@@ -141,9 +177,8 @@ export function renderBarChartSvg(opts: BarChartOptions): string {
   return `
     <div class="chart-wrap">
       <div class="chart-readout" aria-live="polite">Hover or focus any bar for exact figures</div>
-      <svg viewBox="0 0 ${width} ${height + (rainDiffs ? RAIN_STRIP_H : 0)}" width="100%" role="img" aria-label="${escapeHtml(title || yUnit)}">
-        ${title ? `<text x="${padL}" y="16" fill="var(--text)" font-size="12.5" font-weight="600">${escapeHtml(title)}</text>` : ""}
-        <text x="${padL}" y="${padT - 12}" fill="var(--muted)" font-size="10.5" text-anchor="start">${escapeHtml(yUnit)}</text>
+      <svg class="bar-chart" viewBox="0 0 ${width} ${height + (rainDiffs ? RAIN_STRIP_H : 0)}" width="${width}" role="img" aria-label="${escapeHtml(chartLabel)}">
+        <text x="0" y="${padT - 16}" fill="var(--muted)" font-size="11" text-anchor="start">${escapeHtml(yUnit)}</text>
         ${gridLines}
         ${bars}
         ${breakOverlay}
@@ -386,10 +421,11 @@ export interface ModelSeriesOptions {
 /** Hourly model output. Always in the model colours, dashed and tagged, so it cannot pass for a measurement. */
 export function renderModelSeriesSvg(opts: ModelSeriesOptions): string {
   const { timestamps, values, activeIdx, title, yUnit } = opts;
-  const width = 340;
+  // The popup is about 308 px wide inside, so the text shows at its own size.
+  const width = 308;
   const height = 138;
-  const padL = 42;
-  const padR = 10;
+  const padL = 36;
+  const padR = 8;
   const padT = 32;
   const padB = 22;
   const plotW = width - padL - padR;
@@ -417,7 +453,7 @@ export function renderModelSeriesSvg(opts: ModelSeriesOptions): string {
       return `
         <line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}"
               stroke="var(--border)" stroke-dasharray="${t === 0 ? "none" : "3 3"}" />
-        <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" fill="var(--muted)" font-size="9.5" text-anchor="end">${escapeHtml(t < 10 && !Number.isInteger(t) ? t.toFixed(2) : formatCompact(t))}</text>
+        <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" fill="var(--muted)" font-size="10" text-anchor="end">${escapeHtml(t < 10 && !Number.isInteger(t) ? t.toFixed(2) : formatCompact(t))}</text>
       `;
     })
     .join("");
@@ -426,15 +462,16 @@ export function renderModelSeriesSvg(opts: ModelSeriesOptions): string {
   const curPt = pts[cur];
   const curText = `${formatUkDateTime(timestamps[cur])}: ${show(values[cur] ?? 0)}`;
   const peak = values.indexOf(Math.max(...values));
-  // The label sits on whichever side of the marker has room.
-  const onRight = curPt ? curPt[0] < padL + plotW / 2 : false;
+  // Centred on the marker, but kept inside the chart.
+  const curHalfW = curText.length * 2.9;
+  const curLabelX = curPt ? Math.max(curHalfW, Math.min(width - curHalfW, curPt[0])) : 0;
 
   return `
     <div class="chart-wrap">
       <h4 class="model-series-title">${escapeHtml(title)} ${tierTag("Modelled")}</h4>
       <p class="sr-only">Highest value ${show(values[peak] ?? 0)} at ${escapeHtml(formatUkDateTime(timestamps[peak]))}. At the hour shown on the timeline, ${escapeHtml(curText)}. ${escapeHtml(yUnit)}.</p>
       <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeHtml(title)}, model estimate">
-        <text x="2" y="10" fill="var(--muted)" font-size="9.5" text-anchor="start">${escapeHtml(yUnit)}</text>
+        <text x="0" y="10" fill="var(--muted)" font-size="10" text-anchor="start">${escapeHtml(yUnit)}</text>
         ${grid}
         ${areaPath ? `<path d="${areaPath}" fill="var(--model-3-solid)" fill-opacity="0.16" />` : ""}
         ${linePath ? `<path d="${linePath}" fill="none" stroke="var(--model-3-solid)" stroke-width="2" stroke-dasharray="5 3" />` : ""}
@@ -442,11 +479,11 @@ export function renderModelSeriesSvg(opts: ModelSeriesOptions): string {
           curPt
             ? `<line x1="${curPt[0].toFixed(1)}" y1="${padT - 6}" x2="${curPt[0].toFixed(1)}" y2="${base}" stroke="var(--text)" stroke-width="1" stroke-dasharray="2 2" />
                <circle cx="${curPt[0].toFixed(1)}" cy="${curPt[1].toFixed(1)}" r="3.5" fill="var(--model-3-solid)" stroke="var(--bg)" stroke-width="1.2" />
-               <text x="${(curPt[0] + (onRight ? 5 : -5)).toFixed(1)}" y="${padT - 9}" fill="var(--text)" font-size="9.5" font-weight="600" text-anchor="${onRight ? "start" : "end"}">${escapeHtml(curText)}</text>`
+               <text x="${curLabelX.toFixed(1)}" y="${padT - 9}" fill="var(--text)" font-size="10" font-weight="600" text-anchor="middle">${escapeHtml(curText)}</text>`
             : ""
         }
-        <text x="${padL}" y="${height - 6}" fill="var(--muted)" font-size="9.5" text-anchor="start">${escapeHtml(formatUkDateTime(timestamps[0]))}</text>
-        <text x="${width - padR}" y="${height - 6}" fill="var(--muted)" font-size="9.5" text-anchor="end">${escapeHtml(formatUkDateTime(timestamps[n - 1]))}</text>
+        <text x="${padL}" y="${height - 6}" fill="var(--muted)" font-size="10" text-anchor="start">${escapeHtml(formatUkDateTime(timestamps[0]))}</text>
+        <text x="${width - padR}" y="${height - 6}" fill="var(--muted)" font-size="10" text-anchor="end">${escapeHtml(formatUkDateTime(timestamps[n - 1]))}</text>
       </svg>
     </div>
   `;

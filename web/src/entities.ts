@@ -1,4 +1,4 @@
-import { renderBarChartSvg, wireChartInteractivity } from "./charts";
+import { barChartForDownload, mountBarChart, type BarChartOptions } from "./charts";
 import { COMPARE_MAX, compareHash, readCompareList, toggleCompare } from "./compare";
 import { limitsCardHtml, rainNoteHtml, ukRainDiff } from "./context";
 import {
@@ -235,6 +235,13 @@ export function renderPlacesView(opts: {
       const chartTitle = isPerMon
         ? `${selected.name}: annual spill hours per monitor (${yearSpan})`
         : `${selected.name}: total annual spill hours (${yearSpan})`;
+      const chartOpts: BarChartOptions = {
+        data: chartData,
+        color: "var(--accent)",
+        label: chartTitle,
+        yUnit: isPerMon ? "Hours / monitor" : "Total hours",
+        rainDiffs,
+      };
 
       // Monitors are placed by their current constituency, so earlier years use
       // today's boundaries. Years with far fewer matched monitors are flagged.
@@ -325,17 +332,7 @@ export function renderPlacesView(opts: {
             </div>
           </div>
           <div id="entity-yoy-chart">
-            ${
-              chartData.length
-                ? renderBarChartSvg({
-                    data: chartData,
-                    color: "var(--accent)",
-                    title: "",
-                    yUnit: isPerMon ? "Hours / monitor" : "Total hours",
-                    rainDiffs,
-                  })
-                : `<p class="muted-inline">No multi-year annual return series available for this area.</p>`
-            }
+            ${chartData.length ? "" : `<p class="muted-inline">No multi-year annual return series available for this area.</p>`}
           </div>
           ${rainNoteHtml(rainfall, selected.years.map((y) => y.year))}
           ${
@@ -398,7 +395,7 @@ export function renderPlacesView(opts: {
       wireUpstreamLinks(root, onInspectOutfall);
 
       const chartEl = document.getElementById("entity-yoy-chart");
-      if (chartEl) wireChartInteractivity(chartEl);
+      if (chartEl && chartData.length) mountBarChart(chartEl, chartOpts);
 
       document.getElementById("entity-back-btn")?.addEventListener("click", () => {
         state = { ...state, slug: undefined };
@@ -434,16 +431,14 @@ export function renderPlacesView(opts: {
         );
       });
       document.getElementById("entity-chart-png")?.addEventListener("click", () => {
-        if (chartEl) {
-          void downloadSvgChartAsPng(chartEl, {
-            title: chartTitle,
-            subtitle: `${KIND_SINGULAR[selected.kind]} · ${selected.assets.toLocaleString()} monitors`,
-            source: chartSource,
-            tier: "Reported",
-            buildDateIso: bundle.generated_at_utc,
-            filename: `${selected.kind}-${selected.slug}-trend`,
-          });
-        }
+        void downloadSvgChartAsPng(barChartForDownload(chartOpts), {
+          title: chartTitle,
+          subtitle: `${KIND_SINGULAR[selected.kind]} · ${selected.assets.toLocaleString()} monitors`,
+          source: chartSource,
+          tier: "Reported",
+          buildDateIso: bundle.generated_at_utc,
+          filename: `${selected.kind}-${selected.slug}-trend`,
+        });
       });
       document.getElementById("entity-chart-cite")?.addEventListener("click", (ev) => {
         void copyCitation(
