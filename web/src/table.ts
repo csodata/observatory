@@ -6,6 +6,8 @@ export interface TableColumn<T> {
   key: string;
   label: string;
   align?: "left" | "right";
+  /** Extra class for the column's cells, such as "wide-only". */
+  cls?: string;
   explainKey?: GlossaryKey;
   sortValue?: (row: T) => number | string;
   render: (row: T) => string;
@@ -74,7 +76,7 @@ export function renderSortableTable<T>(
         const content = sortable
           ? `<button type="button" class="sort-btn" data-sort-key="${escapeHtml(col.key)}">${escapeHtml(col.label)}${arrow}</button>${explain}`
           : `<span>${escapeHtml(col.label)}</span>${explain}`;
-        return `<th class="${alignCls}${sortable ? " sortable" : ""}"${ariaSort ? ` aria-sort="${ariaSort}"` : ""}><span class="th-inner">${content}</span></th>`;
+        return `<th class="${alignCls}${sortable ? " sortable" : ""}${col.cls ? ` ${col.cls}` : ""}"${ariaSort ? ` aria-sort="${ariaSort}"` : ""}><span class="th-inner">${content}</span></th>`;
       })
       .join("");
 
@@ -95,7 +97,7 @@ export function renderSortableTable<T>(
               const cells = opts.columns
                 .map(
                   (col) =>
-                    `<td class="${col.align === "right" ? "num" : ""}">${col.render(row)}</td>`
+                    `<td class="${col.align === "right" ? "num" : ""}${col.cls ? ` ${col.cls}` : ""}">${col.render(row)}</td>`
                 )
                 .join("");
               return `<tr${cls ? ` class="${cls}"` : ""}${titleAttr}${interactiveAttrs}>${cells}</tr>`;

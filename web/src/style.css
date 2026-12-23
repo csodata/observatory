@@ -2267,6 +2267,12 @@ body {
   font-size: 0.82rem;
 }
 
+/* Labels wrap here, or a long one pushes the values out of view. */
+.drawer th,
+.profile-table th {
+  white-space: normal;
+}
+
 /* Monitor popup: the current status leads, then where it goes, then the record. */
 .drawer-now {
   margin: 0.2rem 0 0.75rem;
@@ -2305,6 +2311,33 @@ body {
 }
 .table-show-all {
   margin-top: 0.6rem;
+}
+@media (pointer: coarse) {
+  .table-show-all {
+    min-height: 44px;
+  }
+}
+/* On a phone a column can fold into the first one, so the rest fit without scrolling. */
+.narrow-only {
+  display: none;
+}
+@media (max-width: 520px) {
+  .wide-only {
+    display: none;
+  }
+  .narrow-only {
+    display: block;
+  }
+  .upstream-table th {
+    white-space: normal;
+  }
+  .upstream-table th,
+  .upstream-table td {
+    padding-inline: 0.35rem;
+  }
+  .upstream-table td:first-child {
+    overflow-wrap: anywhere;
+  }
 }
 .model-series-title {
   margin: 0;
@@ -2459,6 +2492,8 @@ body {
 
 /* Tables */
 .table-scroll {
+  /* Keeps screen-reader text in a wide table from widening the page. */
+  position: relative;
   width: 100%;
   overflow-x: auto;
 }
@@ -2507,6 +2542,7 @@ th.num {
   border: none;
   color: inherit;
   font: inherit;
+  text-align: inherit;
   padding: 0;
   cursor: pointer;
   display: inline-flex;
@@ -2768,6 +2804,8 @@ tr.active-row .row-link {
 .popover-link {
   background: transparent;
   border: none;
+  font-family: inherit;
+  text-align: inherit;
   color: var(--accent);
   font-size: 0.8rem;
   font-weight: 600;

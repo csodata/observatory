@@ -194,7 +194,7 @@ export function upstreamCardHtml(kind: UpstreamKind, title: string, count: numbe
         <h2 class="profile-h2">${escapeHtml(title)} (${count.toLocaleString()})</h2>
         <span class="card-hint">${tierTag("Derived")} Discharging first, then ${kind === "river" ? "nearest to the sea" : "nearest"}. Distances are along the river.</span>
       </div>
-      <div id="${tableId}"></div>
+      <div id="${tableId}" class="upstream-table"></div>
     </div>`;
 }
 
@@ -225,7 +225,8 @@ export function renderUpstreamTable(
         key: "name",
         label: "Overflow",
         sortValue: (r) => r.p.n,
-        render: (r) => `<span class="row-link">${escapeHtml(r.p.n)}</span>`,
+        render: (r) =>
+          `<span class="row-link">${escapeHtml(r.p.n)}</span>${r.p.rn ? `<span class="narrow-only muted-inline">${escapeHtml(r.p.rn)}</span>` : ""}`,
       },
       {
         key: "status",
@@ -236,7 +237,7 @@ export function renderUpstreamTable(
       },
       {
         key: "km",
-        label: kind === "river" ? "Distance to the sea (km)" : "Distance up the river (km)",
+        label: kind === "river" ? "To the sea (km)" : "Distance (km)",
         align: "right",
         sortValue: (r) => r.km,
         render: (r) => r.km.toFixed(1),
@@ -244,6 +245,7 @@ export function renderUpstreamTable(
       {
         key: "river",
         label: "River",
+        cls: "wide-only",
         sortValue: (r) => r.p.rn ?? "",
         render: (r) => (r.p.rn ? escapeHtml(r.p.rn) : "&mdash;"),
       },
