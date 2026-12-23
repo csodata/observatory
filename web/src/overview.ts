@@ -8,6 +8,7 @@ import {
   formatRelativeAge,
   formatUkDateTime,
   ledgerCoverage,
+  tierTag,
 } from "./format";
 import { explainBtn } from "./popover";
 import { renderSortableTable } from "./table";
@@ -125,7 +126,7 @@ export function renderOverview(opts: OverviewRenderOptions): void {
         breakLabel: breakIdx > 0 ? "2023 coverage expansion" : undefined,
       })}
       <div class="chart-actions">
-        <span class="muted-inline">Source: EA, NRW &amp; SEPA annual returns <span class="tier-tag tier-tag-reported">Reported</span> ${escapeHtml(buildLabel)}</span>
+        <span class="muted-inline">Source: EA, NRW &amp; SEPA annual returns ${tierTag("Reported")} ${escapeHtml(buildLabel)}</span>
         <div class="chart-actions-btns">
           <button type="button" class="btn-ghost btn-xs" id="ov-open-trends">Open full trends</button>
         </div>
@@ -161,7 +162,7 @@ export function renderOverview(opts: OverviewRenderOptions): void {
     receptorHtml = `
       <div class="stacked-bar" role="img" aria-label="UK storm overflow breakdown by receiving water type">${barSegs}</div>
       <div class="receptor-list">${rows}</div>
-      <p class="footnote">Annual hours from 2025 regulatory returns <span class="tier-tag tier-tag-reported">Reported</span>. Select any row to filter the live map.</p>
+      <p class="footnote">Annual hours from 2025 regulatory returns ${tierTag("Reported")}. Select any row to filter the live map.</p>
     `;
   }
 
@@ -173,7 +174,7 @@ export function renderOverview(opts: OverviewRenderOptions): void {
         <div class="overview-section-head">
           <div>
             <h2 id="ov-notable-heading">Notable recent events ${explainBtn("notable_forensic_events")}</h2>
-            <p class="overview-section-sub">Flagged by deterministic rules on recent snapshots <span class="tier-tag tier-tag-derived">Derived</span>. Select an event to inspect it on the map.</p>
+            <p class="overview-section-sub">Flagged by deterministic rules on recent snapshots ${tierTag("Derived")}. Select an event to inspect it on the map.</p>
           </div>
         </div>
         <div class="overview-notable-grid">

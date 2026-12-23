@@ -21,6 +21,7 @@ import {
   formatUkDateTime,
   leadsToNote,
   ledgerCoverage,
+  tierTag,
 } from "./format";
 import { explainBtn } from "./popover";
 import { loadRevisions, monitorRevisionsHtml } from "./revisions";
@@ -261,7 +262,7 @@ export function renderMonitorProfile(opts: {
       <div class="card-head">
         <div>
           <h2 class="profile-h2">${historyTitle}</h2>
-          <p class="footnote">Discharge hours by year, ${escapeHtml(reg)} annual returns ${explainBtn("spills_12_24h")}. <span class="tier-tag tier-tag-reported">Reported</span></p>
+          <p class="footnote">Discharge hours by year, ${escapeHtml(reg)} annual returns ${explainBtn("spills_12_24h")}. ${tierTag("Reported")}</p>
         </div>
       </div>
       <div id="profile-annual-chart">${annualChart}</div>
@@ -272,10 +273,10 @@ export function renderMonitorProfile(opts: {
     <div class="table-card">
       <div class="card-head">
         <h2 class="profile-h2">Recorded events in the polling history</h2>
-        <span class="card-hint"><span class="tier-tag">Derived</span> Reconstructed from 15-minute polls</span>
+        <span class="card-hint">${tierTag("Derived")} Reconstructed from 15-minute polls</span>
       </div>
       <div id="profile-events-table"></div>
-      <h3 class="profile-section-head">Revised times ${explainBtn("timestamp_revisions")} <span class="tier-tag">Derived</span></h3>
+      <h3 class="profile-section-head">Revised times ${explainBtn("timestamp_revisions")} ${tierTag("Derived")}</h3>
       <div id="profile-revisions"><p class="muted-inline">Loading revised times&hellip;</p></div>
     </div>
 
@@ -295,9 +296,9 @@ export function renderMonitorProfile(opts: {
     <div class="table-card">
       <div class="card-head"><h2 class="profile-h2">Method and data</h2></div>
       <table class="drawer-table profile-table">
-        <tr><th>Permit ${explainBtn("dwf_consent")}</th><td>${escapeHtml(props.p ?? "Not matched")}${props.dwf ? ` <span class="tier-tag tier-tag-reported">Reported</span> <span class="muted-inline">DWF ${props.dwf.toLocaleString()} m&sup3;/d</span>` : ""}</td></tr>
+        <tr><th>Permit ${explainBtn("dwf_consent")}</th><td>${escapeHtml(props.p ?? "Not matched")}${props.dwf ? ` ${tierTag("Reported")} <span class="muted-inline">DWF ${props.dwf.toLocaleString()} m&sup3;/d</span>` : ""}</td></tr>
         ${props.at ? `<tr><th>Asset type</th><td>${escapeHtml(props.at)}</td></tr>` : ""}
-        ${props.cdm !== undefined && props.cdm !== null && props.cdm > 500 ? `<tr><th>Distance from permit location ${explainBtn("consent_coord_discrepancy")}</th><td><span class="tier-tag">Derived</span> ${Math.round(props.cdm).toLocaleString()} m from permit grid reference</td></tr>` : ""}
+        ${props.cdm !== undefined && props.cdm !== null && props.cdm > 500 ? `<tr><th>Distance from permit location ${explainBtn("consent_coord_discrepancy")}</th><td>${tierTag("Derived")} ${Math.round(props.cdm).toLocaleString()} m from permit grid reference</td></tr>` : ""}
         <tr><th>Status since</th><td>${escapeHtml(formatUkDateTime(props.ss))}</td></tr>
         <tr><th>Polling history</th><td>${shard?.ledger_start_utc ? `${escapeHtml(formatUkDateTime(shard.ledger_start_utc))} to ${escapeHtml(formatUkDateTime(shard.ledger_end_utc))}` : "&mdash;"}</td></tr>
       </table>
@@ -484,7 +485,7 @@ export function renderCompanyProfile(opts: {
       <section class="drawer-now drawer-now-${tone} place-now" aria-label="Right now">
         <p class="drawer-now-lead">${row.discharging.toLocaleString()} of ${row.total.toLocaleString()} monitors discharging</p>
         <p class="drawer-now-sub">${escapeHtml(nowParts.join(" "))}
-          ${observedIso ? `<span class="place-now-when"><span class="tier-tag">Observed</span> At the latest observation, ${escapeHtml(formatUkDateTime(observedIso))} (${escapeHtml(formatRelativeAge(observedIso))}).</span>` : ""}
+          ${observedIso ? `<span class="place-now-when">${tierTag("Observed")} At the latest observation, ${escapeHtml(formatUkDateTime(observedIso))} (${escapeHtml(formatRelativeAge(observedIso))}).</span>` : ""}
         </p>
       </section>
     </div>
@@ -493,7 +494,7 @@ export function renderCompanyProfile(opts: {
       <div class="card-head">
         <div>
           <h2 class="profile-h2">${histTitle}</h2>
-          <p class="footnote">Spill hours per monitor, ${escapeHtml(reg)} annual returns. Per monitor because the number of monitors changes between years. <span class="tier-tag tier-tag-reported">Reported</span></p>
+          <p class="footnote">Spill hours per monitor, ${escapeHtml(reg)} annual returns. Per monitor because the number of monitors changes between years. ${tierTag("Reported")}</p>
         </div>
       </div>
       <div id="profile-company-chart">${chart}</div>
@@ -516,7 +517,7 @@ export function renderCompanyProfile(opts: {
       <table class="drawer-table profile-table">
         <tr><th>Offline now</th><td>${row.offline.toLocaleString()} of ${row.total.toLocaleString()} monitors</td></tr>
         <tr><th>Offline after a spill ${explainBtn("potential_pollution_hours")}</th><td>${ledger.sufficient ? hours(row.potential_pollution_hours ?? 0) : `<span class="muted-inline">Not enough data yet. ${escapeHtml(ledger.reason)}</span>`}</td></tr>
-        <tr><th>Average time monitors were working, ${latest?.year ?? "latest year"}</th><td>${latest?.mean_edm_pct !== null && latest?.mean_edm_pct !== undefined ? `${latest.mean_edm_pct}%` : "&mdash;"} <span class="tier-tag tier-tag-reported">Reported</span></td></tr>
+        <tr><th>Average time monitors were working, ${latest?.year ?? "latest year"}</th><td>${latest?.mean_edm_pct !== null && latest?.mean_edm_pct !== undefined ? `${latest.mean_edm_pct}%` : "&mdash;"} ${tierTag("Reported")}</td></tr>
         <tr><th>Latest observation</th><td>${escapeHtml(formatUkDateTime(row.last_observed_utc))}</td></tr>
       </table>
     </div>

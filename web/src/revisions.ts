@@ -2,7 +2,7 @@
 // them. Rows come from timestamp_revisions.json, written by each build
 // (src/csodata/export/timestamp_revisions.py). Serves T2.3, T3.4, T4.2 and S1.1.
 
-import { COMPANY_LABELS, escapeHtml, formatUkDateTime } from "./format";
+import { COMPANY_LABELS, escapeHtml, formatUkDateTime, tierTag } from "./format";
 import { explainBtn } from "./popover";
 import { renderSortableTable } from "./table";
 
@@ -224,7 +224,7 @@ export function renderRevisionsPanel(
     <div class="table-card" id="revised-times">
       <div class="card-head">
         <div>
-          <h2 class="profile-h2">Revised times ${explainBtn("timestamp_revisions")} <span class="tier-tag">Derived</span></h2>
+          <h2 class="profile-h2">Revised times ${explainBtn("timestamp_revisions")} ${tierTag("Derived")}</h2>
           <p class="footnote">Discharge times that a company feed changed after first reporting them. ${changed.toLocaleString()} changed and ${withdrawn.toLocaleString()} withdrawn at ${monitors.toLocaleString()} of ${total.toLocaleString()} monitors, in polls from ${periodText(b, "all")}.${reversed ? ` A further ${reversed.toLocaleString()} were changed back.` : ""} The feeds do not say why a time changed.</p>
         </div>
         <div class="chart-actions">

@@ -1,4 +1,4 @@
-import { escapeHtml, formatCompact, formatRainDiff, formatUkDateTime } from "./format";
+import { escapeHtml, formatCompact, formatRainDiff, formatUkDateTime, tierTag } from "./format";
 import type {
   CompanyDurationEcdf,
   DiurnalBin,
@@ -431,7 +431,7 @@ export function renderModelSeriesSvg(opts: ModelSeriesOptions): string {
 
   return `
     <div class="chart-wrap">
-      <h4 class="model-series-title">${escapeHtml(title)} <span class="tier-tag tier-tag-model">Model estimate</span></h4>
+      <h4 class="model-series-title">${escapeHtml(title)} ${tierTag("Modelled")}</h4>
       <p class="sr-only">Highest value ${show(values[peak] ?? 0)} at ${escapeHtml(formatUkDateTime(timestamps[peak]))}. At the hour shown on the timeline, ${escapeHtml(curText)}. ${escapeHtml(yUnit)}.</p>
       <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeHtml(title)}, model estimate">
         <text x="2" y="10" fill="var(--muted)" font-size="9.5" text-anchor="start">${escapeHtml(yUnit)}</text>
@@ -526,7 +526,7 @@ export function renderRainfallContextChartSvg(rows: UkAnnualRainfallYear[]): str
         ${bars}
       </svg>
       <div class="chart-actions">
-        <span class="muted-inline">Source: Met Office HadUK-Grid UK annual series (<span class="tier-tag">Reported</span>, OGL v3)</span>
+        <span class="muted-inline">Source: Met Office HadUK-Grid UK annual series (${tierTag("Reported")}, OGL v3)</span>
         <div class="chart-actions-btns">
           <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
           <button type="button" class="btn-ghost btn-xs chart-png-btn" data-chart-title="UK annual rainfall (% of 1991-2020 baseline)" data-chart-source="Met Office HadUK-Grid UK annual series" data-chart-tier="Reported">Download PNG</button>
@@ -603,7 +603,7 @@ export function renderDailyRainSpillCalendarSvg(
         ${cells}
       </svg>
       <div class="chart-actions">
-        <span class="muted-inline"><span class="tier-tag">Derived</span> Discharge hours. <span class="tier-tag tier-tag-model">Model estimate</span> Rain (Open-Meteo), for a point up to about 65 km away</span>
+        <span class="muted-inline">${tierTag("Derived")} Discharge hours. ${tierTag("Modelled")} Rain (Open-Meteo), for a point up to about 65 km away</span>
         <div class="chart-actions-btns">
           <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
           <button type="button" class="btn-ghost btn-xs chart-png-btn" data-chart-title="Daily discharge hours and modelled rainfall" data-chart-source="Reconstructed discharge record; modelled rain from Open-Meteo at the nearest whole-degree point" data-chart-tier="Derived">Download PNG</button>
@@ -724,7 +724,7 @@ export function renderEcdfChartSvg(
         ${paths}
       </svg>
       <div class="chart-actions">
-        <span class="muted-inline">Source: EA, NRW &amp; SEPA latest annual returns (<span class="tier-tag">Reported</span>) &middot; log-scaled x-axis</span>
+        <span class="muted-inline">Source: EA, NRW &amp; SEPA latest annual returns (${tierTag("Reported")}) &middot; log-scaled x-axis</span>
         <div class="chart-actions-btns">
           <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
           <button type="button" class="btn-ghost btn-xs chart-png-btn" data-chart-title="Cross-company annual spill duration distribution (ECDF)" data-chart-source="EA, NRW & SEPA latest annual returns" data-chart-tier="Reported">Download PNG</button>
@@ -829,7 +829,7 @@ export function renderDailyActivityChartSvg(rows: MonitorActivityRow[]): string 
         <text x="${width - padR}" y="${height - 10}" fill="var(--muted)" font-size="10" text-anchor="end">${escapeHtml(rows[rows.length - 1].date)}</text>
       </svg>
       <div class="chart-actions">
-        <span class="muted-inline">Source: Live polling ledger (<span class="tier-tag">Observed</span>)</span>
+        <span class="muted-inline">Source: Live polling ledger (${tierTag("Observed")})</span>
         <div class="chart-actions-btns">
           <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
           <button type="button" class="btn-ghost btn-xs chart-png-btn" data-chart-title="Daily active discharging versus offline monitors" data-chart-source="UK live polling ledger" data-chart-tier="Observed">Download PNG</button>

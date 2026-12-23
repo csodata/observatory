@@ -161,6 +161,14 @@ export function formatRainDiff(diff: number): string {
   return n === 0 ? "average" : `${n}% ${diff > 0 ? "above" : "below"} average`;
 }
 
+export type EvidenceTier = "Observed" | "Derived" | "Reported" | "Modelled";
+
+/** The evidence tag beside a figure (docs/design/design-language.md, Evidence tiers). */
+export function tierTag(tier: EvidenceTier): string {
+  if (tier === "Modelled") return `<span class="tier-tag tier-tag-model">Model estimate</span>`;
+  return `<span class="tier-tag${tier === "Derived" ? " tier-tag-derived" : ""}">${tier}</span>`;
+}
+
 export function escapeHtml(value: unknown): string {
   const s = value === null || value === undefined ? "" : String(value);
   return s

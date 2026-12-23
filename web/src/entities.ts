@@ -7,7 +7,7 @@ import {
   downloadOutfallsCsv,
   downloadSvgChartAsPng,
 } from "./exportUtils";
-import { COMPANY_LABELS, STATUS_META, escapeHtml, formatRelativeAge, formatUkDateTime } from "./format";
+import { COMPANY_LABELS, STATUS_META, escapeHtml, formatRelativeAge, formatUkDateTime, tierTag } from "./format";
 import { explainBtn } from "./popover";
 import { renderSortableTable } from "./table";
 import type {
@@ -127,7 +127,7 @@ function renderPlaceNow(e: EntitySummary, observedAtIso: string | null, upstream
     parts.push("Counts monitors that discharge directly to this water, not those upstream.");
   }
   const when = observedAtIso
-    ? `<span class="place-now-when"><span class="tier-tag">Observed</span> At the latest observation, ${escapeHtml(formatUkDateTime(observedAtIso))} (${escapeHtml(formatRelativeAge(observedAtIso))}).</span>`
+    ? `<span class="place-now-when">${tierTag("Observed")} At the latest observation, ${escapeHtml(formatUkDateTime(observedAtIso))} (${escapeHtml(formatRelativeAge(observedAtIso))}).</span>`
     : "";
   return `<section class="drawer-now drawer-now-${tone} place-now" aria-label="Right now">
       <p class="drawer-now-lead">${escapeHtml(lead)}</p>
@@ -283,7 +283,7 @@ export function renderPlacesView(opts: {
             <div class="kpi">
               <div class="kpi-label">Hours per monitor</div>
               <div class="kpi-value">${selected.latest_hours_per_monitor.toLocaleString()} h</div>
-              <div class="kpi-sub"><span class="tier-tag">Reported</span> ${selected.latest_year ?? "—"} across ${selected.assets.toLocaleString()} monitors</div>
+              <div class="kpi-sub">${tierTag("Reported")} ${selected.latest_year ?? "—"} across ${selected.assets.toLocaleString()} monitors</div>
             </div>
             <div class="kpi">
               <div class="kpi-label">Total spill hours</div>
@@ -341,7 +341,7 @@ export function renderPlacesView(opts: {
           ${
             chartData.length
               ? `<div class="chart-actions">
-                  <span class="muted-inline">Source: ${escapeHtml(chartSource)} (<span class="tier-tag">Reported</span>)</span>
+                  <span class="muted-inline">Source: ${escapeHtml(chartSource)} (${tierTag("Reported")})</span>
                   <div class="chart-actions-btns">
                     <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
                     <button type="button" class="btn-ghost btn-xs" id="entity-chart-png">Download PNG</button>

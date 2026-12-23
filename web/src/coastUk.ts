@@ -4,7 +4,7 @@
 // remains as a case study (#coastal).
 
 import { type Finding, findingsBlockHtml } from "./findings";
-import { COMPANY_LABELS, escapeHtml, formatRelativeAge, formatUkDateTime } from "./format";
+import { COMPANY_LABELS, escapeHtml, formatRelativeAge, formatUkDateTime, tierTag } from "./format";
 import { renderSortableTable } from "./table";
 import type { EntityKind, ForensicAuditSummary, OutfallFeature, OutfallGeoJSON } from "./types";
 
@@ -114,7 +114,7 @@ export function renderUkCoastView(opts: {
 
   const topMonitors = [...withReturn].sort((a, b) => (b.properties.eh ?? 0) - (a.properties.eh ?? 0)).slice(0, 15);
   const observed = opts.observedIso
-    ? ` <span class="tier-tag">Observed</span> Status at the latest observation, ${escapeHtml(formatUkDateTime(opts.observedIso))} (${escapeHtml(formatRelativeAge(opts.observedIso))}).`
+    ? ` ${tierTag("Observed")} Status at the latest observation, ${escapeHtml(formatUkDateTime(opts.observedIso))} (${escapeHtml(formatRelativeAge(opts.observedIso))}).`
     : "";
 
   root.innerHTML = `
@@ -150,7 +150,7 @@ export function renderUkCoastView(opts: {
     <div class="table-card">
       <div class="card-head">
         <h2 class="profile-h2">Coastal and estuarine monitors with the most spill hours, ${latestYear || "latest year"}</h2>
-        <span class="card-hint"><span class="tier-tag tier-tag-reported">Reported</span> Select a monitor for its page</span>
+        <span class="card-hint">${tierTag("Reported")} Select a monitor for its page</span>
       </div>
       <div id="coast-top-table"></div>
     </div>

@@ -1,7 +1,7 @@
 // Context that belongs beside a figure: how wet each year was, and what the record leaves out.
 // Schellart et al. 2025 (doi.org/10.2166/wst.2025.105) advise both wherever spill figures are shown.
 
-import { formatRainDiff } from "./format";
+import { formatRainDiff, tierTag } from "./format";
 import { explainBtn } from "./popover";
 import type { UkAnnualRainfallYear } from "./types";
 
@@ -22,7 +22,7 @@ export function rainNoteHtml(rows: UkAnnualRainfallYear[] | undefined, years: nu
   if (!said) return "";
   const pending =
     ukRainDiff(rows, newestFirst[0]) === null ? ` There is no figure for ${newestFirst[0]} yet.` : "";
-  return `<p class="footnote rain-note">UK rainfall was ${said}, against 1991 to 2020 (Met Office).${pending} This is one figure for the whole UK, not local rain. ${explainBtn("uk_annual_rainfall")} <span class="tier-tag tier-tag-reported">Reported</span></p>`;
+  return `<p class="footnote rain-note">UK rainfall was ${said}, against 1991 to 2020 (Met Office).${pending} This is one figure for the whole UK, not local rain. ${explainBtn("uk_annual_rainfall")} ${tierTag("Reported")}</p>`;
 }
 
 /** The limits a reader needs before relying on a monitor or place page. */

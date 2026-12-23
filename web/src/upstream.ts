@@ -1,7 +1,7 @@
 // What is discharging upstream of a monitor, a river or a designated water (T1.3).
 // Reads river_paths.json, written by src/csodata/export/river_paths.py.
 
-import { STATUS_META, escapeHtml } from "./format";
+import { STATUS_META, escapeHtml, tierTag } from "./format";
 import { explainBtn } from "./popover";
 import { haversineKm } from "./search";
 import { renderSortableTable } from "./table";
@@ -149,7 +149,7 @@ function formatRiverKm(km: number): string {
 
 /** One plain sentence for the "Right now" block. `rows` is null when it cannot be worked out. */
 export function upstreamLineHtml(kind: UpstreamKind, rows: UpstreamRow[] | null): string {
-  const tail = ` ${explainBtn("upstream_overflows")} <span class="tier-tag">Derived</span>`;
+  const tail = ` ${explainBtn("upstream_overflows")} ${tierTag("Derived")}`;
   if (rows === null) {
     return `Upstream: not worked out. This monitor is not placed on the river network.${tail}`;
   }
@@ -192,7 +192,7 @@ export function upstreamCardHtml(kind: UpstreamKind, title: string, count: numbe
     <div class="table-card">
       <div class="card-head">
         <h2 class="profile-h2">${escapeHtml(title)} (${count.toLocaleString()})</h2>
-        <span class="card-hint"><span class="tier-tag">Derived</span> Discharging first, then ${kind === "river" ? "nearest to the sea" : "nearest along the river"}</span>
+        <span class="card-hint">${tierTag("Derived")} Discharging first, then ${kind === "river" ? "nearest to the sea" : "nearest"}. Distances are along the river.</span>
       </div>
       <div id="${tableId}"></div>
     </div>`;

@@ -32,6 +32,7 @@ import {
   formatUkDateTime,
   leadsToNote,
   ledgerCoverage,
+  tierTag,
 } from "./format";
 import { renderPlacesView } from "./entities";
 import { mountGlobalSearch, type GlobalResult } from "./globalSearch";
@@ -523,7 +524,7 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
       ? `<tr><th>River routing ${explainBtn("river_transport_model")}</th><td>${escapeHtml(props.rn)}${props.rk !== null && props.rk !== undefined ? ` <span class="muted-inline">(${props.rk.toFixed(1)} km${props.th !== null && props.th !== undefined ? `, ~${props.th.toFixed(1)}h` : ""} to sea)</span>` : ""}</td></tr>`
       : "",
     mouthLoad
-      ? `<tr><th>72 h mouth load ${explainBtn("coastal_plume_model")}</th><td><span class="tier-tag">Model estimate</span> ${mouthLoad.total_pers_dose.toFixed(1)} relative CSO-hour index <span class="muted-inline">(${mouthLoad.max_spillers} peak active spill${mouthLoad.max_spillers === 1 ? "" : "s"} in basin)</span></td></tr>`
+      ? `<tr><th>72 h mouth load ${explainBtn("coastal_plume_model")}</th><td>${tierTag("Modelled")} ${mouthLoad.total_pers_dose.toFixed(1)} relative CSO-hour index <span class="muted-inline">(${mouthLoad.max_spillers} peak active spill${mouthLoad.max_spillers === 1 ? "" : "s"} in basin)</span></td></tr>`
       : "",
     !props.bw && !props.sf && props.dbw
       ? `<tr><th>Leads to bathing or shellfish water ${explainBtn("leads_to_water")}</th><td>${escapeHtml(props.dbw)}${leadsToNote(props.dmk) ? ` <span class="muted-inline">(${leadsToNote(props.dmk)})</span>` : ""}</td></tr>`
@@ -570,7 +571,7 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
 
   const ppRow =
     props.pp_h && props.pp_h > 0
-      ? `<tr><th>Potential pollution ${explainBtn("potential_pollution_hours")}</th><td><span class="tier-tag">Derived</span> ${props.pp_h.toFixed(1)} h offline after discharge${props.off_h ? ` <span class="muted-inline">(${props.off_h.toFixed(1)} h total offline)</span>` : ""}</td></tr>`
+      ? `<tr><th>Potential pollution ${explainBtn("potential_pollution_hours")}</th><td>${tierTag("Derived")} ${props.pp_h.toFixed(1)} h offline after discharge${props.off_h ? ` <span class="muted-inline">(${props.off_h.toFixed(1)} h total offline)</span>` : ""}</td></tr>`
       : props.off_h && props.off_h > 0
         ? `<tr><th>Observed offline</th><td>${props.off_h.toFixed(1)} h in polling ledger</td></tr>`
         : "";
@@ -658,9 +659,9 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
       <details class="drawer-more">
         <summary>Technical detail <span class="muted-inline">Permit, capacity, monitor hardware</span></summary>
         <table class="drawer-table">
-          <tr><th>Permit ${explainBtn("dwf_consent")}</th><td>${escapeHtml(props.p ?? "Not matched")}${props.dwf ? ` <span class="tier-tag tier-tag-reported">Reported</span> <span class="muted-inline">DWF ${props.dwf.toLocaleString()} m&sup3;/d</span>` : ""}</td></tr>
-          ${props.fft || props.stk || (props.uv !== undefined && props.uv !== null) ? `<tr><th>WwTW capacity</th><td><span class="tier-tag tier-tag-reported">Reported</span> ${props.fft ? `FFT ${props.fft.toLocaleString()} L/s` : "FFT &mdash;"}${props.stk ? ` &middot; Tank ${props.stk.toLocaleString()} m&sup3;` : ""}${props.uv !== undefined && props.uv !== null ? ` &middot; UV ${props.uv ? "Yes" : "No"}` : ""}</td></tr>` : ""}
-          ${props.cdm !== undefined && props.cdm !== null && props.cdm > 500 ? `<tr><th>Distance from permit location ${explainBtn("consent_coord_discrepancy")}</th><td><span class="tier-tag">Derived</span> ${Math.round(props.cdm).toLocaleString()} m from permit grid reference</td></tr>` : ""}
+          <tr><th>Permit ${explainBtn("dwf_consent")}</th><td>${escapeHtml(props.p ?? "Not matched")}${props.dwf ? ` ${tierTag("Reported")} <span class="muted-inline">DWF ${props.dwf.toLocaleString()} m&sup3;/d</span>` : ""}</td></tr>
+          ${props.fft || props.stk || (props.uv !== undefined && props.uv !== null) ? `<tr><th>WwTW capacity</th><td>${tierTag("Reported")} ${props.fft ? `FFT ${props.fft.toLocaleString()} L/s` : "FFT &mdash;"}${props.stk ? ` &middot; Tank ${props.stk.toLocaleString()} m&sup3;` : ""}${props.uv !== undefined && props.uv !== null ? ` &middot; UV ${props.uv ? "Yes" : "No"}` : ""}</td></tr>` : ""}
+          ${props.cdm !== undefined && props.cdm !== null && props.cdm > 500 ? `<tr><th>Distance from permit location ${explainBtn("consent_coord_discrepancy")}</th><td>${tierTag("Derived")} ${Math.round(props.cdm).toLocaleString()} m from permit grid reference</td></tr>` : ""}
           ${props.at ? `<tr><th>Asset type</th><td>${escapeHtml(props.at)}</td></tr>` : ""}
           ${vintageRow}
           ${faultRow}
@@ -740,7 +741,7 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
     if (spillsPane) {
       const eaRows = entry?.ea ?? [];
       const eaHtml = eaRows.length
-        ? `<h4 style="margin:0.2rem 0 0.35rem">Annual returns <span class="tier-tag">Reported</span> ${explainBtn("outfall_history_ledger")}</h4>
+        ? `<h4 style="margin:0.2rem 0 0.35rem">Annual returns ${tierTag("Reported")} ${explainBtn("outfall_history_ledger")}</h4>
            <table class="mini-table">
              <thead><tr><th>Year</th><th class="num">Spills</th><th class="num">Hours</th><th class="num">Uptime</th></tr></thead>
              <tbody>${eaRows
@@ -758,7 +759,7 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
 
       const evRows = entry?.ev ?? [];
       const evHtml = evRows.length
-        ? `<h4 style="margin:0.75rem 0 0.35rem">Reconstructed events (${evRows.length}) <span class="tier-tag">Derived</span></h4>
+        ? `<h4 style="margin:0.75rem 0 0.35rem">Reconstructed events (${evRows.length}) ${tierTag("Derived")}</h4>
            <div style="max-height:170px;overflow-y:auto">
              <table class="mini-table">
                <thead><tr><th>Start (UK)</th><th class="num">Duration</th><th>Class</th></tr></thead>
@@ -778,7 +779,7 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
         ? `<p class="footnote" style="margin-top:0.55rem">${escapeHtml(COMPANY_LABELS[props.c] ?? props.c)} does not publish a live historical events API; reconstructed live events cover only this ledger's observation window${shard.ledger_start_utc ? ` (from ${escapeHtml(formatUkDateTime(shard.ledger_start_utc))})` : ""}. Annual returns above provide 2021&ndash;2025 totals.</p>`
         : "";
 
-      const revHtml = `<h4 style="margin:0.75rem 0 0.35rem">Revised times <span class="tier-tag">Derived</span> ${explainBtn("timestamp_revisions")}</h4><div id="drawer-revisions"><p class="muted-inline">Loading revised times&hellip;</p></div>`;
+      const revHtml = `<h4 style="margin:0.75rem 0 0.35rem">Revised times ${tierTag("Derived")} ${explainBtn("timestamp_revisions")}</h4><div id="drawer-revisions"><p class="muted-inline">Loading revised times&hellip;</p></div>`;
       spillsPane.innerHTML = eaHtml + calHtml + evHtml + revHtml + coverageNote;
       void loadRevisions().then((b) => {
         const el = document.getElementById("drawer-revisions");
@@ -795,7 +796,7 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
         const ppCount = offRows.filter((r) => r[3] === 1).length;
         offlinePane.innerHTML = `
           <p class="footnote" style="margin:0 0 0.45rem">
-            <span class="tier-tag">Derived</span> ${offRows.length} offline period${offRows.length === 1 ? "" : "s"} recorded (${ppCount} immediately following an active discharge).
+            ${tierTag("Derived")} ${offRows.length} offline period${offRows.length === 1 ? "" : "s"} recorded (${ppCount} immediately following an active discharge).
             ${explainBtn("potential_pollution_hours")}
           </p>
           <div style="max-height:220px;overflow-y:auto">
@@ -948,9 +949,9 @@ function renderReachDrawer(props: RiverReachProps): void {
     </div>
     <table class="drawer-table">
       ${props.dbw ? `<tr><th>Leads to bathing or shellfish water ${explainBtn("leads_to_water")}</th><td>${escapeHtml(props.dbw)}${leadsToNote(props.dmk) ? ` <span class="muted-inline">(${leadsToNote(props.dmk)})</span>` : ""}</td></tr>` : ""}
-      <tr><th>Upstream spills, 2025</th><td>${escapeHtml((props.as ?? 0).toLocaleString())} (${escapeHtml((props.ah ?? 0).toLocaleString())} h) <span class="tier-tag tier-tag-reported">Reported</span></td></tr>
-      <tr><th>Monitored overflows upstream</th><td>${escapeHtml((props.ao ?? 0).toLocaleString())} <span class="tier-tag">Derived</span></td></tr>
-      <tr><th>Highest load, last 72 h ${explainBtn("river_transport_model")}</th><td>${props.pkp.toFixed(2)} on a relative index${props.ms > 0 ? `, with up to ${props.ms} ${props.ms === 1 ? "discharge" : "discharges"} at once` : ""} <span class="tier-tag tier-tag-model">Model estimate</span></td></tr>
+      <tr><th>Upstream spills, 2025</th><td>${escapeHtml((props.as ?? 0).toLocaleString())} (${escapeHtml((props.ah ?? 0).toLocaleString())} h) ${tierTag("Reported")}</td></tr>
+      <tr><th>Monitored overflows upstream</th><td>${escapeHtml((props.ao ?? 0).toLocaleString())} ${tierTag("Derived")}</td></tr>
+      <tr><th>Highest load, last 72 h ${explainBtn("river_transport_model")}</th><td>${props.pkp.toFixed(2)} on a relative index${props.ms > 0 ? `, with up to ${props.ms} ${props.ms === 1 ? "discharge" : "discharges"} at once` : ""} ${tierTag("Modelled")}</td></tr>
     </table>
     <div style="margin:0.65rem 0">${seriesHtml}</div>
     <div class="table-scroll" style="max-height:170px;overflow-y:auto">
@@ -993,7 +994,7 @@ function renderProtectedWaterDrawer(props: ProtectedWaterProps): void {
   const kindLabel = props.kind === "bathing" ? "Designated bathing water" : "Shellfish water";
   drawer.innerHTML = `
     <div class="drawer-head">
-      <span class="tier-tag">Reported</span>
+      ${tierTag("Reported")}
       <button type="button" class="drawer-close" id="drawer-close" aria-label="Close details">&times;</button>
     </div>
     <h3 class="drawer-title">${escapeHtml(props.name)}</h3>
@@ -1319,13 +1320,13 @@ function renderForensicsTab(
               return `<div class="kpi">
               <div class="kpi-label">Potential pollution ${explainBtn("potential_pollution_hours")}</div>
               <div class="kpi-value">Not enough data yet</div>
-              <div class="kpi-sub"><span class="tier-tag">Derived</span> ${ppInts.toLocaleString()} monitors went offline straight after a spill. ${escapeHtml(ledger.reason)}</div>
+              <div class="kpi-sub">${tierTag("Derived")} ${ppInts.toLocaleString()} monitors went offline straight after a spill. ${escapeHtml(ledger.reason)}</div>
             </div>`;
             }
             return `<div class="kpi">
               <div class="kpi-label">Potential pollution ${explainBtn("potential_pollution_hours")}</div>
               <div class="kpi-value">${ppHrs.toLocaleString()} h</div>
-              <div class="kpi-sub"><span class="tier-tag">Derived</span> ${ppInts.toLocaleString()} offline-after-spill interrupts</div>
+              <div class="kpi-sub">${tierTag("Derived")} ${ppInts.toLocaleString()} offline-after-spill interrupts</div>
             </div>`;
           })()}
         </div>
@@ -4573,22 +4574,22 @@ function renderWWTWForensics(
         <div class="kpi-card">
           <div class="kpi-label">UK monitors with DWF permit ${explainBtn("dwf_consent")}</div>
           <div class="kpi-val">${nat.assets_with_dwf_consent.toLocaleString()}</div>
-          <div class="kpi-sub"><span class="tier-tag tier-tag-reported">Reported</span> of ${nat.assets_with_consent_match.toLocaleString()} EA consent matches</div>
+          <div class="kpi-sub">${tierTag("Reported")} of ${nat.assets_with_consent_match.toLocaleString()} EA consent matches</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Budds Farm system 2025 spill hours</div>
           <div class="kpi-val">${bf2025Hours.toLocaleString(undefined, { maximumFractionDigits: 1 })} h</div>
-          <div class="kpi-sub"><span class="tier-tag tier-tag-reported">Reported</span> across ${bf.permits.length} permitted outfalls</div>
+          <div class="kpi-sub">${tierTag("Reported")} across ${bf.permits.length} permitted outfalls</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Solent EA continuous WQ sondes</div>
           <div class="kpi-val">${sondes.length}</div>
-          <div class="kpi-sub"><span class="tier-tag">Observed</span> Langstone &amp; Chichester Harbours</div>
+          <div class="kpi-sub">${tierTag("Observed")} Langstone &amp; Chichester Harbours</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Budds Farm crude NH<sub>3</sub>-N vs marine EQS ${explainBtn("unionized_ammonia_eqs")}</div>
           <div class="kpi-val">${nh3Winter.eqs_ratio.toFixed(1)}&times;</div>
-          <div class="kpi-sub"><span class="tier-tag tier-tag-derived">Derived</span> ${nh3Winter.nh3_n_mg_l.toFixed(3)} mg/L vs ${nh3Winter.eqs_mg_l} mg/L EQS (10 &deg;C, pH 8.1)</div>
+          <div class="kpi-sub">${tierTag("Derived")} ${nh3Winter.nh3_n_mg_l.toFixed(3)} mg/L vs ${nh3Winter.eqs_mg_l} mg/L EQS (10 &deg;C, pH 8.1)</div>
         </div>
       </div>
     </div>
@@ -4596,7 +4597,7 @@ function renderWWTWForensics(
     <div class="chart-card">
       <h3 style="margin:0 0 0.25rem">Budds Farm &amp; Eastney system permits and annual returns (2023&ndash;2025)</h3>
       <p class="muted-inline" style="margin:0 0 0.65rem">
-        <span class="tier-tag tier-tag-reported">Reported</span> Source: EA annual returns (2024&ndash;2025), EA Consented Discharges register, and SOSCA 2023 primary tables.
+        ${tierTag("Reported")} Source: EA annual returns (2024&ndash;2025), EA Consented Discharges register, and SOSCA 2023 primary tables.
       </p>
       <div id="wwtw-bf-permits-table"></div>
     </div>
@@ -4604,7 +4605,7 @@ function renderWWTWForensics(
     <div class="chart-card">
       <h3 style="margin:0 0 0.25rem">Langstone &amp; Chichester Harbours continuous water-quality sondes</h3>
       <p class="muted-inline" style="margin:0 0 0.65rem">
-        <span class="tier-tag">Observed</span> / <span class="tier-tag tier-tag-derived">Derived</span> Source: Environment Agency Hydrology API continuous sondes within 15 km of Budds Farm.
+        ${tierTag("Observed")} / ${tierTag("Derived")} Source: Environment Agency Hydrology API continuous sondes within 15 km of Budds Farm.
       </p>
       <div id="wwtw-solent-sondes-table"></div>
     </div>
@@ -4616,7 +4617,7 @@ function renderWWTWForensics(
         ${natSondes.stations_exceeding_ref_eqs} of ${natSondes.stations_synced.toLocaleString()} national EA ammonium sondes exceeded the reference NH<sub>3</sub>-N threshold
       </h3>
       <p class="muted-inline" style="margin:0 0 0.65rem">
-        <span class="tier-tag">Observed</span> / <span class="tier-tag tier-tag-derived">Derived</span>
+        ${tierTag("Observed")} / ${tierTag("Derived")}
         Top ${natSondes.top_stations.length} stations by peak ammonium (mg/L) across ${natSondes.stations_synced.toLocaleString()} synced England sondes (latest 50 readings per station). Screening uses freshwater reference conditions (10 &deg;C, pH 7.8, 0 PSU). ${explainBtn("national_ammonium_sondes")}
       </p>
       <div id="wwtw-national-sondes-table"></div>
@@ -4627,14 +4628,14 @@ function renderWWTWForensics(
     <div class="chart-card">
       <h3 style="margin:0 0 0.25rem">Top 15 UK high-spilling monitors with EA Dry Weather Flow permits</h3>
       <p class="muted-inline" style="margin:0 0 0.65rem">
-        <span class="tier-tag tier-tag-reported">Reported</span> Ranked by latest annual return spill hours (h). Select a row to inspect on the map.
+        ${tierTag("Reported")} Ranked by latest annual return spill hours (h). Select a row to inspect on the map.
       </p>
       <div id="wwtw-top-dwf-table"></div>
     </div>
 
     <div class="chart-card model-audit-card">
       <h3 style="margin:0 0 0.25rem">
-        <span class="tier-tag tier-tag-model">Model estimate</span> Budds Farm EMMA mass-balance, efficacy, and RO concentrate screening
+        ${tierTag("Modelled")} Budds Farm EMMA mass-balance, efficacy, and RO concentrate screening
       </h3>
       <p class="muted-inline" style="margin:0 0 0.65rem">
         Exact two-component End-Member Mixing Analysis (EMMA) with 3,000-draw Monte Carlo uncertainty on SOSCA 2023 Total Nitrogen grab samples (12 Jan &amp; 27 Jun 2023).
