@@ -2,7 +2,8 @@
 //
 // The latest hours load with the map. The earlier ones (`transport_earlier.json`,
 // `plume_field_earlier.bin` and `rain_radar_earlier.bin`, written by `csodata
-// model-transport` and `sync-radar`) are as large again, so they load when asked for.
+// model-transport` and `sync-radar`) are as large again, so they load after them, and only
+// when the spread estimate is on.
 
 import { loadPlumeField, type PlumeField } from "./plumeField";
 import type { EarlierTimeline, ReachFrameTuple, TransportTimeline } from "./types";

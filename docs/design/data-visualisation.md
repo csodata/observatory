@@ -96,9 +96,9 @@ Observed points always draw above modelled layers, so a model estimate never hid
 
 ### Timeline length
 
-The timeline opens on the last 72 hours. "Last 8 days" adds the hours before them (`span=long` in the URL).
+The timeline opens on the last 8 days. "Last 72 h" leaves out the hours before those (`span=recent` in the URL).
 
-- The earlier hours are a second set of files, fetched only when asked for, with their size shown while they load. The first load does not grow.
+- The earlier hours are a second set of files, fetched only once the spread estimate is on. The map shows the last 72 hours first and stays usable, with the size shown, while they load. An hour that the reader has moved to is kept. Monitors (observed) does not fetch them.
 - The timeline never starts before the first poll (19 December 2026). Most discharges before it are unknown, and an empty map would read as a quiet one. Until eight days have been polled the option names its start: "Since 19 Dec".
 - Contributors, rankings, reach peaks and the exposure of bathing waters always cover the last 72 hours, and say so. Changing the timeline does not change them.
 - Cumulative mode adds up from the first hour shown, and the hover text names that hour.
