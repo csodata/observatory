@@ -355,3 +355,117 @@ def test_ingest_orn_v2_and_hybrid_mersey_corridor(tmp_path: Path) -> None:
             "SELECT outlet_node_id FROM asset_river_snap WHERE asset_uid = 'uu:msc1'"
         ).fetchall()[0][0]
         assert snap_out == "orn_n:4"
+
+
+def _river_link(link_id: str, start: str, end: str, nxt: str | None, name: str, km_to_sea: float) -> dict:
+    return {
+        "link_id": link_id,
+        "start_node": start,
+        "end_node": end,
+        "next_link_id": nxt,
+        "watercourse_name": name,
+        "form": "inlandRiver",
+        "length_m": 10_000.0,
+        "dist_to_sea_m": km_to_sea * 1000.0,
+        "travel_to_sea_h": km_to_sea / 2.0,
+        "outlet_node_id": "n_humber_mouth",
+        "basin_id": "n_humber_mouth",
+        "basin_name": "River Trent",
+        "geom_wgs84_json": "[]",
+    }
+
+
+def _humber_store(tmp_path: Path) -> LakehouseStore:
+    """The Trent and the Nidd share a basin (the Humber) but meet far below both sites."""
+    store = LakehouseStore(tmp_path)
+    links = [
+        _river_link("nidd_up", "n1", "n2", "nidd_town", "River Nidd", 60.0),
+        _river_link("nidd_town", "n2", "n3", "ouse", "River Nidd", 50.0),
+        _river_link("ouse", "n3", "n5", "humber", "River Ouse", 40.0),
+        _river_link("trent", "n4", "n5", "humber", "River Trent", 40.0),
+        _river_link("humber", "n5", "n_humber_mouth", None, "River Humber", 30.0),
+    ]
+    cols = list(links[0])
+    store.conn.executemany(
+        f"INSERT INTO river_links ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+        [[lk[c] for c in cols] for lk in links],
+    )
+    store.conn.execute(
+        "INSERT INTO river_nodes (node_id, easting, northing, is_sea_outlet) VALUES ('n_humber_mouth', 540000, 410000, TRUE)"
+    )
+
+    def asset(uid: str, e: float, n: float, water: str | None = None) -> Asset:
+        return Asset(
+            asset_uid=uid,
+            company="yorkshire_water",
+            source_asset_id=uid,
+            osgb_easting=e,
+            osgb_northing=n,
+            bathing_water_name=water,
+            hydro_receptor_class="river",
+            hydro_routing_eligible=True,
+        )
+
+    lido = "Nidd at the Lido, Knaresborough"
+    store.upsert_assets(
+        [
+            asset("yw:above_town", 420000.0, 460000.0),
+            asset("yw:town", 435000.0, 457000.0, lido),
+            asset("yw:same_reach_above", 434000.0, 457200.0),
+            asset("yw:same_reach_below", 437000.0, 456500.0),
+            asset("st:burton", 424000.0, 323000.0),
+            asset("aw:beach", 543000.0, 406000.0, "Cleethorpes"),
+        ]
+    )
+    snaps = [
+        ("yw:above_town", "nidd_up", 2000.0, 58.0, "River Nidd"),
+        ("yw:town", "nidd_town", 5000.0, 45.0, "River Nidd"),
+        ("yw:same_reach_above", "nidd_town", 1000.0, 49.0, "River Nidd"),
+        ("yw:same_reach_below", "nidd_town", 8000.0, 42.0, "River Nidd"),
+        ("st:burton", "trent", 1000.0, 39.0, "River Trent"),
+    ]
+    store.conn.executemany(
+        "INSERT INTO asset_river_snap (asset_uid, link_id, snap_distance_m, chainage_m, snap_confidence,"
+        " dist_to_sea_km, outlet_node_id, basin_id, river_name)"
+        " VALUES (?, ?, 10.0, ?, 'high', ?, 'n_humber_mouth', 'n_humber_mouth', ?)",
+        snaps,
+    )
+    return store
+
+
+def _labels(store: LakehouseStore) -> dict[str, tuple[str | None, float | None]]:
+    return {
+        uid: (name, km)
+        for uid, name, km in store.conn.execute(
+            "SELECT asset_uid, downstream_bw_sf_name, downstream_bw_sf_km FROM asset_river_snap"
+        ).fetchall()
+    }
+
+
+def test_designated_water_label_follows_the_river_not_the_basin(tmp_path: Path) -> None:
+    from csodata.ingest.rivers import link_rivers_to_protected_waters
+
+    lido = "Nidd at the Lido, Knaresborough"
+    with _humber_store(tmp_path) as store:
+        link_rivers_to_protected_waters(store, max_mouth_km=10.0)
+        got = _labels(store)
+
+        # Upstream of Knaresborough on the Nidd: the river path passes the recorded overflow.
+        assert got["yw:above_town"] == (lido, 0.0)
+        assert got["yw:same_reach_above"] == (lido, 0.0)
+        # The Trent never reaches the Nidd, although both drain to the Humber.
+        assert got["st:burton"] == ("Cleethorpes", 5.0)
+        # Below the overflow on the same reach, that water has already been passed.
+        assert got["yw:same_reach_below"] == ("Cleethorpes", 5.0)
+
+        reach = dict(
+            store.conn.execute("SELECT link_id, mouth_bw_sf_name FROM river_links").fetchall()
+        )
+        assert reach["nidd_up"] == lido
+        assert reach["trent"] == reach["ouse"] == reach["humber"] == "Cleethorpes"
+
+        # Nothing is named when no designated water is near enough to the mouth.
+        link_rivers_to_protected_waters(store, max_mouth_km=2.0)
+        got = _labels(store)
+        assert got["st:burton"] == (None, None)
+        assert got["yw:above_town"] == (lido, 0.0)

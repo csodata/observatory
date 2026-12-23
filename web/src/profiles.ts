@@ -18,6 +18,7 @@ import {
   formatElapsedBetween,
   formatRelativeAge,
   formatUkDateTime,
+  leadsToNote,
   ledgerCoverage,
 } from "./format";
 import { explainBtn } from "./popover";
@@ -177,7 +178,7 @@ export function renderMonitorProfile(opts: {
     props.bw ? `<tr><th>Bathing water</th><td>${placeLinks("beach", props.bw)}</td></tr>` : "",
     props.sf ? `<tr><th>Shellfish water</th><td>${placeLinks("shellfish", props.sf)}</td></tr>` : "",
     !props.bw && !props.sf && props.dbw
-      ? `<tr><th>Feeds bathing or shellfish water ${explainBtn("coastal_upstream_range")}</th><td>${escapeHtml(props.dbw)}${props.dmk !== null && props.dmk !== undefined ? ` <span class="muted-inline">(mouth ${props.dmk.toFixed(1)} km)</span>` : ""}</td></tr>`
+      ? `<tr><th>Leads to bathing or shellfish water ${explainBtn("leads_to_water")}</th><td>${escapeHtml(props.dbw)}${leadsToNote(props.dmk) ? ` <span class="muted-inline">(${leadsToNote(props.dmk)})</span>` : ""}</td></tr>`
       : "",
     props.rn
       ? `<tr><th>River routing ${explainBtn("river_transport_model")}</th><td>${placeLink("river", props.rn)}${props.rk !== null && props.rk !== undefined ? ` <span class="muted-inline">(${props.rk.toFixed(1)} km${props.th !== null && props.th !== undefined ? `, about ${props.th.toFixed(1)} h` : ""} to sea)</span>` : ""}</td></tr>`

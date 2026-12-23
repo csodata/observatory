@@ -29,6 +29,7 @@ import {
   formatHoursReadable,
   formatRelativeAge,
   formatUkDateTime,
+  leadsToNote,
   ledgerCoverage,
 } from "./format";
 import { renderPlacesView } from "./entities";
@@ -522,7 +523,7 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
       ? `<tr><th>72 h mouth load ${explainBtn("coastal_plume_model")}</th><td><span class="tier-tag">Model estimate</span> ${mouthLoad.total_pers_dose.toFixed(1)} relative CSO-hour index <span class="muted-inline">(${mouthLoad.max_spillers} peak active spill${mouthLoad.max_spillers === 1 ? "" : "s"} in basin)</span></td></tr>`
       : "",
     !props.bw && !props.sf && props.dbw
-      ? `<tr><th>Feeds bathing or shellfish water ${explainBtn("coastal_upstream_range")}</th><td>${escapeHtml(props.dbw)}${props.dmk !== null && props.dmk !== undefined ? ` <span class="muted-inline">(mouth ${props.dmk.toFixed(1)} km)</span>` : ""}</td></tr>`
+      ? `<tr><th>Leads to bathing or shellfish water ${explainBtn("leads_to_water")}</th><td>${escapeHtml(props.dbw)}${leadsToNote(props.dmk) ? ` <span class="muted-inline">(${leadsToNote(props.dmk)})</span>` : ""}</td></tr>`
       : "",
     props.bw
       ? `<tr><th>Bathing water</th><td><button type="button" class="popover-link drawer-entity-link" data-ekind="beach" data-ename="${escapeHtml(props.bw)}">${escapeHtml(props.bw)}</button></td></tr>`
@@ -944,7 +945,7 @@ function renderReachDrawer(props: RiverReachProps): void {
       <button type="button" class="btn-ghost btn-sm" id="drawer-reach-copy-link">Copy link</button>
     </div>
     <table class="drawer-table">
-      ${props.dbw ? `<tr><th>Feeds Bathing/Shellfish ${explainBtn("coastal_upstream_range")}</th><td>${escapeHtml(props.dbw)}${props.dmk !== null && props.dmk !== undefined ? ` <span class="muted-inline">(mouth ${props.dmk.toFixed(1)} km)</span>` : ""}</td></tr>` : ""}
+      ${props.dbw ? `<tr><th>Leads to bathing or shellfish water ${explainBtn("leads_to_water")}</th><td>${escapeHtml(props.dbw)}${leadsToNote(props.dmk) ? ` <span class="muted-inline">(${leadsToNote(props.dmk)})</span>` : ""}</td></tr>` : ""}
       <tr><th>2025 Upstream Spills</th><td>${escapeHtml((props.as ?? 0).toLocaleString())} (${escapeHtml((props.ah ?? 0).toLocaleString())} hrs)</td></tr>
       <tr><th>Upstream Outfalls</th><td>${escapeHtml((props.ao ?? 0).toLocaleString())}</td></tr>
       <tr><th>72h Peak Load</th><td>${props.pkp.toFixed(2)} (max ${props.ms} concurrent CSOs)</td></tr>

@@ -90,12 +90,22 @@ export const GLOSSARY = {
       "Also filters the Rivers map layer so only the feeding reaches within your chosen range are shown.",
     methodAnchor: "method-transport",
   },
+  leads_to_water: {
+    title: "Bathing or shellfish water reached",
+    summary:
+      "The designated bathing or shellfish water that this river leads to first.",
+    formula:
+      "1. The water named on the annual return of the first overflow downstream that has one. 2. Otherwise the water nearest to the river mouth within 10 km: a straight line from the mouth to the nearest overflow recorded against it. 3. Otherwise nothing is shown. Fields dbw and dmk, where dmk = 0 means rule 1 (Derived).",
+    caveat:
+      "A bathing water is missed when no overflow on that stretch is recorded against it. This shows where the river leads. It does not show that a discharge arrives there, or in what state.",
+    methodAnchor: "method-transport",
+  },
   coastal_mouth_range: {
     title: "Mouth-to-Beach Proximity (0–10 km)",
     summary:
-      "Controls which river mouths count as feeding a designated Bathing or Shellfish Water. Set to 0 km for basins that directly contain a designated outfall, or 0.5–10 km to include nearby river mouths within tidal excursion.",
+      "Controls which rivers count as leading to a designated bathing or shellfish water. At 0 km, only rivers that pass an overflow recorded against one. At 0.5 to 10 km, also rivers whose mouth is that close to one.",
     formula:
-      "0 km = basin contains ≥1 designated outfall; >0 km = nearest designated Bathing/Shellfish Water centroid within d_mouth km of the river mouth.",
+      "dmk = 0: the river passes an overflow recorded against a designated water. dmk > 0: straight-line km from the river mouth to the nearest overflow recorded against one.",
     methodAnchor: "method-transport",
   },
   flag_high_spiller: {

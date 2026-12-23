@@ -181,6 +181,15 @@ export function formatUkDateTime(iso: string | null | undefined): string {
   return ukDateTimeFmt.format(d);
 }
 
+/**
+ * How a river leads to the designated water named beside it (`dbw`, `dmk`).
+ * 0 means the river passes an overflow recorded against that water.
+ */
+export function leadsToNote(dmk: number | null | undefined): string {
+  if (dmk === null || dmk === undefined) return "";
+  return dmk === 0 ? "reached by its river" : `${dmk.toFixed(1)} km from the river mouth`;
+}
+
 export function formatDurationMs(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return "";
   const mins = Math.floor(ms / 60000);
