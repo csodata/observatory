@@ -134,9 +134,10 @@ export const GLOSSARY = {
   flag_high_spiller: {
     title: "40 or more spills a year",
     summary:
-      "Monitors with 40 or more counted spills in the latest annual return (EA, NRW or SEPA).",
-    formula: "ea_latest_spills (12/24h block method) ≥ 40.",
-    caveat: "Scottish Water reports raw event counts rather than EA 12/24h blocks in some returns.",
+      "Monitors in England and Wales with 40 or more counted spills in the latest annual return (EA or NRW).",
+    formula: "es ≥ 40, where es is the 12/24 h count (ea_latest_spills).",
+    caveat:
+      "Scottish monitors are never flagged, because Scottish Water reports events and not 12/24 h counts. That does not mean they spill less.",
     methodAnchor: "method-12-24h",
   },
   weather_attribution: {
@@ -161,7 +162,7 @@ export const GLOSSARY = {
     summary:
       "Links each live monitor to its record in the official annual returns from EA (England), NRW (Wales) and SEPA (Scotland).",
     formula:
-      "First by the same unique ID (England and Scotland), then by the same permit reference (Wales).",
+      "First by the same unique ID (England and Scotland), then by the same permit number (mostly Wales), if no year lists that permit on more than one record.",
     caveat:
       "A monitor whose ID or permit differs between the feed and the return stays unmatched, so its page shows no annual figures.",
     methodAnchor: "method-coverage",
@@ -230,15 +231,26 @@ export const GLOSSARY = {
     formula:
       "First block covers up to 12 hours from onset (= 1 spill); each subsequent 24-hour block with discharge adds +1 spill.",
     caveat:
-      "Scottish Water / SEPA returns may report ungrouped event counts rather than 12/24h blocks.",
+      "A year has 365 or 366 days, so the method cannot give much more than that. Scottish Water does not use it. Its event counts are shown apart, marked as events.",
     methodAnchor: "method-12-24h",
+  },
+  scottish_events: {
+    title: "Events reported by Scottish Water",
+    summary:
+      "Scottish Water reports how many events each monitor recorded, not spills counted with the 12/24 h method. It also reports days with data, not the share of the year a monitor worked.",
+    formula:
+      "overflow_events = Overflow_Events_<year> and data_days = Data_Days_<year> in Scottish Water's returns, or countedSpills<year> and noOfDaysData<year> in The Rivers Trust's copy. Shown as published (Reported).",
+    caveat:
+      "Do not compare either figure with England or Wales. Several short events in one day count once under the 12/24 h method, so event counts can be much higher: 40 monitors had more than 366 events in 2025.",
+    methodAnchor: "method-coverage",
   },
   edm_uptime: {
     title: "Time monitors were working",
-    summary: "The average share of the year that monitors were working.",
+    summary:
+      "The average share of the year that monitors in England and Wales were working.",
     formula: "Mean of edm_operation_pct across the monitors in scope that reported it.",
     caveat:
-      "An average can hide single monitors that worked for little of the year. Monitors with no figure are left out.",
+      "An average can hide single monitors that worked for little of the year. Monitors with no figure are left out, as are all of Scottish Water's, which report days with data instead.",
     methodAnchor: "method-coverage",
   },
   coverage_shift_2023: {
@@ -246,7 +258,7 @@ export const GLOSSARY = {
     summary:
       "Multi-year UK totals reflect both the weather and more monitors being reported, above all in Wales in 2023 and Scotland in 2025.",
     formula:
-      "Dŵr Cymru Welsh Water grew from 124 to 2,177 monitors in 2023. Scottish Water grew from 273 to 1,287 in 2025.",
+      "Dŵr Cymru Welsh Water grew from 126 to 2,258 records in 2023. Scottish Water grew from 273 to 1,287 in 2025.",
     caveat: "Use the per-monitor view to compare years.",
     methodAnchor: "method-coverage",
   },
@@ -571,7 +583,7 @@ export const GLOSSARY = {
     formula:
       "COUNT(*) where ea_latest_edm_pct = 0 (zero reporting) or 0 < ea_latest_edm_pct < 50 (low reporting) from ea_annual_returns (Reported).",
     caveat:
-      "Total spill hours for areas with low-reporting monitors represent a lower bound on actual discharges.",
+      "Total spill hours for areas with low-reporting monitors represent a lower bound on actual discharges. Scottish monitors are not counted, because Scottish Water reports days with data instead.",
     methodAnchor: "method-coverage",
   },
   dwf_consent: {

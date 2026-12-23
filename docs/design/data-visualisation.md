@@ -40,6 +40,15 @@ The title appears once. Do not repeat the card heading inside the plot.
 - Modelled series use the modelled ramp and a dashed or hatched style, with "Model estimate" in the legend label.
 - Draw a chart at the width it is shown at, so its text stays 11 px or more on a phone and does not balloon on a desktop. `mountBarChart` in `charts.ts` does this for bar charts. Do not scale a drawing of fixed size.
 
+### Counts that use different methods
+
+English and Welsh annual returns count spills with the 12/24 h method and give the share of the year each monitor worked. Scottish Water gives the number of events and the days with data. This serves T3.2, T4.1 and T5.1.
+
+- Never add the two counts, rank them in one order or test Scottish events against the 40-spills threshold. They are separate fields in every export.
+- Say "events" or "days with data" beside each Scottish figure (`countCell`, `countPhrase` and `workingCell` in `annualCounts.ts`).
+- A UK total of spill counts covers England and Wales, and its label says so. Hours cover all three nations.
+- Where no monitor reported a measure, show "—", never 0.
+
 ### Rainfall beside annual figures
 
 Annual discharge charts on monitor, place and company pages carry a strip of UK rainfall under the years (`rainDiffs` in `mountBarChart`). Hours fall in dry years and rise in wet ones, and [Schellart et al. 2025](https://doi.org/10.2166/wst.2025.105) advise showing rainfall wherever spill figures appear.

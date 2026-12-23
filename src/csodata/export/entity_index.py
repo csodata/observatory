@@ -54,6 +54,14 @@ def _infer_country(companies: set[str], avg_lat: float) -> str:
     return "England"
 
 
+def _add_counts(year: dict[str, Any], spills: int | None, events: int | None) -> None:
+    """Total 12/24 h counts and Scottish event counts apart; None means none was reported."""
+    if spills is not None:
+        year["spills"] = (year["spills"] or 0) + int(spills)
+    if events is not None:
+        year["events"] = (year["events"] or 0) + int(events)
+
+
 def build_entity_index(
     store: LakehouseStore,
     protected_cache_path: Path | None = None,
@@ -97,6 +105,7 @@ def build_entity_index(
             a.ea_latest_spills,
             a.ea_latest_hours,
             a.ea_latest_edm_pct,
+            a.ea_latest_events,
             s.river_name AS snap_river_name,
             o.observed_at_utc,
             o.status_code,
@@ -113,7 +122,8 @@ def build_entity_index(
     returns_index = AnnualReturnIndex(
         store.query_df(
             """
-            SELECT unique_id, permit_ref, annual_return_year, counted_spills_12_24hr, total_duration_hrs
+            SELECT unique_id, permit_ref, annual_return_year, counted_spills_12_24hr, total_duration_hrs,
+                   overflow_events
             FROM ea_annual_returns
             WHERE annual_return_year >= 2021
             """
@@ -147,6 +157,7 @@ def build_entity_index(
                 "offline": 0,
                 "low_reporting_lt50": 0,
                 "zero_reporting": 0,
+                "working_known": 0,
                 "companies": set(),
                 "rivers": set(),
                 "min_lon": float("inf"),
@@ -154,7 +165,7 @@ def build_entity_index(
                 "max_lon": float("-inf"),
                 "max_lat": float("-inf"),
                 "sum_lat": 0.0,
-                "years": defaultdict(lambda: {"assets": 0, "spills": 0, "hours": 0.0}),
+                "years": defaultdict(lambda: {"assets": 0, "spills": None, "events": None, "hours": 0.0}),
                 "sample_uids": [],
                 "country": country,
                 "current_boundary": current_boundary,
@@ -168,6 +179,7 @@ def build_entity_index(
             b[st_key] += 1
         edm_pct = row.get("ea_latest_edm_pct")
         if edm_pct is not None:
+            b["working_known"] += 1
             if float(edm_pct) <= 0.0:
                 b["zero_reporting"] += 1
             elif float(edm_pct) < 50.0:
@@ -192,13 +204,13 @@ def build_entity_index(
             for r in yr_rows:
                 yobj = b["years"][int(r["annual_return_year"])]
                 yobj["assets"] += 1
-                yobj["spills"] += int(r["counted_spills_12_24hr"] or 0)
+                _add_counts(yobj, r["counted_spills_12_24hr"], r["overflow_events"])
                 yobj["hours"] += float(r["total_duration_hrs"] or 0.0)
         elif row.get("ea_latest_year"):
             yr = int(row["ea_latest_year"])
             yobj = b["years"][yr]
             yobj["assets"] += 1
-            yobj["spills"] += int(row["ea_latest_spills"] or 0)
+            _add_counts(yobj, row["ea_latest_spills"], row["ea_latest_events"])
             yobj["hours"] += float(row["ea_latest_hours"] or 0.0)
 
     asset_rows = assets_df.to_dicts()
@@ -279,6 +291,7 @@ def build_entity_index(
                     "year": yr,
                     "assets": y["assets"],
                     "spills": y["spills"],
+                    "events": y["events"],
                     "hours": round(y["hours"], 1),
                     "hours_per_monitor": round(y["hours"] / n_a, 1),
                 }
@@ -295,9 +308,11 @@ def build_entity_index(
             "offline": b["offline"],
             "low_reporting_lt50": b["low_reporting_lt50"],
             "zero_reporting": b["zero_reporting"],
+            "working_known": b["working_known"],
             "latest_year": latest["year"] if latest else None,
             "latest_hours": latest["hours"] if latest else 0.0,
-            "latest_spills": latest["spills"] if latest else 0,
+            "latest_spills": latest["spills"] if latest else None,
+            "latest_events": latest["events"] if latest else None,
             "latest_hours_per_monitor": latest["hours_per_monitor"] if latest else 0.0,
             "years": years_out,
             "bbox": [

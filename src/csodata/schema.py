@@ -59,6 +59,8 @@ class Asset(BaseModel):
     ea_latest_spills: int | None = None
     ea_latest_hours: float | None = None
     ea_latest_edm_pct: float | None = None
+    ea_latest_events: int | None = None
+    ea_latest_data_days: int | None = None
     wfd_waterbody_id: str | None = None
     wfd_waterbody_name: str | None = None
     hydro_receptor_class: str = "unknown"
@@ -119,6 +121,9 @@ class EAAnnualReturn(BaseModel):
     counted_spills_12_24hr: int | None = None
     total_duration_hrs: float | None = None
     edm_operation_pct: float | None = None
+    # Scottish Water publishes events and days with data, not 12/24 h counts and operability.
+    overflow_events: int | None = None
+    data_days: int | None = None
     longterm_avg_spills: float | None = None
     ngr_easting: float | None = None
     ngr_northing: float | None = None
@@ -128,6 +133,7 @@ class EAAnnualReturn(BaseModel):
     edm_commission_year: int | None = None
     edm_commission_cohort: str | None = None
     edm_commission_label: str | None = None
+    source_dataset: str | None = None
 
 
 class SensorHardwareRecord(BaseModel):
@@ -291,6 +297,8 @@ CREATE TABLE IF NOT EXISTS assets (
     ea_latest_spills INTEGER,
     ea_latest_hours DOUBLE,
     ea_latest_edm_pct DOUBLE,
+    ea_latest_events INTEGER,
+    ea_latest_data_days INTEGER,
     wfd_waterbody_id VARCHAR,
     wfd_waterbody_name VARCHAR,
     hydro_receptor_class VARCHAR NOT NULL DEFAULT 'unknown',
@@ -356,6 +364,9 @@ CREATE TABLE IF NOT EXISTS ea_annual_returns (
     edm_commission_year INTEGER,
     edm_commission_cohort VARCHAR,
     edm_commission_label VARCHAR,
+    overflow_events INTEGER,
+    data_days INTEGER,
+    source_dataset VARCHAR,
     PRIMARY KEY (unique_id, annual_return_year)
 );
 

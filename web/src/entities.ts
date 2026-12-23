@@ -1,3 +1,4 @@
+import { countCell, countPhrase, workingCell } from "./annualCounts";
 import { barChartForDownload, mountBarChart, type BarChartOptions } from "./charts";
 import { COMPARE_MAX, compareHash, readCompareList, toggleCompare } from "./compare";
 import { limitsCardHtml, rainNoteHtml, ukRainDiff } from "./context";
@@ -221,7 +222,7 @@ export function renderPlacesView(opts: {
         return {
           label: String(y.year),
           value: val,
-          readout: `${y.year} · ${y.hours.toLocaleString()} h across ${y.assets.toLocaleString()} monitors (${y.hours_per_monitor} h/monitor, ${y.spills.toLocaleString()} spills)`,
+          readout: `${y.year} · ${y.hours.toLocaleString()} h across ${y.assets.toLocaleString()} monitors (${y.hours_per_monitor} h/monitor, ${countPhrase(y.spills, y.events)})`,
         };
       });
 
@@ -295,12 +296,12 @@ export function renderPlacesView(opts: {
             <div class="kpi">
               <div class="kpi-label">Total spill hours</div>
               <div class="kpi-value">${selected.latest_hours.toLocaleString()} h</div>
-              <div class="kpi-sub">${selected.latest_spills.toLocaleString()} counted 12/24h spills</div>
+              <div class="kpi-sub">${escapeHtml(countPhrase(selected.latest_spills, selected.latest_events))}</div>
             </div>
             <div class="kpi">
               <div class="kpi-label">Low / zero reporting ${explainBtn("entity_reporting_gaps")}</div>
-              <div class="kpi-value">${(selected.low_reporting_lt50 + selected.zero_reporting).toLocaleString()}</div>
-              <div class="kpi-sub">${selected.zero_reporting.toLocaleString()} at 0% &middot; ${selected.low_reporting_lt50.toLocaleString()} at &lt;50%</div>
+              <div class="kpi-value">${selected.working_known ? (selected.low_reporting_lt50 + selected.zero_reporting).toLocaleString() : "&mdash;"}</div>
+              <div class="kpi-sub">${selected.working_known ? `${selected.zero_reporting.toLocaleString()} at 0% &middot; ${selected.low_reporting_lt50.toLocaleString()} at &lt;50%, of ${selected.working_known.toLocaleString()} monitors that report it` : "No monitor here reports time working"}</div>
             </div>
           </div>
         </div>
@@ -351,7 +352,7 @@ export function renderPlacesView(opts: {
                     <tbody>${selected.years
                       .map(
                         (y, i) =>
-                          `<tr><td>${y.year}</td><td class="num">${y.assets.toLocaleString()}</td><td class="num">${y.spills.toLocaleString()}</td><td class="num">${y.hours.toLocaleString()}</td><td class="num">${y.hours_per_monitor.toLocaleString()}</td><td class="num">${rainDiffs[i] === null ? "&mdash;" : (100 + rainDiffs[i]).toFixed(1)}</td></tr>`
+                          `<tr><td>${y.year}</td><td class="num">${y.assets.toLocaleString()}</td><td class="num">${escapeHtml(countCell(y.spills, y.events))}</td><td class="num">${y.hours.toLocaleString()}</td><td class="num">${y.hours_per_monitor.toLocaleString()}</td><td class="num">${rainDiffs[i] === null ? "&mdash;" : (100 + rainDiffs[i]).toFixed(1)}</td></tr>`
                       )
                       .join("")}</tbody>
                   </table>
@@ -496,11 +497,10 @@ export function renderPlacesView(opts: {
               key: "spills",
               label: "Spills (latest)",
               align: "right",
+              explainKey: "spills_12_24h",
               sortValue: (f) => f.properties.es ?? -1,
               render: (f) =>
-                f.properties.es !== null && f.properties.es !== undefined
-                  ? f.properties.es.toLocaleString()
-                  : "&mdash;",
+                escapeHtml(countCell(f.properties.es, f.properties.ee)),
             },
             {
               key: "hours",
@@ -514,13 +514,11 @@ export function renderPlacesView(opts: {
             },
             {
               key: "uptime",
-              label: "EDM uptime %",
+              label: "Monitor working",
               align: "right",
               sortValue: (f) => f.properties.eu ?? -1,
               render: (f) =>
-                f.properties.eu !== null && f.properties.eu !== undefined
-                  ? `${f.properties.eu.toFixed(1)}%`
-                  : "&mdash;",
+                escapeHtml(workingCell(f.properties.eu, f.properties.ed)),
             },
           ],
         });
@@ -678,8 +676,8 @@ export function renderPlacesView(opts: {
           label: "Monitors working <50% of year",
           explainKey: "entity_reporting_gaps",
           align: "right",
-          sortValue: (e) => e.low_reporting_lt50 + e.zero_reporting,
-          render: (e) => `${e.low_reporting_lt50 + e.zero_reporting}`,
+          sortValue: (e) => (e.working_known ? e.low_reporting_lt50 + e.zero_reporting : -1),
+          render: (e) => (e.working_known ? `${e.low_reporting_lt50 + e.zero_reporting}` : "&mdash;"),
         },
       ],
     });

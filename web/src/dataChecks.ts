@@ -8,6 +8,8 @@ import { explainBtn } from "./popover";
 export interface DataChecks {
   generated_at_utc: string;
   monitors: number;
+  /** Records held, by year then source dataset. */
+  annual_return_records: Record<string, Record<string, number>>;
   annual_return_matching: {
     by_feed_id: number;
     by_unique_permit: number;
@@ -35,6 +37,18 @@ export interface DataChecks {
 
 /** Corrections to how the data is processed or shown, newest first. */
 export const CORRECTIONS_LOG: Array<{ date: string; text: string }> = [
+  {
+    date: "23 Dec 2026",
+    text: "Annual returns now hold every record the regulators publish. The 2021 and 2022 returns for England have no overflow ID, and records that shared a permit overwrote one another. For the nine English companies, 2021 goes from 12,988 to 14,346 records and 2022 from 13,038 to 14,454. Total UK hours go from 2,426,033 to 2,709,992 in 2021 and from 1,661,021 to 1,823,616 in 2022, so the rise in total hours into 2023 is smaller than the site had shown. Hours per monitor change little: 184.2 to 186.5 in 2021, and 125.0 to 124.0 in 2022.",
+  },
+  {
+    date: "23 Dec 2026",
+    text: "The same fault affected Welsh returns, where the inlet and the storm tanks of one works could share a key. Records for Wales go from 2,100 to 2,180 in 2023, 2,159 to 2,341 in 2024 and 2,105 to 2,198 in 2025. Monitors matched by permit go from 2,119 to 2,292. 18 Scottish monitors marked 'Unlicensed' no longer show another overflow's figures.",
+  },
+  {
+    date: "23 Dec 2026",
+    text: "Scottish Water reports events and days with data. The site had treated these as 12/24 h spill counts and time working, and added or ranked them with England and Wales. They are now separate and labelled. The UK spill count for 2025 becomes 387,094 for England and Wales, from 483,810, which included 100,041 Scottish events. The map's filter for 40 or more spills a year no longer counts 564 Scottish monitors. With the Welsh changes above, it goes from 3,962 monitors to 3,399.",
+  },
   {
     date: "23 Dec 2026",
     text: "Monitor pages named the wrong bathing or shellfish water for thousands of overflows. Every overflow in a river basin was given one designated water from anywhere in that basin. In the 19 Dec 2026 data, 2,883 were said to feed the Nidd at Knaresborough; the corrected rule finds 37. The name now follows the river downstream. The map's bathing and shellfish filter uses the same link, so its results have changed too.",
@@ -104,10 +118,20 @@ export function renderDataChecksPanel(
   const ledger = ledgerCoverage(summary);
   const pm = c.plume_model;
 
+  const recordYears = Object.entries(c.annual_return_records)
+    .map(([y, bySource]) => `${escapeHtml(y)}: ${n(Object.values(bySource).reduce((a, b) => a + b, 0))}`)
+    .join(", ");
+
   const rows: Array<[string, string, string, EvidenceTier]> = [
     [
+      "Annual-return records",
+      "Every record a source publishes is kept under a key of its own. The sync stops if two records share a key.",
+      `${recordYears}. Counts by source are in data_checks.json.`,
+      "Reported",
+    ],
+    [
       "Matching monitors to annual returns",
-      "By feed ID; otherwise by a permit that names exactly one annual-return record. Look-alike IDs are never matched.",
+      "By feed ID; otherwise by a permit that no year lists on more than one annual-return record. Look-alike IDs are never matched.",
       `${n(m.by_feed_id)} by ID, ${n(m.by_unique_permit)} by permit, ${n(m.not_matched_shared_permit)} left unmatched because their permit is shared${shared ? ` (${shared})` : ""}, ${n(m.not_matched_other)} with no record, of ${n(c.monitors)} monitors.`,
       "Derived",
     ],

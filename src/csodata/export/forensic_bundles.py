@@ -95,13 +95,19 @@ def build_duration_ecdf_latest(store: LakehouseStore) -> list[dict[str, Any]]:
 
 
 def _ea_rec(r: Mapping[str, Any]) -> list[Any]:
-    """Compact [year, spills, hours, % working] row for a history shard."""
-    return [
+    """Compact [year, spills, hours, % working] row for a history shard.
+
+    Scottish rows add [events, days with data], which are reported in place of the other two.
+    """
+    row = [
         int(r["annual_return_year"]),
         int(r["counted_spills_12_24hr"]) if r["counted_spills_12_24hr"] is not None else None,
         round(float(r["total_duration_hrs"]), 1) if r["total_duration_hrs"] is not None else None,
         round(float(r["edm_operation_pct"]), 1) if r["edm_operation_pct"] is not None else None,
     ]
+    if r["overflow_events"] is not None or r["data_days"] is not None:
+        row += [r["overflow_events"], r["data_days"]]
+    return row
 
 
 def export_outfall_history_shards(
@@ -140,7 +146,8 @@ def export_outfall_history_shards(
     # Annual returns per unique_id and permit_ref
     ea_rows = store.query_df(
         """
-        SELECT unique_id, permit_ref, annual_return_year, counted_spills_12_24hr, total_duration_hrs, edm_operation_pct
+        SELECT unique_id, permit_ref, annual_return_year, counted_spills_12_24hr, total_duration_hrs, edm_operation_pct,
+               overflow_events, data_days
         FROM ea_annual_returns
         ORDER BY annual_return_year
         """

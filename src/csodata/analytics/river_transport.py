@@ -738,6 +738,7 @@ def run_river_transport(
             s.link_id,
             COUNT(*) AS outfalls,
             COALESCE(SUM(a.ea_latest_spills), 0) AS spills,
+            COALESCE(SUM(a.ea_latest_events), 0) AS events,
             COALESCE(SUM(a.ea_latest_hours), 0.0) AS hours
         FROM asset_river_snap s
         JOIN assets a ON s.asset_uid = a.asset_uid
@@ -748,6 +749,7 @@ def run_river_transport(
     )
     annual_hrs_arr = np.zeros(len(links), dtype=float)
     annual_spills_arr = np.zeros(len(links), dtype=np.int64)
+    annual_events_arr = np.zeros(len(links), dtype=np.int64)
     annual_outfalls_arr = np.zeros(len(links), dtype=np.int64)
 
     for row in annual_df.to_dicts():
@@ -756,6 +758,7 @@ def run_river_transport(
             continue
         hrs_v = float(row["hours"])
         sp_v = int(row["spills"])
+        ev_v = int(row["events"])
         out_v = int(row["outfalls"])
         cur = idx
         steps = 0
@@ -763,6 +766,7 @@ def run_river_transport(
             steps += 1
             annual_hrs_arr[cur] += hrs_v
             annual_spills_arr[cur] += sp_v
+            annual_events_arr[cur] += ev_v
             annual_outfalls_arr[cur] += out_v
             cur = next_idx[cur]
 
@@ -776,6 +780,7 @@ def run_river_transport(
         annual_2025[lid] = {
             "hours": round(ah, 1),
             "spills": int(annual_spills_arr[i]),
+            "events": int(annual_events_arr[i]),
             "outfalls": int(annual_outfalls_arr[i]),
         }
         bid = lk.get("basin_id")
@@ -908,6 +913,7 @@ def export_impacted_river_geojson(
             "f": r["form"] or "inlandRiver",
             "ah": ann.get("hours", 0.0),
             "as": ann.get("spills", 0),
+            "ae": ann.get("events", 0),
             "ao": ann.get("outfalls", 0),
             "pkb": round(max(b_series), 3) if b_series else 0.0,
             "pkp": round(max(p_series), 3) if p_series else 0.0,
