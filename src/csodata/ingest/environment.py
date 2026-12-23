@@ -20,6 +20,8 @@ from csodata.storage import LakehouseStore
 
 EA_FLOOD_ROOT = "https://environment.data.gov.uk/flood-monitoring"
 EA_BWQ_ROOT = "https://environment.data.gov.uk/doc/bathing-water.json"
+# The same service for Wales, with data from Natural Resources Wales.
+NRW_BWQ_ROOT = "https://environment.data.gov.uk/wales/bathing-waters/doc/bathing-water.json"
 OPEN_METEO_ARCHIVE = "https://archive-api.open-meteo.com/v1/archive"
 OPEN_METEO_FORECAST = "https://api.open-meteo.com/v1/forecast"
 MET_OFFICE_UK_RAINFALL_URL = (
@@ -91,12 +93,12 @@ async def fetch_ea_station_readings(
     return out
 
 
-async def fetch_ea_bathing_waters(
-    client: httpx.AsyncClient, page_size: int = 500
+async def fetch_bathing_waters(
+    client: httpx.AsyncClient, url: str = EA_BWQ_ROOT, page_size: int = 500
 ) -> list[dict[str, Any]]:
-    """Fetch designated English Bathing Waters and latest classifications."""
+    """Fetch designated bathing waters and their latest classifications."""
     payload = await request_json_with_retry(
-        client, EA_BWQ_ROOT, params={"_pageSize": page_size}, max_retries=4, base_delay=1.5
+        client, url, params={"_pageSize": page_size}, max_retries=4, base_delay=1.5
     )
     items = (payload.get("result") or {}).get("items") or []
     out: list[dict[str, Any]] = []
@@ -555,27 +557,9 @@ def parse_met_office_uk_rainfall_txt(
 
 
 async def fetch_met_office_uk_rainfall(
-    client: httpx.AsyncClient,
-    cache_path: Path = Path("data/cache/met_office_uk_rainfall.json"),
-    from_year: int = 2020,
+    client: httpx.AsyncClient, from_year: int = 2020
 ) -> list[dict[str, Any]]:
-    """Fetch Met Office UK annual rainfall (OGL v3) with local JSON cache fallback."""
-    try:
-        resp = await client.get(MET_OFFICE_UK_RAINFALL_URL, timeout=20.0)
-        resp.raise_for_status()
-        rows = parse_met_office_uk_rainfall_txt(resp.text, from_year=from_year)
-        if rows:
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(json.dumps(rows, indent=2), encoding="utf-8")
-            return rows
-    except Exception:  # noqa: BLE001
-        pass
-
-    if cache_path.exists():
-        try:
-            data = json.loads(cache_path.read_text(encoding="utf-8"))
-            if isinstance(data, list):
-                return data
-        except Exception:  # noqa: BLE001
-            pass
-    return []
+    """Fetch Met Office UK annual rainfall (OGL v3), one row per complete year."""
+    resp = await client.get(MET_OFFICE_UK_RAINFALL_URL, timeout=20.0)
+    resp.raise_for_status()
+    return parse_met_office_uk_rainfall_txt(resp.text, from_year=from_year)

@@ -19,11 +19,14 @@ from csodata.export.constituency_names import (
     is_england_suffixed,
     senedd_2026_for,
 )
-from csodata.export.entity_index import split_water_names
+from csodata.ingest.bathing_waters import OfficialWaters
+from csodata.ingest.protected_waters import split_water_names
 from csodata.storage import LakehouseStore
 
 
-def build_data_checks(store: LakehouseStore, out_dir: Path, now_utc: datetime) -> dict[str, Any]:
+def build_data_checks(
+    store: LakehouseStore, out_dir: Path, now_utc: datetime, official: OfficialWaters
+) -> dict[str, Any]:
     assets = store.query_df(
         """
         SELECT asset_uid, company, source_asset_id, ea_permit_id, constituency,
@@ -85,12 +88,13 @@ def build_data_checks(store: LakehouseStore, out_dir: Path, now_utc: datetime) -
             senedd_assigned += 1
 
     # 3. Designated waters listed together in one field
+    bathing = [official.split(a.get("bathing_water_name")) for a in assets]
     multi_water = sum(
         1
-        for a in assets
-        if len(split_water_names(a.get("bathing_water_name"))) > 1
-        or len(split_water_names(a.get("shellfish_water_name"))) > 1
+        for names, a in zip(bathing, assets, strict=True)
+        if len(names) > 1 or len(split_water_names(a.get("shellfish_water_name"))) > 1
     )
+    bathing_names = {name for names in bathing for name in names}
 
     # 4. Observation time and polling history
     obs = store.query_df(
@@ -133,7 +137,12 @@ def build_data_checks(store: LakehouseStore, out_dir: Path, now_utc: datetime) -
             "pre_2024_names": len(pre_2024_names),
             "senedd_2026_assigned": senedd_assigned,
         },
-        "designated_waters": {"monitors_listing_several_waters": multi_water},
+        "designated_waters": {
+            "monitors_listing_several_waters": multi_water,
+            "official_lists_held": official.complete,
+            "bathing_names": len(bathing_names),
+            "bathing_names_unlisted": sorted(n for n in bathing_names if official.is_unlisted(n)),
+        },
         "observation": {
             "first_poll_utc": iso(obs.get("first")),
             "latest_poll_utc": iso(obs.get("last")),

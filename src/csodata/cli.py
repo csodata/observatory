@@ -10,6 +10,7 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from csodata.analytics.coastal_plume import (
@@ -88,6 +89,7 @@ from csodata.ingest.rivers import (
     snap_assets_to_rivers,
 )
 from csodata.ingest.sensors import apply_sensor_crosswalk, import_sensor_csv
+from csodata.ingest.source_copy import SourceCopy, refresh_source_copy
 from csodata.ingest.thames_history import backfill_thames_history
 from csodata.ingest.wwtw_flows import (
     fetch_ea_hydrology_wq_samples,
@@ -862,39 +864,70 @@ def sync_radar(
     )
 
 
+def _describe_copy(label: str, copy: SourceCopy) -> str:
+    """One line for the build log: the rows held from a source, and any failed request."""
+    held = "No copy held."
+    if copy.rows:
+        when = f"{copy.fetched_at:%Y-%m-%d %H:%M} UTC" if copy.fetched_at else "at an unknown time"
+        held = f"{len(copy.rows):,} rows, fetched {when}."
+    if copy.error:
+        when = f"{copy.asked_at:%Y-%m-%d %H:%M} UTC" if copy.asked_at else "an unknown time"
+        return f"[yellow]{label}: the request at {when} failed ({escape(copy.error)}).[/yellow] {held}"
+    return f"[green]{label}:[/green] {held}"
+
+
 @app.command("sync-protected-waters")
 def sync_protected_waters_cmd(
     max_km: float = typer.Option(2.0, "--max-km", help="Max distance (km) for bathing-water proximity retrofit."),
+    max_age_hours: float = typer.Option(
+        0.0, "--max-age-hours", help="Ask a source again only when its last request is this old."
+    ),
     data_dir: Path = typer.Option(Path("data"), "--data-dir"),
 ) -> None:
-    """Fetch EA Bathing Waters + Met Office UK annual rainfall and retrofit unlabelled coastal assets."""
+    """Fetch EA and NRW bathing waters and Met Office UK rainfall, and link unlabelled coastal assets.
+
+    Exits with 1 when the last request to a source failed, after using any copy it holds.
+    """
     import httpx
 
+    from csodata.ingest.bathing_waters import ENGLAND, WALES, OfficialWaters, fetch_official_list
     from csodata.ingest.environment import fetch_met_office_uk_rainfall
-    from csodata.ingest.protected_waters import (
-        retrofit_bathing_waters_by_proximity,
-        sync_protected_waters,
-    )
+    from csodata.ingest.protected_waters import retrofit_bathing_waters_by_proximity
 
-    bw_cache = data_dir / "cache" / "protected_waters.json"
-    rain_cache = data_dir / "cache" / "met_office_uk_rainfall.json"
+    cache_dir = data_dir / "cache"
+    max_age = timedelta(hours=max_age_hours)
 
-    async def _fetch_all():
-        bw = await sync_protected_waters(cache_path=bw_cache)
+    async def _refresh() -> dict[str, SourceCopy]:
         headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
-        async with httpx.AsyncClient(timeout=25.0, headers=headers, follow_redirects=True) as client:
-            rain = await fetch_met_office_uk_rainfall(client, cache_path=rain_cache)
-        return bw, rain
+        async with httpx.AsyncClient(timeout=30.0, headers=headers, follow_redirects=True) as client:
+            return {
+                "EA bathing waters": await refresh_source_copy(
+                    cache_dir / ENGLAND.file, lambda: fetch_official_list(client, ENGLAND), max_age
+                ),
+                "NRW bathing waters": await refresh_source_copy(
+                    cache_dir / WALES.file, lambda: fetch_official_list(client, WALES), max_age
+                ),
+                "Met Office UK rainfall by year": await refresh_source_copy(
+                    cache_dir / "met_office_uk_rainfall.json",
+                    lambda: fetch_met_office_uk_rainfall(client),
+                    max_age,
+                ),
+            }
 
-    bw_items, rain_rows = asyncio.run(_fetch_all())
+    copies = asyncio.run(_refresh())
     with LakehouseStore(data_dir) as store:
-        retrofitted = retrofit_bathing_waters_by_proximity(store, bw_items, max_km=max_km)
+        retrofitted = retrofit_bathing_waters_by_proximity(
+            store, OfficialWaters.held(cache_dir), max_km=max_km
+        )
 
+    for label, copy in copies.items():
+        console.print(_describe_copy(label, copy))
     console.print(
-        f"[green]Protected waters synced:[/green] {len(bw_items):,} bathing waters, "
-        f"{retrofitted:,} coastal/Welsh assets retrofitted (<= {max_km:.1f} km), "
-        f"{len(rain_rows)} Met Office annual rainfall years."
+        f"{retrofitted:,} coastal/Welsh assets with no listed bathing water given one "
+        f"within {max_km:.1f} km."
     )
+    if any(copy.error for copy in copies.values()):
+        raise typer.Exit(1)
 
 
 @app.command("import-consents")

@@ -2,19 +2,14 @@
 
 from __future__ import annotations
 
-import json
 import re
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
-import httpx
-
-from csodata.geo import find_nearest_station, is_valid_uk_latlon
-from csodata.ingest.environment import fetch_ea_bathing_waters
+from csodata.export.constituency_names import ConstituencyResolver
+from csodata.geo import find_nearest_station
+from csodata.ingest.bathing_waters import OfficialWaters
 from csodata.storage import LakehouseStore
-
-DEFAULT_CACHE_PATH = Path("data/cache/protected_waters.json")
 
 
 def _slugify(name: str) -> str:
@@ -24,6 +19,18 @@ def _slugify(name: str) -> str:
 
 def _norm_key(name: str) -> str:
     return re.sub(r"\s+", " ", name.strip().lower())
+
+
+def split_water_names(raw: object) -> list[str]:
+    """Split a "A; B; C" designated-water field into distinct names."""
+    if not raw:
+        return []
+    seen: list[str] = []
+    for part in str(raw).split(";"):
+        name = part.strip()
+        if name and name not in seen:
+            seen.append(name)
+    return seen
 
 
 def _infer_country(companies: set[str], lat: float) -> str:
@@ -36,74 +43,14 @@ def _infer_country(companies: set[str], lat: float) -> str:
     return "England"
 
 
-async def sync_protected_waters(
-    cache_path: Path = DEFAULT_CACHE_PATH,
-) -> list[dict[str, Any]]:
-    """Fetch designated bathing waters from EA (with graceful cache fallback)."""
-    headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
-    items: list[dict[str, Any]] = []
-    try:
-        async with httpx.AsyncClient(timeout=30.0, headers=headers, follow_redirects=True) as client:
-            ea_items = await fetch_ea_bathing_waters(client, page_size=600)
-            for it in ea_items:
-                lat = it.get("lat")
-                lon = it.get("long")
-                name = (it.get("name") or "").strip()
-                if not name or lat is None or lon is None:
-                    continue
-                if not is_valid_uk_latlon(float(lat), float(lon)):
-                    continue
-                items.append(
-                    {
-                        "id": it.get("eubwid") or f"ea-{_slugify(name)}",
-                        "kind": "bathing",
-                        "name": name,
-                        "lat": round(float(lat), 5),
-                        "lon": round(float(lon), 5),
-                        "classification": it.get("classification"),
-                        "country": "England",
-                        "source": "EA Bathing Water Quality API",
-                    }
-                )
-    except Exception:  # noqa: BLE001
-        items = []
-
-    if items:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(json.dumps(items, indent=2), encoding="utf-8")
-        return items
-
-    if cache_path.exists():
-        try:
-            cached = json.loads(cache_path.read_text(encoding="utf-8"))
-            if isinstance(cached, list):
-                return cached
-        except Exception:  # noqa: BLE001
-            pass
-    return []
-
-
-def load_cached_protected_waters(
-    cache_path: Path = DEFAULT_CACHE_PATH,
-) -> list[dict[str, Any]]:
-    """Load cached designated bathing waters if present."""
-    if not cache_path.exists():
-        return []
-    try:
-        data = json.loads(cache_path.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except Exception:  # noqa: BLE001
-        return []
-
-
 def retrofit_bathing_waters_by_proximity(
     store: LakehouseStore,
-    bathing_waters: list[dict[str, Any]],
+    official: OfficialWaters,
     max_km: float = 2.0,
 ) -> int:
-    """Populate NULL bathing_water_name on coastal/estuarine/Welsh assets within max_km."""
+    """Link coastal, estuary and Welsh Water assets that name no listed water to one within max_km."""
     bw_pts: list[tuple[str, float, float]] = []
-    for bw in bathing_waters:
+    for bw in official.rows:
         name = (bw.get("name") or "").strip()
         lat = bw.get("lat")
         lon = bw.get("lon")
@@ -115,10 +62,9 @@ def retrofit_bathing_waters_by_proximity(
 
     candidates = store.query_df(
         """
-        SELECT asset_uid, lat, lon
+        SELECT asset_uid, lat, lon, bathing_water_name
         FROM assets
         WHERE asset_uid NOT LIKE 'southern_water_legacy:%'
-          AND bathing_water_name IS NULL
           AND lat IS NOT NULL AND lon IS NOT NULL
           AND (
             water_type IN ('coastal', 'estuarine')
@@ -132,11 +78,14 @@ def retrofit_bathing_waters_by_proximity(
 
     updates: list[tuple[str, str]] = []
     for row in candidates.to_dicts():
+        recorded = official.split(row["bathing_water_name"])
+        if not all(official.is_unlisted(name) for name in recorded):
+            continue
         bw_name, _dist = find_nearest_station(
             float(row["lat"]), float(row["lon"]), bw_pts, max_km=max_km
         )
         if bw_name:
-            updates.append((bw_name, row["asset_uid"]))
+            updates.append(("; ".join([*recorded, bw_name]), row["asset_uid"]))
 
     if updates:
         store.conn.executemany(
@@ -145,7 +94,6 @@ def retrofit_bathing_waters_by_proximity(
             SET bathing_water_name = ?,
                 water_type = 'coastal'
             WHERE asset_uid = ?
-              AND bathing_water_name IS NULL
             """,
             updates,
         )
@@ -154,11 +102,11 @@ def retrofit_bathing_waters_by_proximity(
 
 def build_protected_waters_geojson(
     store: LakehouseStore,
-    cached_bw: list[dict[str, Any]] | None = None,
-    cache_path: Path = DEFAULT_CACHE_PATH,
+    official: OfficialWaters | None = None,
 ) -> dict[str, Any]:
     """Build a GeoJSON FeatureCollection of designated Bathing Waters and Shellfish Waters."""
-    bw_list = cached_bw if cached_bw is not None else load_cached_protected_waters(cache_path)
+    if official is None:
+        official = OfficialWaters.held(store.root_dir / "cache")
 
     # Query all live assets with latest observation status and 2025/latest annual stats
     assets_df = store.query_df(
@@ -177,6 +125,7 @@ def build_protected_waters_geojson(
             a.company,
             a.lat,
             a.lon,
+            a.constituency,
             a.bathing_water_name,
             a.shellfish_water_name,
             a.ea_latest_year,
@@ -195,10 +144,12 @@ def build_protected_waters_geojson(
     )
 
     now_utc = datetime.now(UTC)
+    asset_rows = assets_df.to_dicts()
+    resolver = ConstituencyResolver((r["constituency"], r["company"]) for r in asset_rows)
 
     # Aggregate outfall statistics keyed by (kind, normalized_name)
     agg: dict[tuple[str, str], dict[str, Any]] = {}
-    for row in assets_df.to_dicts():
+    for row in asset_rows:
         st = row.get("status_code")
         ev_end = row.get("latest_event_end_utc")
         obs_dt = (
@@ -222,13 +173,11 @@ def build_protected_waters_geojson(
         events_val = row["ea_latest_events"] if is_2025 else None
         hours_val = float(row["ea_latest_hours"] or 0.0) if row.get("ea_latest_year") == 2025 else 0.0
 
-        for kind, raw_name in (
-            ("bathing", row.get("bathing_water_name")),
-            ("shellfish", row.get("shellfish_water_name")),
+        # A record can name several waters. Each is its own place, as in entity_index.json.
+        for kind, disp_name in (
+            *(("bathing", name) for name in official.split(row.get("bathing_water_name"))),
+            *(("shellfish", name) for name in split_water_names(row.get("shellfish_water_name"))),
         ):
-            if not raw_name or not str(raw_name).strip():
-                continue
-            disp_name = str(raw_name).strip()
             # Prefer title-case or mixed-case display name over ALL CAPS
             key = (kind, _norm_key(disp_name))
             bucket = agg.get(key)
@@ -245,6 +194,7 @@ def build_protected_waters_geojson(
                     "lats": [],
                     "lons": [],
                     "companies": set(),
+                    "nation": None,
                 }
                 agg[key] = bucket
             elif bucket["name"].isupper() and not disp_name.isupper():
@@ -261,12 +211,14 @@ def build_protected_waters_geojson(
             bucket["lats"].append(float(row["lat"]))
             bucket["lons"].append(float(row["lon"]))
             bucket["companies"].add(row["company"])
+            if kind == "bathing" and row["constituency"]:
+                bucket["nation"] = resolver.resolve(row["constituency"])[1]
 
     features: list[dict[str, Any]] = []
     seen_bathing_keys: set[str] = set()
 
     # 1. Designated bathing waters from cached API
-    for bw in bw_list:
+    for bw in official.rows:
         name = (bw.get("name") or "").strip()
         lat = bw.get("lat")
         lon = bw.get("lon")
@@ -307,6 +259,7 @@ def build_protected_waters_geojson(
         lat = sum(b["lats"]) / len(b["lats"])
         lon = sum(b["lons"]) / len(b["lons"])
         display_name = b["name"].title() if b["name"].isupper() else b["name"]
+        unlisted = kind == "bathing" and official.is_unlisted(display_name)
         features.append(
             {
                 "type": "Feature",
@@ -318,8 +271,12 @@ def build_protected_waters_geojson(
                     "id": f"{'bw' if kind == 'bathing' else 'sf'}-{_slugify(display_name)}",
                     "kind": kind,
                     "name": display_name,
-                    "classification": "Designated" if kind == "bathing" else "Shellfish water",
-                    "country": _infer_country(b["companies"], lat),
+                    "classification": (
+                        "Shellfish water"
+                        if kind == "shellfish"
+                        else "Not designated" if unlisted else "Designated"
+                    ),
+                    "country": b["nation"] or _infer_country(b["companies"], lat),
                     "outfalls": b["outfalls"],
                     "discharging": b["discharging"],
                     "recent_48h": b["recent_48h"],

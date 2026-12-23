@@ -277,7 +277,7 @@ export function downloadEntitySummaryCardPng(
   ctx.fillStyle = mutedCol;
   ctx.font = "600 20px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
   ctx.fillText(
-    `UK Storm Overflow Observatory · ${kindNames[entity.kind]} · ${entity.country}`,
+    `UK Storm Overflow Observatory · ${entity.designated === false ? "Bathing Water, Not Designated" : kindNames[entity.kind]} · ${entity.country}`,
     80,
     108
   );

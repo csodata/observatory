@@ -556,3 +556,26 @@ def test_rivers_with_enough_monitors_get_a_page_unless_the_name_is_shared(
         assert set(rivers) == {"River Nidd", "River Trent", "River Derwent"}
         assert rivers["River Derwent"]["separate_rivers"] == 2
         assert "separate_rivers" not in rivers["River Nidd"]
+
+
+def test_river_label_uses_listed_names_and_skips_waters_on_no_list(tmp_path: Path) -> None:
+    from csodata.ingest.rivers import link_rivers_to_protected_waters
+
+    cache = tmp_path / "cache"
+    with _humber_store(tmp_path) as store:
+        store.conn.execute(
+            "UPDATE assets SET bathing_water_name = 'Nidd; at the Lido; Knaresborough' "
+            "WHERE bathing_water_name LIKE 'Nidd%'"
+        )
+        cache.mkdir(exist_ok=True)
+        (cache / "nrw_bathing_waters.json").write_text('[{"id": "w", "name": "Tywyn"}]')
+        lido = '{"id": "n", "name": "Nidd at the Lido, Knaresborough"}'
+        (cache / "protected_waters.json").write_text(f'[{lido}, {{"id": "c", "name": "Cleethorpes"}}]')
+        link_rivers_to_protected_waters(store, max_mouth_km=10.0)
+        assert _labels(store)["yw:above_town"] == ("Nidd at the Lido, Knaresborough", 0.0)
+        assert _labels(store)["st:burton"] == ("Cleethorpes", 5.0)
+
+        # Cleethorpes comes off the list: the river no longer leads to a designated water.
+        (cache / "protected_waters.json").write_text(f"[{lido}]")
+        link_rivers_to_protected_waters(store, max_mouth_km=10.0)
+        assert _labels(store)["st:burton"][0] != "Cleethorpes"

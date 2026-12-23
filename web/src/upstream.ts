@@ -111,8 +111,8 @@ export function upstreamOfRiver(ix: UpstreamIndex, outfalls: OutfallGeoJSON, nam
 }
 
 /**
- * Overflows upstream of one recorded against the water, and all those on rivers that
- * reach the sea within WATER_MOUTH_KM of one. `direct` are the overflows recorded against it.
+ * Overflows upstream of one linked to the water, and all those on rivers that reach the
+ * sea within WATER_MOUTH_KM of one. `direct` are the overflows linked to it.
  */
 export function upstreamOfWater(
   ix: UpstreamIndex,

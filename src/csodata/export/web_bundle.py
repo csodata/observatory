@@ -33,9 +33,11 @@ from csodata.export.timestamp_revisions import (
     revisions_by_monitor,
     write_timestamp_revisions,
 )
+from csodata.ingest.bathing_waters import OfficialWaters
 from csodata.ingest.ea_registry import HARDWARE_FAULT_CODES
 from csodata.ingest.legacy_beachbuoy import generate_legacy_reaudit_report
 from csodata.ingest.protected_waters import build_protected_waters_geojson
+from csodata.ingest.source_copy import read_source_copy
 from csodata.schema import ensure_utc
 from csodata.storage import LakehouseStore
 
@@ -60,17 +62,10 @@ def _iso_or_none(dt: Any) -> str | None:
 def load_uk_annual_rainfall(root_dir: Path) -> list[dict[str, Any]]:
     """Met Office UK rainfall by year: the synced copy if there is one, else the packaged one.
 
-    The scheduled build does not run ``sync-protected-waters``, which fetches the synced copy.
+    ``sync-protected-waters`` fetches the synced copy.
     """
-    for path in (root_dir / "cache" / "met_office_uk_rainfall.json", UK_ANNUAL_RAINFALL_ASSET):
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        rows = loaded.get("rows") if isinstance(loaded, dict) else loaded
-        if isinstance(rows, list) and rows:
-            return rows
-    return []
+    synced = root_dir / "cache" / "met_office_uk_rainfall.json"
+    return read_source_copy(synced).rows or read_source_copy(UK_ANNUAL_RAINFALL_ASSET).rows
 
 
 def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
@@ -527,6 +522,7 @@ def export_web_bundles(
     )
 
     now_utc = datetime.now(UTC)
+    official = OfficialWaters.held(store.root_dir / "cache")
 
     revisions = build_timestamp_revisions(store, now_utc)
     revised_monitors = revisions_by_monitor(revisions)
@@ -640,7 +636,7 @@ def export_web_bundles(
             "ss": _iso_or_none(row.get("status_start_utc")),
             "at": row.get("asset_type"),
             "co": co_resolver.resolve(row["constituency"])[0] if row.get("constituency") else None,
-            "bw": row.get("bathing_water_name"),
+            "bw": "; ".join(official.split(row.get("bathing_water_name"))) or None,
             "sf": row.get("shellfish_water_name"),
             "ey": row.get("ea_latest_year"),
             "es": row.get("ea_latest_spills"),
@@ -785,9 +781,7 @@ def export_web_bundles(
     outputs["river_paths_json"] = str(paths_path)
 
     # Export designated bathing & shellfish waters GeoJSON
-    pw_geo = build_protected_waters_geojson(
-        store, cache_path=store.root_dir / "cache" / "protected_waters.json"
-    )
+    pw_geo = build_protected_waters_geojson(store, official)
     pw_path = out / "protected_waters.geojson"
     pw_path.write_text(json.dumps(pw_geo, separators=(",", ":")), encoding="utf-8")
     outputs["protected_waters_geojson"] = str(pw_path)
@@ -815,7 +809,7 @@ def export_web_bundles(
     # Export Phase 3 per-entity summary index
     ent_index = build_entity_index(
         store,
-        protected_cache_path=store.root_dir / "cache" / "protected_waters.json",
+        official,
         river_paths=paths,
     )
     ent_path = out / "entity_index.json"
@@ -842,7 +836,7 @@ def export_web_bundles(
 
     # Counts for the "How the data is checked" panel (after transport bundles are copied)
     checks_path = out / "data_checks.json"
-    checks_path.write_text(json.dumps(build_data_checks(store, out, now_utc), indent=2), encoding="utf-8")
+    checks_path.write_text(json.dumps(build_data_checks(store, out, now_utc, official), indent=2), encoding="utf-8")
     outputs["data_checks_json"] = str(checks_path)
 
     aonb_cache = store.root_dir / "cache" / "aonb_boundaries.geojson"

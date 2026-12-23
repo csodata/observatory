@@ -85,11 +85,11 @@ export const GLOSSARY = {
   flag_coastal: {
     title: "Bathing or shellfish link",
     summary:
-      "Shows monitors recorded as discharging to a designated bathing or shellfish water. It can also add monitors upstream, within a range you choose.",
+      "Links a monitor to a designated bathing or shellfish water. The map filter can also add monitors upstream, within a range you choose.",
     formula:
-      "Direct: bathing_water_name or shellfish_water_name is set. Upstream: dmk within the chosen mouth distance, and travel time or river distance to the sea within the chosen range.",
+      "Direct: the monitor's annual return or company feed names the water (bw or sf). If neither names a designated bathing water, a coastal, estuary or Welsh Water monitor is linked to the nearest one on the Environment Agency or Natural Resources Wales list within 2 km, in a straight line (Derived). Upstream: dmk within the chosen mouth distance, and travel time or river distance to the sea within the chosen range.",
     caveat:
-      "Direct links come from annual returns and company records, so an overflow they leave out is missed. A link does not show that a discharge reaches the water.",
+      "A monitor linked by distance may not discharge to that water. Welsh Water's own links are by distance too. No link shows that a discharge reaches the water.",
     methodAnchor: "method-transport",
   },
   coastal_upstream_range: {
@@ -106,7 +106,7 @@ export const GLOSSARY = {
     summary:
       "Other monitored overflows whose water flows past this point on its way down the river, with the latest status of each.",
     formula:
-      "Monitor page: overflows whose path down the river network passes this one. River page: overflows on rivers that flow into it. Bathing or shellfish water page: overflows upstream of one recorded against the water, and all those on rivers that reach the sea within 5 km of one, in a straight line. Distance is measured along the river. Links from river_paths.json (Derived); status from the latest poll (Observed).",
+      "Monitor page: overflows whose path down the river network passes this one. River page: overflows on rivers that flow into it. Bathing or shellfish water page: overflows upstream of one linked to the water, and all those on rivers that reach the sea within 5 km of one, in a straight line. Distance is measured along the river. Links from river_paths.json (Derived); status from the latest poll (Observed).",
     caveat:
       "Counts only overflows that can be placed on the river network, so the true number can be higher. A discharge upstream may not have reached this point, and this does not show what state the water is in.",
     methodAnchor: "method-transport",
@@ -136,7 +136,7 @@ export const GLOSSARY = {
     summary:
       "The designated bathing or shellfish water that this river leads to first.",
     formula:
-      "1. The water named on the annual return of the first overflow downstream that has one. 2. Otherwise the water nearest to the river mouth within 10 km: a straight line from the mouth to the nearest overflow recorded against it. 3. Otherwise nothing is shown. Fields dbw and dmk, where dmk = 0 means rule 1 (Derived).",
+      "1. The water named in the annual return or company feed of the first overflow downstream that has one. Bathing waters on neither official list are left out. 2. Otherwise the water nearest to the river mouth within 10 km: a straight line from the mouth to the nearest overflow recorded against it. 3. Otherwise nothing is shown. Fields dbw and dmk, where dmk = 0 means rule 1 (Derived).",
     caveat:
       "A bathing water is missed when no overflow on that stretch is recorded against it. This shows where the river leads. It does not show that a discharge arrives there, or in what state.",
     methodAnchor: "method-transport",
@@ -500,11 +500,11 @@ export const GLOSSARY = {
   protected_waters_layer: {
     title: "Designated bathing & shellfish waters",
     summary:
-      "Locations of designated bathing waters (EA API + Welsh proximity retrofit) and shellfish waters (case-insensitively deduplicated across annual returns), paired with linked outfall counts and 2025 spill totals.",
+      "Bathing waters on the official lists for England and Wales, with their annual classification, and shellfish waters named in annual returns. Each shows its linked monitors and their 2025 totals.",
     formula:
-      "Bathing water points from EA Bathing Water Quality API; unlabelled coastal/Welsh assets matched within 2.0 km; shellfish waters grouped by normalized name.",
+      "Lists: Environment Agency (England) and Natural Resources Wales. Joined names in records are separated, and older names updated, to match the lists. A monitor whose records name no listed bathing water is linked to the nearest within 2.0 km, if it is coastal, estuarine or Welsh Water's. A bathing water on neither list is marked \"not designated\". Shellfish waters are grouped by name.",
     caveat:
-      "Annual bathing water classifications (Excellent, Good, Sufficient, Poor) are multi-year regulatory grades and never indicate current bacterial levels or whether water is safe to enter.",
+      "Annual bathing water classifications (Excellent, Good, Sufficient, Poor) are multi-year regulatory grades and never indicate current bacterial levels or whether water is safe to enter. For 15 Welsh waters the 2026 grade leaves out samples from 2024, and Natural Resources Wales says that some of these grades are less certain. Scottish bathing waters are not included.",
     methodAnchor: "method-protected-waters",
   },
   place_search_radius: {
