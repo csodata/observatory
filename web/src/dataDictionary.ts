@@ -40,7 +40,7 @@ const OUTFALL_FIELDS: Array<[string, string]> = [
   ["ss", "Time the current status began (UTC)"],
   ["ls / le", "Latest discharge start / stop (UTC)"],
   ["co", "Westminster constituency (2024 boundaries unless marked)"],
-  ["bw / sf", "Designated bathing / shellfish water; several are separated by ';'"],
+  ["bw / sf", "Designated bathing / shellfish water; several are separated by ';'. Where no record names a bathing water, bw can be the nearest English one within 2 km"],
   ["ey / es / eh / eu", "Latest annual return: year, counted spills (12/24 h rule), hours, % of year the monitor worked"],
   ["wc / tc", "Latest event: weather class, M2 tidal cycles spanned"],
   ["rc", "Receiving water type"],

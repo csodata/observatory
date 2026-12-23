@@ -42,7 +42,7 @@ Checked 22 December 2026. This records what each source says. It is not legal ad
 | OpenStreetMap shoreline | ODbL | © OpenStreetMap contributors |
 | CARTO basemap | Display only. Do not store or republish tiles | Credit OpenStreetMap and CARTO, always visible |
 
-The HadUK-Grid row was checked on 23 December 2026. The [CEDA catalogue](https://catalogue.ceda.ac.uk/uuid/4dc8450d889a491ebb20e724debe2dfb) gives OGL v3.0 for the data, and the [Met Office legal page](https://www.metoffice.gov.uk/about-us/legal) gives it for material on its website. Six yearly figures are kept in `uk_annual_rainfall.json`, because the scheduled build does not fetch them.
+The HadUK-Grid row was checked on 23 December 2026. The [CEDA catalogue](https://catalogue.ceda.ac.uk/uuid/4dc8450d889a491ebb20e724debe2dfb) gives OGL v3.0 for the data, and the [Met Office legal page](https://www.metoffice.gov.uk/about-us/legal) gives it for material on its website. The scheduled build fetches the figures about once a day. Six yearly figures are kept in `uk_annual_rainfall.json` for builds that have no fetched copy.
 
 OS Open Rivers is recorded in the code as OGL v3.0. Its own licence statement was not readable during this check.
 

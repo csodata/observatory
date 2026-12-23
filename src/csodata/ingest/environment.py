@@ -555,27 +555,9 @@ def parse_met_office_uk_rainfall_txt(
 
 
 async def fetch_met_office_uk_rainfall(
-    client: httpx.AsyncClient,
-    cache_path: Path = Path("data/cache/met_office_uk_rainfall.json"),
-    from_year: int = 2020,
+    client: httpx.AsyncClient, from_year: int = 2020
 ) -> list[dict[str, Any]]:
-    """Fetch Met Office UK annual rainfall (OGL v3) with local JSON cache fallback."""
-    try:
-        resp = await client.get(MET_OFFICE_UK_RAINFALL_URL, timeout=20.0)
-        resp.raise_for_status()
-        rows = parse_met_office_uk_rainfall_txt(resp.text, from_year=from_year)
-        if rows:
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(json.dumps(rows, indent=2), encoding="utf-8")
-            return rows
-    except Exception:  # noqa: BLE001
-        pass
-
-    if cache_path.exists():
-        try:
-            data = json.loads(cache_path.read_text(encoding="utf-8"))
-            if isinstance(data, list):
-                return data
-        except Exception:  # noqa: BLE001
-            pass
-    return []
+    """Fetch Met Office UK annual rainfall (OGL v3), one row per complete year."""
+    resp = await client.get(MET_OFFICE_UK_RAINFALL_URL, timeout=20.0)
+    resp.raise_for_status()
+    return parse_met_office_uk_rainfall_txt(resp.text, from_year=from_year)

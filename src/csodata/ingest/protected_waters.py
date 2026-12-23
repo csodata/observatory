@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,6 +11,7 @@ import httpx
 
 from csodata.geo import find_nearest_station, is_valid_uk_latlon
 from csodata.ingest.environment import fetch_ea_bathing_waters
+from csodata.ingest.source_copy import read_source_copy
 from csodata.storage import LakehouseStore
 
 DEFAULT_CACHE_PATH = Path("data/cache/protected_waters.json")
@@ -48,64 +48,37 @@ def _infer_country(companies: set[str], lat: float) -> str:
     return "England"
 
 
-async def sync_protected_waters(
-    cache_path: Path = DEFAULT_CACHE_PATH,
-) -> list[dict[str, Any]]:
-    """Fetch designated bathing waters from EA (with graceful cache fallback)."""
-    headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
+async def fetch_designated_bathing_waters(client: httpx.AsyncClient) -> list[dict[str, Any]]:
+    """Designated bathing waters that have a position, with their latest grade, from the EA. England only."""
     items: list[dict[str, Any]] = []
-    try:
-        async with httpx.AsyncClient(timeout=30.0, headers=headers, follow_redirects=True) as client:
-            ea_items = await fetch_ea_bathing_waters(client, page_size=600)
-            for it in ea_items:
-                lat = it.get("lat")
-                lon = it.get("long")
-                name = (it.get("name") or "").strip()
-                if not name or lat is None or lon is None:
-                    continue
-                if not is_valid_uk_latlon(float(lat), float(lon)):
-                    continue
-                items.append(
-                    {
-                        "id": it.get("eubwid") or f"ea-{_slugify(name)}",
-                        "kind": "bathing",
-                        "name": name,
-                        "lat": round(float(lat), 5),
-                        "lon": round(float(lon), 5),
-                        "classification": it.get("classification"),
-                        "country": "England",
-                        "source": "EA Bathing Water Quality API",
-                    }
-                )
-    except Exception:  # noqa: BLE001
-        items = []
-
-    if items:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(json.dumps(items, indent=2), encoding="utf-8")
-        return items
-
-    if cache_path.exists():
-        try:
-            cached = json.loads(cache_path.read_text(encoding="utf-8"))
-            if isinstance(cached, list):
-                return cached
-        except Exception:  # noqa: BLE001
-            pass
-    return []
+    for it in await fetch_ea_bathing_waters(client, page_size=600):
+        lat = it.get("lat")
+        lon = it.get("long")
+        name = (it.get("name") or "").strip()
+        if not name or lat is None or lon is None:
+            continue
+        if not is_valid_uk_latlon(float(lat), float(lon)):
+            continue
+        items.append(
+            {
+                "id": it.get("eubwid") or f"ea-{_slugify(name)}",
+                "kind": "bathing",
+                "name": name,
+                "lat": round(float(lat), 5),
+                "lon": round(float(lon), 5),
+                "classification": it.get("classification"),
+                "country": "England",
+                "source": "EA Bathing Water Quality API",
+            }
+        )
+    return items
 
 
 def load_cached_protected_waters(
     cache_path: Path = DEFAULT_CACHE_PATH,
 ) -> list[dict[str, Any]]:
     """Load cached designated bathing waters if present."""
-    if not cache_path.exists():
-        return []
-    try:
-        data = json.loads(cache_path.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except Exception:  # noqa: BLE001
-        return []
+    return read_source_copy(cache_path).rows
 
 
 def retrofit_bathing_waters_by_proximity(

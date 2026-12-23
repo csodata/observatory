@@ -35,6 +35,7 @@ from csodata.export.timestamp_revisions import (
 from csodata.ingest.ea_registry import HARDWARE_FAULT_CODES
 from csodata.ingest.legacy_beachbuoy import generate_legacy_reaudit_report
 from csodata.ingest.protected_waters import build_protected_waters_geojson
+from csodata.ingest.source_copy import read_source_copy
 from csodata.schema import ensure_utc
 from csodata.storage import LakehouseStore
 
@@ -52,17 +53,10 @@ def _iso_or_none(dt: Any) -> str | None:
 def load_uk_annual_rainfall(root_dir: Path) -> list[dict[str, Any]]:
     """Met Office UK rainfall by year: the synced copy if there is one, else the packaged one.
 
-    The scheduled build does not run ``sync-protected-waters``, which fetches the synced copy.
+    ``sync-protected-waters`` fetches the synced copy.
     """
-    for path in (root_dir / "cache" / "met_office_uk_rainfall.json", UK_ANNUAL_RAINFALL_ASSET):
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        rows = loaded.get("rows") if isinstance(loaded, dict) else loaded
-        if isinstance(rows, list) and rows:
-            return rows
-    return []
+    synced = root_dir / "cache" / "met_office_uk_rainfall.json"
+    return read_source_copy(synced).rows or read_source_copy(UK_ANNUAL_RAINFALL_ASSET).rows
 
 
 def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:

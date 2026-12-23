@@ -1008,6 +1008,11 @@ function renderProtectedWaterDrawer(props: ProtectedWaterProps): void {
   mapInstance?.keepPointAboveInset(null, 0);
 
   const kindLabel = props.kind === "bathing" ? "Designated bathing water" : "Shellfish water";
+  // The export writes "Designated" for a bathing water that has no grade.
+  const hasGrade = props.kind === "bathing" && props.classification !== "Designated";
+  const gradeHtml = hasGrade
+    ? `${escapeHtml(props.classification)} <span class="muted-inline">(annual regulatory grade)</span>`
+    : `— <span class="muted-inline">(no grade in the source)</span>`;
   // With no linked monitor nothing is measured here, so no row may read 0.
   const linked = Number(props.outfalls);
   const count = (n: number, unit = "") => (linked ? `${Number(n).toLocaleString()}${unit}` : "—");
@@ -1022,7 +1027,7 @@ function renderProtectedWaterDrawer(props: ProtectedWaterProps): void {
       <button type="button" class="btn-ghost btn-sm" id="pw-filter-map">Filter map to this site</button>
     </div>
     <table class="drawer-table">
-      <tr><th>Classification</th><td>${escapeHtml(props.classification)} <span class="muted-inline">(annual regulatory grade)</span></td></tr>
+      <tr><th>Classification</th><td>${gradeHtml}</td></tr>
       <tr><th>Linked monitors</th><td>${linked ? `${linked.toLocaleString()} outfalls` : "None"}</td></tr>
       <tr><th>Discharging now</th><td>${count(props.discharging)}</td></tr>
       <tr><th>Recent (&le;48 h)</th><td>${count(props.recent_48h)}</td></tr>

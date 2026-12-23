@@ -76,6 +76,17 @@ jobs:
           key: radar-${{ github.run_id }}
           restore-keys: |
             radar-
+      # EA bathing water grades and Met Office UK rainfall by year. Each source is asked
+      # again once its last request is a day old, or at the next build if there is no copy.
+      - name: Restore bathing water and UK rainfall cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            data/cache/protected_waters.json
+            data/cache/met_office_uk_rainfall.json
+          key: protected-waters-${{ github.run_id }}
+          restore-keys: |
+            protected-waters-
       - name: Ensure disk headroom for first-time ORN extraction
         run: |
           if [ ! -f data/cache/orn_v2_slim.gpkg ]; then
@@ -104,6 +115,10 @@ jobs:
             || echo "::warning title=Transport model failed::model-transport exited non-zero; the site deploys without updated river and coastal plume layers."
           uv run csodata sync-radar \
             || echo "::warning title=Rain radar not loaded::the site deploys without the rain layer on the map timeline."
+          # After the models, which use only the bathing waters that records name. This step
+          # also gives one to coastal and Welsh monitors within 2 km that have none.
+          uv run csodata sync-protected-waters --max-age-hours 24 \
+            || echo "::warning title=Bathing water grades or UK rainfall not refreshed::the site deploys with the last copy fetched. If there is none, bathing waters have no grade and rainfall comes from the packaged figures. The log says which source failed."
           uv run csodata coastal-study || true
           uv run csodata train-anomaly --company thames_water --days 90 || true
           uv run csodata export-web
@@ -141,6 +156,17 @@ jobs:
         with:
           path: data/cache/radar
           key: ${{ steps.radarkey.outputs.key }}
+      # The files hold the time of the last request, so the key is new only after one:
+      # about one entry a day.
+      - name: Save bathing water and UK rainfall cache
+        if: always() && hashFiles('data/cache/protected_waters.json', 'data/cache/met_office_uk_rainfall.json') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            data/cache/protected_waters.json
+            data/cache/met_office_uk_rainfall.json
+          key: protected-waters-${{ hashFiles('data/cache/protected_waters.json', 'data/cache/met_office_uk_rainfall.json') }}
       - name: Build static web observatory
         working-directory: web
         env:

@@ -50,13 +50,11 @@ def build_entity_index(
     """Build aggregated, rankable summaries across 6 entity types for entity_index.json."""
     now_utc = datetime.now(UTC)
 
-    bw_class_by_key: dict[str, str] = {}
-    if protected_cache_path and protected_cache_path.exists():
+    designated: dict[str, dict[str, Any]] = {}
+    if protected_cache_path:
         for bw in load_cached_protected_waters(protected_cache_path):
-            nm = (bw.get("name") or "").strip()
-            cl = (bw.get("classification") or "").strip()
-            if nm and cl:
-                bw_class_by_key[_norm_key(nm)] = cl
+            if bw.get("name"):
+                designated[_norm_key(bw["name"])] = bw
 
     assets_df = store.query_df(
         """
@@ -258,6 +256,7 @@ def build_entity_index(
 
     for (kind, nk), b in buckets.items():
         avg_lat = b["sum_lat"] / max(1, b["assets"])
+        official = designated.get(nk, {}) if kind == "beach" else {}
         years_out = []
         for yr in sorted(b["years"]):
             y = b["years"][yr]
@@ -276,7 +275,10 @@ def build_entity_index(
             "slug": slugify_entity(b["name"]),
             "kind": kind,
             "name": b["name"],
-            "country": b["country"] or _infer_country(b["companies"], avg_lat),
+            # The EA list first: Welsh Water also serves Chester, which is in England.
+            "country": b["country"]
+            or official.get("country")
+            or _infer_country(b["companies"], avg_lat),
             "assets": b["assets"],
             "discharging": b["discharging"],
             "recent_48h": b["recent_48h"],
@@ -298,8 +300,8 @@ def build_entity_index(
         }
         if b["current_boundary"] is False:
             entry["boundary"] = "pre-2024"
-        if kind == "beach" and nk in bw_class_by_key:
-            entry["classification"] = bw_class_by_key[nk]
+        if official.get("classification"):
+            entry["classification"] = official["classification"]
         if kind == "river" and nk in shared_names:
             entry["separate_rivers"] = shared_names[nk]
         if b["rivers"] and kind != "river":

@@ -123,7 +123,13 @@ function renderPlaceNow(e: EntitySummary, observedAtIso: string | null, upstream
   if (e.discharging < n) {
     parts.push("Not discharging does not mean the water is safe.");
   }
-  if (e.kind === "beach" || e.kind === "shellfish") {
+  // Only waters on the Environment Agency list have a grade, or monitors linked by distance.
+  const byDistance = e.kind === "beach" && Boolean(e.classification);
+  if (byDistance) {
+    parts.push(
+      "Counts monitors whose records name this water, and some within 2 km whose records name none. Monitors upstream are not counted."
+    );
+  } else if (e.kind === "beach" || e.kind === "shellfish") {
     parts.push("Counts monitors that discharge directly to this water, not those upstream.");
   }
   const when = observedAtIso
@@ -131,7 +137,7 @@ function renderPlaceNow(e: EntitySummary, observedAtIso: string | null, upstream
     : "";
   return `<section class="drawer-now drawer-now-${tone} place-now" aria-label="Right now">
       <p class="drawer-now-lead">${escapeHtml(lead)}</p>
-      <p class="drawer-now-sub">${escapeHtml(parts.join(" "))}</p>
+      <p class="drawer-now-sub">${escapeHtml(parts.join(" "))}${byDistance ? ` ${explainBtn("flag_coastal")}` : ""}</p>
       ${upstreamHtml ? `<p class="drawer-now-sub upstream-line">${upstreamHtml}</p>` : ""}
       ${when ? `<p class="drawer-now-sub">${when}</p>` : ""}
     </section>`;

@@ -37,6 +37,10 @@ export interface DataChecks {
 export const CORRECTIONS_LOG: Array<{ date: string; text: string }> = [
   {
     date: "23 Dec 2026",
+    text: "Bathing waters in England now show their annual classification, from the Environment Agency. The site's build had not been fetching it. The build also now links coastal, estuary and Welsh Water monitors to the nearest English bathing water within 2 km when no record names one, as the Methods page already said. In the 23 Dec 2026 data that links 182 monitors. It adds 23 bathing waters and raises the monitor count of 63 others.",
+  },
+  {
+    date: "23 Dec 2026",
     text: "On the map, a monitor whose record names several waters now counts towards each of them. Before, it was drawn as one extra water with the names joined together. In the 23 Dec 2026 data, 51 of 423 bathing waters showed too few monitors on the map and 88 were missing. Of 74 shellfish waters, 23 showed too few and 20 were missing.",
   },
   {
