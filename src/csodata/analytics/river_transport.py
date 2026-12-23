@@ -651,7 +651,9 @@ def run_river_transport(
     )
     events = events_df.to_dicts()
 
-    # Also synthesize active events for currently discharging snapped assets lacking an open spill_event
+    # Also synthesize active events for currently discharging snapped assets lacking an open spill_event.
+    # Thames Water's history can hold a stop that our latest poll has not seen. That discharge is
+    # stored but not open, so it must not be added again.
     seen_ongoing = {ev["asset_uid"] for ev in events if ev.get("is_ongoing")}
     live_active_df = store.query_df(
         """
@@ -661,6 +663,7 @@ def run_river_transport(
                 observed_at_utc,
                 status_code,
                 status_start_utc,
+                latest_event_start_utc,
                 ROW_NUMBER() OVER (PARTITION BY asset_uid ORDER BY observed_at_utc DESC) AS rn
             FROM monitor_observations
         )
@@ -679,6 +682,10 @@ def run_river_transport(
         JOIN assets a ON o.asset_uid = a.asset_uid
         JOIN asset_river_snap s ON o.asset_uid = s.asset_uid
         WHERE o.rn = 1 AND o.status_code = 1
+          AND NOT EXISTS (
+              SELECT 1 FROM spill_events e
+              WHERE e.asset_uid = o.asset_uid AND e.start_utc = o.latest_event_start_utc
+          )
         """
     )
     for row in live_active_df.to_dicts():

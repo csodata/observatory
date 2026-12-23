@@ -183,6 +183,10 @@ class MonitorObservation(BaseModel):
     extra_json: str = "{}"
 
 
+# SpillEvent.status_current of a discharge whose stop is in Thames Water's own history.
+THAMES_HISTORY_ENDED = "Thames Alert History"
+
+
 class SpillEvent(BaseModel):
     """Canonical physical discharge event (1 row per physical spill)."""
 
