@@ -23,6 +23,7 @@ from pyproj import Transformer
 from scipy.spatial import cKDTree
 
 from csodata.geo import is_valid_osgb, is_valid_uk_latlon, wgs84_to_osgb
+from csodata.ingest.bathing_waters import OfficialWaters
 from csodata.storage import LakehouseStore
 
 OS_OPEN_RIVERS_URL = (
@@ -1553,7 +1554,8 @@ def link_rivers_to_protected_waters(
         """
         SELECT
             a.asset_uid,
-            COALESCE(a.bathing_water_name, a.shellfish_water_name) AS receptor_name,
+            a.bathing_water_name,
+            a.shellfish_water_name,
             a.osgb_easting AS e,
             a.osgb_northing AS n,
             s.link_id,
@@ -1564,6 +1566,13 @@ def link_rivers_to_protected_waters(
           AND (a.bathing_water_name IS NOT NULL OR a.shellfish_water_name IS NOT NULL)
         """
     ).to_dicts()
+
+    # Names as on the official lists, when copies are held. A water on neither is not designated.
+    official = OfficialWaters.held(store.root_dir / "cache")
+    for r in recorded:
+        listed = [n for n in official.split(r["bathing_water_name"]) if not official.is_unlisted(n)]
+        r["receptor_name"] = "; ".join(listed) or r["shellfish_water_name"]
+    recorded = [r for r in recorded if r["receptor_name"]]
 
     # Recorded overflows on each reach, in order down the river.
     on_link: dict[str, list[tuple[float, str]]] = defaultdict(list)

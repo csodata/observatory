@@ -1,3 +1,4 @@
+import { countCell, countPhrase, workingCell } from "./annualCounts";
 import { barChartForDownload, mountBarChart, type BarChartOptions } from "./charts";
 import { COMPARE_MAX, compareHash, readCompareList, toggleCompare } from "./compare";
 import { limitsCardHtml, rainNoteHtml, ukRainDiff } from "./context";
@@ -55,6 +56,9 @@ const KIND_SINGULAR: Record<EntityKind, string> = {
   senedd: "Welsh Senedd constituency",
 };
 
+const kindLabel = (e: EntitySummary): string =>
+  e.designated === false ? "Bathing water, not designated" : KIND_SINGULAR[e.kind];
+
 /** Smallest monitor count for an area to enter the default per-monitor ranking. */
 /** For rivers, keep in step with RIVER_PAGE_MIN_MONITORS in entity_index.py. */
 const RANK_MIN_MONITORS: Partial<Record<EntityKind, number>> = {
@@ -98,8 +102,24 @@ const UPSTREAM_KIND: Partial<Record<EntityKind, UpstreamKind>> = {
 function renderPlaceNow(e: EntitySummary, observedAtIso: string | null, upstreamHtml = ""): string {
   const n = e.assets;
   const monitors = (k: number) => `${k.toLocaleString()} ${k === 1 ? "monitor" : "monitors"}`;
+  // Monitors with no data say nothing about whether they are discharging.
+  const known = n - e.offline;
+  const none =
+    known === n
+      ? `None of ${monitors(n)} discharging`
+      : known > 1
+        ? `None of the ${monitors(known)} with data discharging`
+        : known === 1
+          ? "The 1 monitor with data is not discharging"
+          : `No data from any of its ${monitors(n)}`;
   const tone =
-    e.discharging > 0 ? "discharging" : e.recent_48h > 0 ? "recent_48h" : "not_discharging";
+    e.discharging > 0
+      ? "discharging"
+      : e.recent_48h > 0
+        ? "recent_48h"
+        : known > 0
+          ? "not_discharging"
+          : "offline";
   const lead =
     n === 1
       ? e.discharging > 0
@@ -107,24 +127,32 @@ function renderPlaceNow(e: EntitySummary, observedAtIso: string | null, upstream
         : e.recent_48h > 0
           ? "Its one monitor stopped discharging in the last 48 h"
           : e.offline > 0
-            ? "Its one monitor is offline"
+            ? "No data from its one monitor"
             : "Its one monitor is not discharging"
       : e.discharging > 0
       ? `${e.discharging.toLocaleString()} of ${monitors(n)} discharging`
       : e.recent_48h > 0
-        ? `None of ${monitors(n)} discharging; ${e.recent_48h.toLocaleString()} stopped in the last 48 h`
-        : `None of ${monitors(n)} discharging`;
+        ? `${none}; ${e.recent_48h.toLocaleString()} stopped in the last 48 h`
+        : none;
   const parts: string[] = [];
   if (n > 1 && e.discharging > 0 && e.recent_48h > 0) {
     parts.push(`${e.recent_48h.toLocaleString()} more stopped in the last 48 h.`);
   }
   if (n > 1 && e.offline > 0) {
-    parts.push(`${e.offline.toLocaleString()} offline, status unknown.`);
+    parts.push(`${e.offline.toLocaleString()} offline / no data, status unknown.`);
   }
   if (e.discharging < n) {
     parts.push("Not discharging does not mean the water is safe.");
   }
-  if (e.kind === "beach" || e.kind === "shellfish") {
+  // Only waters on an official list have a grade, or monitors linked by distance.
+  const byDistance = e.kind === "beach" && Boolean(e.classification);
+  if (byDistance) {
+    parts.push(
+      "Counts monitors whose records name this water, and some within 2 km whose records name no designated bathing water. Monitors upstream are not counted."
+    );
+  } else if (e.kind === "beach") {
+    parts.push("Counts monitors whose records name this water. Monitors upstream are not counted.");
+  } else if (e.kind === "shellfish") {
     parts.push("Counts monitors that discharge directly to this water, not those upstream.");
   }
   const when = observedAtIso
@@ -132,7 +160,7 @@ function renderPlaceNow(e: EntitySummary, observedAtIso: string | null, upstream
     : "";
   return `<section class="drawer-now drawer-now-${tone} place-now" aria-label="Right now">
       <p class="drawer-now-lead">${escapeHtml(lead)}</p>
-      <p class="drawer-now-sub">${escapeHtml(parts.join(" "))}</p>
+      <p class="drawer-now-sub">${escapeHtml(parts.join(" "))}${byDistance ? ` ${explainBtn("flag_coastal")}` : ""}</p>
       ${upstreamHtml ? `<p class="drawer-now-sub upstream-line">${upstreamHtml}</p>` : ""}
       ${when ? `<p class="drawer-now-sub">${when}</p>` : ""}
     </section>`;
@@ -170,6 +198,10 @@ export function renderPlacesView(opts: {
   const findBySlug = (list: EntitySummary[], slug: string): EntitySummary | null =>
     list.find((e) => e.slug === slug) ??
     list.find((e) => e.slug === slug.replace(/-(co|boro)-const$/, "")) ??
+    // Bathing waters had pages under the older names that records use.
+    list.find((e) =>
+      e.other_names?.some((n) => n.toLowerCase().replace(/[^a-z0-9]+/g, "-") === slug)
+    ) ??
     null;
 
   const latestYearOverall = Math.max(
@@ -222,7 +254,7 @@ export function renderPlacesView(opts: {
         return {
           label: String(y.year),
           value: val,
-          readout: `${y.year} · ${y.hours.toLocaleString()} h across ${y.assets.toLocaleString()} monitors (${y.hours_per_monitor} h/monitor, ${y.spills.toLocaleString()} spills)`,
+          readout: `${y.year} · ${y.hours.toLocaleString()} h across ${y.assets.toLocaleString()} monitors (${y.hours_per_monitor} h/monitor, ${countPhrase(y.spills, y.events)})`,
         };
       });
 
@@ -267,10 +299,12 @@ export function renderPlacesView(opts: {
               <button type="button" class="btn-ghost btn-xs" id="entity-back-btn">&larr; All ${escapeHtml(KIND_LABELS[selected.kind].toLowerCase())}</button>
               <h2 style="margin:0.4rem 0 0">${escapeHtml(selected.name)}</h2>
               <p class="footnote" style="margin:0.2rem 0 0">
-                ${escapeHtml(KIND_SINGULAR[selected.kind])} &middot; ${escapeHtml(selected.country)}
+                ${escapeHtml(kindLabel(selected))} &middot; ${escapeHtml(selected.country)}
                 ${selected.boundary === "pre-2024" ? ` &middot; Pre-2024 boundary name, as recorded by the water company. Not comparable with current constituencies.` : ""}
                 ${selected.separate_rivers ? ` &middot; ${selected.separate_rivers} separate rivers have this name, and this page adds them together` : ""}
                 ${selected.classification ? ` &middot; Annual classification: ${escapeHtml(selected.classification)} (regulatory grade, not live water safety)` : ""}
+                ${selected.designated === false ? ` &middot; Named in company records, but not on the official list for England or Wales, so it has no annual classification ${explainBtn("protected_waters_layer")}` : ""}
+                ${selected.other_names?.length ? ` &middot; Records also call it ${escapeHtml(selected.other_names.join(", "))}` : ""}
                 &middot; ${selected.assets.toLocaleString()} monitored storm overflows
               </p>
             </div>
@@ -296,12 +330,12 @@ export function renderPlacesView(opts: {
             <div class="kpi">
               <div class="kpi-label">Total spill hours</div>
               <div class="kpi-value">${selected.latest_hours.toLocaleString()} h</div>
-              <div class="kpi-sub">${selected.latest_spills.toLocaleString()} counted 12/24h spills</div>
+              <div class="kpi-sub">${escapeHtml(countPhrase(selected.latest_spills, selected.latest_events))}</div>
             </div>
             <div class="kpi">
               <div class="kpi-label">Low / zero reporting ${explainBtn("entity_reporting_gaps")}</div>
-              <div class="kpi-value">${(selected.low_reporting_lt50 + selected.zero_reporting).toLocaleString()}</div>
-              <div class="kpi-sub">${selected.zero_reporting.toLocaleString()} at 0% &middot; ${selected.low_reporting_lt50.toLocaleString()} at &lt;50%</div>
+              <div class="kpi-value">${selected.working_known ? (selected.low_reporting_lt50 + selected.zero_reporting).toLocaleString() : "&mdash;"}</div>
+              <div class="kpi-sub">${selected.working_known ? `${selected.zero_reporting.toLocaleString()} at 0% &middot; ${selected.low_reporting_lt50.toLocaleString()} at &lt;50%, of ${selected.working_known.toLocaleString()} monitors that report it` : "No monitor here reports time working"}</div>
             </div>
           </div>
         </div>
@@ -354,7 +388,7 @@ export function renderPlacesView(opts: {
                     <tbody>${selected.years
                       .map(
                         (y, i) =>
-                          `<tr><td>${y.year}</td><td class="num">${y.assets.toLocaleString()}</td><td class="num">${y.spills.toLocaleString()}</td><td class="num">${y.hours.toLocaleString()}</td><td class="num">${y.hours_per_monitor.toLocaleString()}</td><td class="num">${rainDiffs[i] === null ? "&mdash;" : (100 + rainDiffs[i]).toFixed(1)}</td></tr>`
+                          `<tr><td>${y.year}</td><td class="num">${y.assets.toLocaleString()}</td><td class="num">${escapeHtml(countCell(y.spills, y.events))}</td><td class="num">${y.hours.toLocaleString()}</td><td class="num">${y.hours_per_monitor.toLocaleString()}</td><td class="num">${rainDiffs[i] === null ? "&mdash;" : (100 + rainDiffs[i]).toFixed(1)}</td></tr>`
                       )
                       .join("")}</tbody>
                   </table>
@@ -439,7 +473,7 @@ export function renderPlacesView(opts: {
       document.getElementById("entity-copy-cite")?.addEventListener("click", (ev) => {
         void copyCitation(
           {
-            title: `${selected.name} (${KIND_SINGULAR[selected.kind]}) storm overflow summary`,
+            title: `${selected.name} (${kindLabel(selected)}) storm overflow summary`,
             source: "EA, NRW & SEPA annual returns and live feeds",
             tier: "Reported",
             buildDateIso: bundle.generated_at_utc,
@@ -450,7 +484,7 @@ export function renderPlacesView(opts: {
       document.getElementById("entity-chart-png")?.addEventListener("click", () => {
         void downloadSvgChartAsPng(barChartForDownload(chartOpts), {
           title: chartTitle,
-          subtitle: `${KIND_SINGULAR[selected.kind]} · ${selected.assets.toLocaleString()} monitors`,
+          subtitle: `${kindLabel(selected)} · ${selected.assets.toLocaleString()} monitors`,
           source: chartSource,
           tier: "Reported",
           buildDateIso: bundle.generated_at_utc,
@@ -513,11 +547,10 @@ export function renderPlacesView(opts: {
               key: "spills",
               label: "Spills (latest)",
               align: "right",
+              explainKey: "spills_12_24h",
               sortValue: (f) => f.properties.es ?? -1,
               render: (f) =>
-                f.properties.es !== null && f.properties.es !== undefined
-                  ? f.properties.es.toLocaleString()
-                  : "&mdash;",
+                escapeHtml(countCell(f.properties.es, f.properties.ee)),
             },
             {
               key: "hours",
@@ -531,13 +564,11 @@ export function renderPlacesView(opts: {
             },
             {
               key: "uptime",
-              label: "EDM uptime %",
+              label: "Monitor working",
               align: "right",
               sortValue: (f) => f.properties.eu ?? -1,
               render: (f) =>
-                f.properties.eu !== null && f.properties.eu !== undefined
-                  ? `${f.properties.eu.toFixed(1)}%`
-                  : "&mdash;",
+                escapeHtml(workingCell(f.properties.eu, f.properties.ed)),
             },
           ],
         });
@@ -559,7 +590,9 @@ export function renderPlacesView(opts: {
         (showSmall || q || e.assets >= minMonitors)
     );
     const filtered = q
-      ? visible.filter((e) => e.name.toLowerCase().includes(q) || e.country.toLowerCase().includes(q))
+      ? visible.filter((e) =>
+          [e.name, e.country, ...(e.other_names ?? [])].some((v) => v.toLowerCase().includes(q))
+        )
       : visible;
     const supersededNote =
       supersededCount > 0
@@ -593,7 +626,7 @@ export function renderPlacesView(opts: {
           <div>
             <h2 style="margin:0">Places &amp; areas ranked by spill hours per monitor</h2>
             <p class="footnote" style="margin:0.25rem 0 0">
-              Explore Westminster constituencies, designated bathing waters, shellfish waters, rivers, AONBs, and Welsh Senedd constituencies. Select any row for multi-year trends and shareable summary cards.
+              Explore Westminster constituencies, bathing waters, shellfish waters, rivers, AONBs, and Welsh Senedd constituencies. Select any row for multi-year trends and shareable summary cards.
               ${explainBtn("entity_reporting_gaps")}
             </p>
           </div>
@@ -657,7 +690,7 @@ export function renderPlacesView(opts: {
           label: KIND_SINGULAR[state.kind],
           sortValue: (e) => e.name,
           render: (e) =>
-            `<span class="row-link">${escapeHtml(e.name)}</span> <span class="muted-inline">(${escapeHtml(e.country)}${e.boundary === "pre-2024" ? ", pre-2024 boundary" : ""})</span>`,
+            `<span class="row-link">${escapeHtml(e.name)}</span> <span class="muted-inline">(${escapeHtml(e.country)}${e.boundary === "pre-2024" ? ", pre-2024 boundary" : ""}${e.designated === false ? ", not designated" : ""})</span>`,
         },
         {
           key: "assets",
@@ -695,8 +728,8 @@ export function renderPlacesView(opts: {
           label: "Monitors working <50% of year",
           explainKey: "entity_reporting_gaps",
           align: "right",
-          sortValue: (e) => e.low_reporting_lt50 + e.zero_reporting,
-          render: (e) => `${e.low_reporting_lt50 + e.zero_reporting}`,
+          sortValue: (e) => (e.working_known ? e.low_reporting_lt50 + e.zero_reporting : -1),
+          render: (e) => (e.working_known ? `${e.low_reporting_lt50 + e.zero_reporting}` : "&mdash;"),
         },
       ],
     });

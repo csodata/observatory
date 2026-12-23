@@ -353,7 +353,7 @@
                     <button type="button" class="explain-btn" data-explain-key="flag_coastal" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain bathing or shellfish link">i</button>
                   </span>
                   <span class="chip-wrap">
-                    <button type="button" class="chip" id="toggle-high-spiller" aria-pressed="false">&ge;40 spills/yr</button>
+                    <button type="button" class="chip" id="toggle-high-spiller" aria-pressed="false">&ge;40 spills/yr (England, Wales)</button>
                     <button type="button" class="explain-btn" data-explain-key="flag_high_spiller" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain 40 or more spills a year">i</button>
                   </span>
                   <button type="button" class="chip active hidden" id="clear-key-filter"></button>
@@ -585,9 +585,13 @@
                     <option value="180" selected>4&times;</option>
                     <option value="70">12&times;</option>
                   </select>
+                  <select id="scrub-span" aria-label="Hours on the timeline" class="scrubber-select" hidden>
+                    <option value="recent" selected>Last 72 h</option>
+                    <option value="long">Earlier too</option>
+                  </select>
                   <span class="scrubber-when">
                     <span id="scrub-time" class="scrubber-time">&mdash;</span>
-                    <span id="scrub-freshness" class="scrubber-freshness"></span>
+                    <span id="scrub-freshness" class="scrubber-freshness" aria-live="polite"></span>
                   </span>
                 </div>
                 <div class="timeline-track-row">
@@ -722,6 +726,12 @@
                 reported.
               </p>
               <p>
+                Some companies empty and reload their feed at each update, so a poll can catch it
+                part full. A poll that lacks monitors from the one before is read again, up to three
+                times. A monitor that is still missing is shown as offline / no data, with the time
+                its feed last listed it, for up to 48 hours.
+              </p>
+              <p>
                 A <strong>revised time</strong> is a start or stop that a feed supplied and later
                 changed by more than 60 seconds, or a discharge it stopped reporting while going back
                 to an older one. A later start is counted as the next discharge, because feeds often
@@ -755,6 +765,12 @@
                 spills are scored by M2 tidal cycles spanned (~12.42h) and ebb/flood phase, testing
                 water-company &ldquo;non-impacting&rdquo; claims (Ford et al., 2025).
               </p>
+              <p>
+                Environment Agency samples from 14 bathing waters, 2021&ndash;2023, are split by
+                whether a genuine discharge at the same water was running or had ended in the 48 h
+                before. The <a href="https://environment.data.gov.uk/bwq/">Environment Agency publishes
+                the samples</a> under the Open Government Licence v3.0.
+              </p>
             </article>
             <article class="info-card" id="method-ml">
               <h3>5. ML Sensor-Health Auditing</h3>
@@ -768,14 +784,26 @@
               <h3>6. UK Regulatory Coverage (EA / NRW / SEPA)</h3>
               <p>
                 Annual returns are harmonized across England (EA), Wales (NRW / D&#373;r Cymru,
-                expanded 124 &rarr; 2,177 assets in 2023), and Scotland (SEPA / Scottish Water,
-                expanded 273 &rarr; 1,287 assets in 2025). Always use Per-Monitor normalization for multi-year comparisons.
+                expanded 126 &rarr; 2,258 records in 2023), and Scotland (SEPA / Scottish Water,
+                expanded 273 &rarr; 1,287 records in 2025). Always use Per-Monitor normalization for multi-year comparisons.
+              </p>
+              <p>
+                Every record a source publishes is kept. The Environment Agency&rsquo;s returns for
+                2021 and 2022 have no overflow ID, so each of their records has its own key
+                (<code>ea_2021_</code> or <code>ea_2022_</code>, then the source&rsquo;s
+                <code>GlobalID</code>). To follow an overflow back to those years, use the permit number.
+              </p>
+              <p>
+                Scottish Water reports the number of events and the days with data. England and Wales
+                report 12/24 h counts and the share of the year each monitor worked. The two are kept
+                in separate fields and are never added together or ranked as one. Spill hours cover
+                all three nations.
               </p>
               <p>
                 Each live monitor is matched to its annual returns by feed ID, or else by permit
-                number, but only when that permit names exactly one annual-return record. Look-alike
-                IDs are never matched: Welsh Water&rsquo;s <code>DCWW_777</code> and
-                <code>DCWW777</code> are different monitors. Monitors whose permit is shared by several
+                number, but only when no year lists that permit on more than one annual-return
+                record. Look-alike IDs are never matched: number 777 in Welsh Water&rsquo;s returns and
+                <code>DCWW777</code> in its feed are different monitors. Monitors whose permit is shared by several
                 records are left unmatched rather than risk counting one record twice. This
                 build&rsquo;s counts are in <a href="#forensics">How the data is checked</a>.
               </p>
@@ -822,7 +850,7 @@
             <article class="info-card" id="method-rainfall-context">
               <h3>9. Synchronised Rainfall &amp; Met Office Annual Rainfall Context</h3>
               <p>
-                The 72-hour replay pairs modelled river and coastal transport with hourly
+                The map timeline pairs modelled river and coastal transport with hourly
                 rainfall from the Met Office 1 km radar, averaged to a grid of about 5 km
                 (<code>rain_radar.bin</code>). Each hour is the mean of four radar scans, 15 minutes
                 apart. The map smooths the picture between grid cells and fades between hours. The
@@ -836,13 +864,20 @@
             <article class="info-card" id="method-protected-waters">
               <h3>10. Designated Bathing &amp; Shellfish Waters</h3>
               <p>
-                Designated bathing waters are fetched from the Environment Agency Bathing Water
-                Quality API, with unlabelled coastal and Welsh assets matched within 2.0 km when
-                annual returns omit bathing-water fields. Shellfish waters are case-insensitively
+                Designated bathing waters and their annual classifications come from the official lists
+                for England (Environment Agency) and Wales (Natural Resources Wales). Names in annual
+                returns and company feeds are matched to those lists. Lists of waters are separated, and
+                an older name is updated only where an official source shows that it is the same water:
+                &ldquo;Sandgate&rdquo; became &ldquo;Seabrook&rdquo; in 2026. A name on neither list is
+                marked &ldquo;not designated&rdquo; and has no classification. Some are swimming places
+                that Welsh Water found in a 2023 survey, and some have lost their designation. A coastal,
+                estuary or Welsh Water monitor whose records name no designated bathing water is linked
+                to the nearest one within 2.0 km. Shellfish waters are case-insensitively
                 deduplicated across annual returns (preventing splits such as &ldquo;Solway&rdquo; vs
                 &ldquo;SOLWAY&rdquo;). Where a record names several waters in one field
                 (&ldquo;Langstone Harbour; Portsmouth Harbour&rdquo;), the monitor counts towards each
-                water. Annual bathing classifications never reflect current water safety.
+                water. Scottish bathing waters are not included. Annual
+                bathing classifications never reflect current water safety.
               </p>
             </article>
             <article class="info-card" id="method-potential-pollution">
@@ -1023,7 +1058,7 @@ duckdb data/csodata.duckdb -c "
             <li>Environment Agency annual returns, flood monitoring, hydrology and bathing water data: Open Government Licence v3.0. &copy; Environment Agency.</li>
             <li>Annual returns for 2023 to 2025, produced by The Rivers Trust: &copy; Environment Agency, D&#373;r Cymru Welsh Water, Hafren Dyfrdwy. Open Government Licence.</li>
             <li>Scottish annual returns: Scottish Water, SEPA, National Records of Scotland and Ordnance Survey. Open Government Licence.</li>
-            <li>Welsh discharge permits: contains Natural Resources Wales information. Open Government Licence.</li>
+            <li>Welsh discharge permits and bathing water classifications: contains Natural Resources Wales information &copy; Natural Resources Wales and Database Right. All rights reserved. Open Government Licence v3.0.</li>
             <li>English discharge permits: Environment Agency.</li>
             <li>Constituency boundaries and lookups: Office for National Statistics and Ordnance Survey. Open Government Licence v3.0.</li>
             <li>Landscape boundaries: Natural England and Ordnance Survey. Open Government Licence v3.0.</li>

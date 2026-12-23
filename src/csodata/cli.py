@@ -3,32 +3,42 @@
 from __future__ import annotations
 
 import asyncio
+import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from csodata.analytics.coastal_plume import (
+    EARLIER_FIELD_FILES,
+    EARLIER_PARTICLES_FILE,
+    PARTICLE_LIFETIME_H,
     PLUME_BACT_FILE,
     PLUME_FIELD_FILE,
     PLUME_PARTICLES_FILE,
     encode_particles,
     encode_plume_field,
     simulate_coastal_plumes,
+    worker_count,
 )
-from csodata.analytics.coastal_study import run_coastal_deep_dive
+from csodata.analytics.coastal_study import describe_bwq_linkage, run_coastal_deep_dive
 from csodata.analytics.monthly_report import generate_monthly_report
 from csodata.analytics.pipeline import run_forensic_analysis
 from csodata.analytics.receptors import classify_all_assets
 from csodata.analytics.river_mouths import apply_river_mouths
 from csodata.analytics.river_transport import (
+    EARLIER_TIMELINE_FILE,
     ROUTING_LOOKBACK_HOURS,
     build_outfall_frames,
+    build_reach_frames,
     export_impacted_river_geojson,
     run_river_transport,
+    timeline_hours,
 )
 from csodata.analytics.spatial_and_capacity import run_paper1_supplements
 from csodata.analytics.timestamp_revisions import (
@@ -45,6 +55,12 @@ from csodata.analytics.wwtw_forensics import (
 from csodata.export.fair import export_fair_bundle
 from csodata.export.web_bundle import export_web_bundles
 from csodata.ingest.adapters import ADAPTERS
+from csodata.ingest.bathing_samples import (
+    SAMPLES_ASSET,
+    fetch_solent_samples,
+    load_samples,
+    write_samples,
+)
 from csodata.ingest.consents import (
     sync_ea_consented_discharges,
     sync_nrw_consented_discharges,
@@ -64,9 +80,10 @@ from csodata.ingest.legacy_beachbuoy import (
 )
 from csodata.ingest.poller import poll_companies
 from csodata.ingest.radar import (
-    MAX_MAP_BYTES,
+    EARLIER_RAIN_FILE,
     RAIN_RADAR_FILE,
     encode_rain_radar,
+    max_map_bytes,
     parse_hour,
     sync_radar_hours,
 )
@@ -78,7 +95,14 @@ from csodata.ingest.rivers import (
     ingest_os_open_rivers,
     snap_assets_to_rivers,
 )
+from csodata.ingest.sector_rain import (
+    RAIN_ASSET,
+    fetch_sector_rain,
+    load_sector_rain,
+    write_sector_rain,
+)
 from csodata.ingest.sensors import apply_sensor_crosswalk, import_sensor_csv
+from csodata.ingest.source_copy import SourceCopy, read_source_copy, refresh_source_copy
 from csodata.ingest.thames_history import backfill_thames_history
 from csodata.ingest.wwtw_flows import (
     fetch_ea_hydrology_wq_samples,
@@ -91,6 +115,7 @@ from csodata.ml.anomaly import train_and_score_company
 from csodata.storage import LakehouseStore
 from csodata.sync import (
     pull_from_gh_release,
+    pull_monitor_list,
     pull_revision_files,
     push_revision_files,
     sync_to_gh_release,
@@ -103,6 +128,15 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 console = Console()
+
+
+def _warn(title: str, message: str) -> None:
+    """Print a warning. In GitHub Actions it also shows on the summary page of the run."""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        text = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        typer.echo(f"::warning title={title}::{text}")
+    else:
+        console.print(f"{title}: {message}", style="yellow", markup=False)
 
 
 @app.command()
@@ -120,21 +154,25 @@ def poll(
     table = Table(title="Live UK CSO Poll Results")
     table.add_column("Company")
     table.add_column("Status")
-    table.add_column("Assets", justify="right")
+    table.add_column("Monitors", justify="right")
+    table.add_column("Missing", justify="right")
     table.add_column("Discharging", justify="right")
     table.add_column("Offline", justify="right")
-    table.add_column("Notes")
 
     for o in outcomes:
         table.add_row(
             o.company,
             o.status,
             str(o.asset_count),
+            str(o.missing_count),
             str(o.discharging_count),
             str(o.offline_count),
-            o.error or o.snapshot_id,
         )
     console.print(table)
+    # Below the table, because a workflow log is 80 characters wide and would cut them short.
+    for o in outcomes:
+        if o.note:
+            _warn(f"{o.company} poll {o.status}", o.note)
 
 
 @app.command()
@@ -356,15 +394,27 @@ def sync_snapshots(
 def pull_snapshots(
     backend: str = typer.Option("gh-release", "--backend", help="Storage backend: 'gh-release'."),
     repo: str = typer.Option("", "--repo", help="GitHub repo owner/name."),
-    days: int = typer.Option(14, "--days", help="Number of recent UTC days to pull."),
+    days: int = typer.Option(
+        14, "--days", help="Number of recent UTC days to pull (0 for the monitor list only)."
+    ),
     data_dir: Path = typer.Option(Path("data"), "--data-dir"),
 ) -> None:
-    """Pull archived Parquet observations from GitHub Releases into DuckDB."""
+    """Pull archived observations, and the list of monitors, from GitHub Releases into DuckDB."""
     if backend != "gh-release":
         raise typer.BadParameter("Only 'gh-release' is currently supported for pull-snapshots")
     with LakehouseStore(data_dir) as store:
         rows = pull_from_gh_release(store, repo=repo or None, days=days)
-    console.print(f"[green]Pulled {rows:,} archived observation rows into DuckDB.[/green]")
+        monitors = pull_monitor_list(store, repo=repo or None)
+    console.print(
+        f"[green]Pulled {rows:,} archived observation rows and a list of {monitors:,} monitors "
+        "into DuckDB.[/green]"
+    )
+    if not monitors:
+        _warn(
+            "Monitor list not loaded",
+            "no list from the last 48 hours was found, so the next poll may not notice monitors "
+            "that a feed leaves out.",
+        )
 
 
 @app.command()
@@ -414,15 +464,16 @@ def monthly_report(
 
 @app.command("coastal-study")
 def coastal_study(
-    offline: bool = typer.Option(False, "--offline", help="Use cached ERA5/BWQ files only."),
     out_md: Path = typer.Option(Path("reports/solent_coastal_deep_dive.md"), "--out-md"),
     data_dir: Path = typer.Option(Path("data"), "--data-dir"),
 ) -> None:
-    """Run Track 3: Solent & Southern Coast 2020-2023 ERA5, tidal & E. coli deep-dive."""
+    """Run Track 3: Solent & Southern Coast 2020-2023 rainfall, tidal & E. coli deep-dive.
+
+    Uses rainfall and samples kept in the package, and makes no requests.
+    """
     with LakehouseStore(data_dir) as store:
         res = run_coastal_deep_dive(
             store,
-            fetch_live=not offline,
             out_md=out_md,
             out_json=data_dir / "exports" / "coastal_study.json",
         )
@@ -431,6 +482,75 @@ def coastal_study(
         f"'non-impacting' >=1 tidal cycle={res['non_impacting_ge_1_tidal_cycle_pct']}%, "
         f"report={out_md}"
     )
+    linkage = res["solent_bwq_linkage"]
+    colour = "green" if linkage["total_samples_2021_2023"] else "yellow"
+    console.print(f"[{colour}]Bathing water samples:[/{colour}] {escape(describe_bwq_linkage(linkage))}")
+
+
+@app.command("sync-sector-rain")
+def sync_sector_rain_cmd(
+    refresh: bool = typer.Option(False, "--refresh", help="Fetch again even if the file is held."),
+    out: Path = typer.Option(RAIN_ASSET, "--out", help="Defaults to the file in the package."),
+) -> None:
+    """Fetch the 2020-2023 Open-Meteo rainfall for the coastal study, once. Not part of the site build."""
+    import httpx
+
+    if not refresh:
+        try:
+            load_sector_rain(out)
+        except ValueError:
+            pass
+        else:
+            console.print(f"Rainfall held in {out}. Nothing requested.")
+            return
+
+    async def _fetch() -> dict[str, list[float]]:
+        headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
+        async with httpx.AsyncClient(timeout=45.0, headers=headers, follow_redirects=True) as client:
+            return await fetch_sector_rain(client)
+
+    try:
+        series = asyncio.run(_fetch())
+    except (httpx.HTTPError, ValueError) as exc:
+        console.print(f"[red]Rainfall not fetched, nothing written:[/red] {escape(f'{type(exc).__name__}: {exc}')}")
+        raise typer.Exit(1) from exc
+    write_sector_rain(series, out)
+    console.print(f"[green]Rainfall for {len(series)} sectors written to {out}[/green]")
+
+
+@app.command("sync-solent-samples")
+def sync_solent_samples_cmd(
+    refresh: bool = typer.Option(False, "--refresh", help="Fetch again even if the file is held."),
+    out: Path = typer.Option(SAMPLES_ASSET, "--out", help="Defaults to the file in the package."),
+    data_dir: Path = typer.Option(Path("data"), "--data-dir"),
+) -> None:
+    """Fetch the 2021-2023 Environment Agency samples for the Solent study, once.
+
+    Not part of the site build. Needs the list of waters that sync-protected-waters keeps.
+    """
+    import httpx
+
+    held, _ = load_samples(out)
+    if held and not refresh:
+        console.print(f"{len(held):,} samples held in {out}. Nothing requested.")
+        return
+    waters = read_source_copy(data_dir / "cache" / "protected_waters.json").rows
+    if not waters:
+        console.print("[red]No list of bathing waters held. Run sync-protected-waters first.[/red]")
+        raise typer.Exit(1)
+
+    async def _fetch() -> list[dict]:
+        headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
+        async with httpx.AsyncClient(timeout=35.0, headers=headers, follow_redirects=True) as client:
+            return await fetch_solent_samples(client, waters)
+
+    try:
+        rows = asyncio.run(_fetch())
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        console.print(f"[red]Samples not fetched, nothing written:[/red] {escape(f'{type(exc).__name__}: {exc}')}")
+        raise typer.Exit(1) from exc
+    write_samples(rows, out)
+    console.print(f"[green]{len(rows):,} samples written to {out}[/green]")
 
 
 @app.command("sync-rivers")
@@ -602,26 +722,40 @@ def build_river_mouths(
 
 @app.command("model-transport")
 def model_transport(
-    hours: int = typer.Option(72, "--hours", help="Hourly lookback window to simulate."),
+    hours: int = typer.Option(192, "--hours", help="Hours of timeline to model."),
+    stats_hours: int = typer.Option(
+        72,
+        "--stats-hours",
+        help="Latest hours that totals, rankings and the first map download cover. "
+        "Earlier hours go to separate files.",
+    ),
     flow_mode: str = typer.Option(
         "gauged", "--flow-mode", help="River flow regime: low_flow | gauged | storm_flow."
     ),
     offline_env: bool = typer.Option(
         False, "--offline-env", help="Skip live EA flow & Open-Meteo marine fetches."
     ),
+    workers: int = typer.Option(0, "--workers", help="Parallel jobs. 0 uses every processor."),
     data_dir: Path = typer.Option(Path("data"), "--data-dir"),
 ) -> None:
     """Run multi-spill 1D river transport + unified 2D coastal plume dispersion."""
     import json
+    import zlib
 
     import httpx
 
     flow_readings = []
     flow_history = []
+    workers = workers or worker_count()
     # The model window ends at the latest monitor observation, which can be older than now.
     with LakehouseStore(data_dir) as store:
-        row = store.conn.execute("SELECT MAX(observed_at_utc) FROM monitor_observations").fetchone()
-    model_end = row[0] if row and row[0] else datetime.now(UTC)
+        first_poll, latest = store.conn.execute(
+            "SELECT MIN(observed_at_utc), MAX(observed_at_utc) FROM monitor_observations "
+            "WHERE asset_uid NOT LIKE 'southern_water_legacy:%'"
+        ).fetchall()[0]
+    model_end = latest or datetime.now(UTC)
+    hours = timeline_hours(hours, stats_hours, first_poll, model_end)
+    lead_hours = int(PARTICLE_LIFETIME_H)
     if not offline_env:
         async def _get_flows():
             headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
@@ -635,7 +769,7 @@ def model_transport(
                 # speed follows the hydrograph instead of one reading.
                 history = await fetch_ea_flow_history(
                     c,
-                    model_end - timedelta(hours=hours + ROUTING_LOOKBACK_HOURS + 2),
+                    model_end - timedelta(hours=hours + lead_hours + ROUTING_LOOKBACK_HOURS + 2),
                     datetime.now(UTC),
                     data_dir / "cache" / "ea_flow",
                     flow_station_coords(stations),
@@ -656,11 +790,16 @@ def model_transport(
             hours=hours,
             flow_mode=flow_mode,
             flow_readings=flow_history + flow_readings,
+            stats_hours=stats_hours,
+            lead_hours=lead_hours,
+            workers=workers,
         )
         plume_res = simulate_coastal_plumes(
             store,
             riv_res,
             fetch_live_marine=not offline_env,
+            cache_dir=data_dir / "cache" / "plume",
+            workers=workers,
         )
         impacted_geo = export_impacted_river_geojson(store, riv_res)
         outfall_uids, outfall_frames, outfall_recent_frames = build_outfall_frames(
@@ -672,31 +811,24 @@ def model_transport(
     geo_path = exports_dir / "river_network_impacted.geojson"
     geo_path.write_text(json.dumps(impacted_geo, separators=(",", ":")), encoding="utf-8")
 
-    # Build compact columnar timeline JSON keyed by feature index
     lid_to_fid = {f["properties"]["lid"]: f["id"] for f in impacted_geo["features"]}
-    n_frames = len(riv_res.timestamps)
-    reach_frames: list[list[list[Any]]] = [[] for _ in range(n_frames)]
-    for lid, b_series in riv_res.reach_bact.items():
-        fid = lid_to_fid.get(lid)
-        if fid is None:
-            continue
-        p_series = riv_res.reach_pers[lid]
-        s_series = riv_res.reach_spillers[lid]
-        d_series = riv_res.reach_cum_pers[lid]
-        for t_i in range(n_frames):
-            if p_series[t_i] >= 0.04 or s_series[t_i] > 0:
-                reach_frames[t_i].append(
-                    [
-                        fid,
-                        round(b_series[t_i], 2),
-                        round(p_series[t_i], 2),
-                        s_series[t_i],
-                        round(d_series[t_i], 2),
-                    ]
-                )
+    since = riv_res.stats_from
+    reach_frames, reach_totals = build_reach_frames(riv_res, lid_to_fid)
+
+    earlier: dict[str, Any] | None = None
+    if since:
+        earlier = {
+            "timestamps": riv_res.timestamps[:since],
+            "reach_frames": reach_frames[:since],
+            # Load that has passed each reach by the end of these hours. Add it to the main
+            # file's totals, which start from zero, to add up over both.
+            "reach_totals": reach_totals,
+            "outfall_frames": outfall_frames[:since],
+            "outfall_recent_frames": outfall_recent_frames[:since],
+        }
 
     timeline = {
-        "timestamps": riv_res.timestamps,
+        "timestamps": riv_res.timestamps[since:],
         "flow_mode": flow_mode,
         "gauges_matched": riv_res.gauges_matched,
         "gauges_with_history": riv_res.gauges_with_history,
@@ -710,12 +842,12 @@ def model_transport(
         "forcing_tier": plume_res.get("forcing_tier", "synthetic"),
         "mask_source": plume_res.get("mask_source", ""),
         "land_cells_nonzero": plume_res.get("land_cells_nonzero", 0),
-        "reach_frames": reach_frames,
+        "reach_frames": reach_frames[since:],
         # Last frame only, for the static hero image; the map loads plume_particles.bin.
         "particle_snapshot": (plume_res["particle_frames"] or [[]])[-1],
         "outfall_uids": outfall_uids,
-        "outfall_frames": outfall_frames,
-        "outfall_recent_frames": outfall_recent_frames,
+        "outfall_frames": outfall_frames[since:],
+        "outfall_recent_frames": outfall_recent_frames[since:],
         "reach_contributors": riv_res.reach_contributors,
         "river_mouths": [
             {
@@ -731,25 +863,53 @@ def model_transport(
             for m in sorted(
                 riv_res.mouth_fluxes.values(), key=lambda x: -x["total_pers_dose"]
             )
+            if m["total_pers_dose"] > 0.0
         ],
         "top_basins": riv_res.top_basins,
         "bathing_water_attribution": plume_res["bathing_water_attribution"],
     }
+    layers: dict[str, bytes] = {}
+    with ThreadPoolExecutor(2) as pool:
+        fields = [
+            pool.submit(encode_plume_field, plume_res[key], files)
+            for key, files in (
+                ("plume_field", (PLUME_FIELD_FILE, PLUME_BACT_FILE)),
+                ("plume_field_earlier", EARLIER_FIELD_FILES),
+            )
+            if plume_res.get(key)
+        ]
+        for field in fields:
+            layers |= field.result()
+    if plume_res.get("plume_field"):
+        layers[PLUME_PARTICLES_FILE] = encode_particles(plume_res["particle_frames"])
+    if earlier is not None:
+        layers[EARLIER_TIMELINE_FILE] = json.dumps(earlier, separators=(",", ":")).encode()
+        if plume_res.get("plume_field_earlier"):
+            layers[EARLIER_PARTICLES_FILE] = encode_particles(plume_res["particle_frames_earlier"])
+        timeline["earlier_from"] = riv_res.timestamps[0]
+        # What the map downloads for these hours, with the JSON compressed as it is served.
+        plume_bytes = len(layers.get(EARLIER_FIELD_FILES[0], b""))
+        json_bytes = len(zlib.compress(layers[EARLIER_TIMELINE_FILE], 6))
+        timeline["earlier_mb"] = round((plume_bytes + json_bytes) / 1e6, 1)
     tl_path = exports_dir / "transport_timeline.json"
     tl_path.write_text(json.dumps(timeline, separators=(",", ":")), encoding="utf-8")
-    plume_files: dict[str, bytes] = {}
-    if plume_res.get("plume_field"):
-        plume_files = encode_plume_field(plume_res["plume_field"])
-        plume_files[PLUME_PARTICLES_FILE] = encode_particles(plume_res["particle_frames"])
-    for name in (PLUME_FIELD_FILE, PLUME_BACT_FILE, PLUME_PARTICLES_FILE):
+    for name in (
+        PLUME_FIELD_FILE,
+        PLUME_BACT_FILE,
+        PLUME_PARTICLES_FILE,
+        EARLIER_TIMELINE_FILE,
+        *EARLIER_FIELD_FILES,
+        EARLIER_PARTICLES_FILE,
+    ):
         path = exports_dir / name
-        if name in plume_files:
-            path.write_bytes(plume_files[name])
-        elif path.exists():
-            path.unlink()
+        if name in layers:
+            path.write_bytes(layers[name])
+        else:
+            path.unlink(missing_ok=True)
 
     console.print(
-        f"[green]Transport model complete:[/green] {riv_res.events_modeled:,} river events, "
+        f"[green]Transport model complete:[/green] {hours} h timeline, "
+        f"{riv_res.events_modeled:,} river events, "
         f"{len(impacted_geo['features']):,} impacted reaches, "
         f"{plume_res['marine_sources']:,} marine sources "
         f"({plume_res.get('river_mouth_sources', 0)} river mouths + "
@@ -757,7 +917,9 @@ def model_transport(
         f"{plume_res.get('land_repositioned_sources', 0):,} shoreline releases "
         f"repositioned; forcing tier {plume_res.get('forcing_tier', 'synthetic')}; "
         f"mask {plume_res.get('mask_source', '')}; "
-        f"{plume_res.get('land_cells_nonzero', 0)} non-zero land cells."
+        f"{plume_res.get('land_cells_nonzero', 0)} non-zero land cells; "
+        f"{plume_res.get('tile_hours_computed', 0):,} of {plume_res.get('tile_hours', 0):,} "
+        f"tile-hours worked out, the rest from the cache."
     )
 
 
@@ -772,16 +934,22 @@ def sync_radar(
 
     exports_dir = data_dir / "exports"
     out_path = exports_dir / RAIN_RADAR_FILE
+    earlier_out = exports_dir / EARLIER_RAIN_FILE
+    earlier_out.unlink(missing_ok=True)
     tl_path = exports_dir / "transport_timeline.json"
     if not tl_path.exists():
         console.print("[red]No transport timeline.[/red] Run model-transport first.")
         raise typer.Exit(1)
-    timestamps = [str(t) for t in json.loads(tl_path.read_text(encoding="utf-8"))["timestamps"]]
+    earlier_path = exports_dir / EARLIER_TIMELINE_FILE
+    timestamps, earlier = (
+        [str(t) for t in json.loads(p.read_text(encoding="utf-8"))["timestamps"]] if p.exists() else []
+        for p in (tl_path, earlier_path)
+    )
 
     async def _sync():
         async with httpx.AsyncClient(timeout=60.0) as client:
             return await sync_radar_hours(
-                client, [parse_hour(t) for t in timestamps], data_dir / "cache" / "radar"
+                client, [parse_hour(t) for t in earlier + timestamps], data_dir / "cache" / "radar"
             )
 
     hours, fetched = asyncio.run(_sync())
@@ -790,49 +958,85 @@ def sync_radar(
         out_path.unlink(missing_ok=True)
         console.print("[red]No radar for any hour on the timeline.[/red]")
         raise typer.Exit(1)
-    raw = encode_rain_radar(timestamps, hours)
-    out_path.write_bytes(raw)
+    sizes = []
+    for path, stamps in ((out_path, timestamps), (earlier_out, earlier)):
+        if not stamps:
+            continue
+        raw = encode_rain_radar(stamps, hours)
+        path.write_bytes(raw)
+        sizes.append(f"{len(raw) / 1000:,.0f} KB")
+        if len(raw) > max_map_bytes(len(stamps)):
+            console.print(f"[yellow]{path.name} is over its size limit for the map.[/yellow]")
     console.print(
-        f"[green]Rain radar:[/green] {len(hours)} of {len(timestamps)} hours "
-        f"({fetched} fetched), {len(raw) / 1000:,.0f} KB"
+        f"[green]Rain radar:[/green] {len(hours)} of {len(earlier) + len(timestamps)} hours "
+        f"({fetched} fetched), {' + '.join(sizes)}"
     )
-    if len(raw) > MAX_MAP_BYTES:
-        console.print(f"[yellow]Over the {MAX_MAP_BYTES / 1e6:.0f} MB limit for the map layer.[/yellow]")
+
+
+def _describe_copy(label: str, copy: SourceCopy) -> str:
+    """One line for the build log: the rows held from a source, and any failed request."""
+    held = "No copy held."
+    if copy.rows:
+        when = f"{copy.fetched_at:%Y-%m-%d %H:%M} UTC" if copy.fetched_at else "at an unknown time"
+        held = f"{len(copy.rows):,} rows, fetched {when}."
+    if copy.error:
+        when = f"{copy.asked_at:%Y-%m-%d %H:%M} UTC" if copy.asked_at else "an unknown time"
+        return f"[yellow]{label}: the request at {when} failed ({escape(copy.error)}).[/yellow] {held}"
+    return f"[green]{label}:[/green] {held}"
 
 
 @app.command("sync-protected-waters")
 def sync_protected_waters_cmd(
     max_km: float = typer.Option(2.0, "--max-km", help="Max distance (km) for bathing-water proximity retrofit."),
+    max_age_hours: float = typer.Option(
+        0.0, "--max-age-hours", help="Ask a source again only when its last request is this old."
+    ),
     data_dir: Path = typer.Option(Path("data"), "--data-dir"),
 ) -> None:
-    """Fetch EA Bathing Waters + Met Office UK annual rainfall and retrofit unlabelled coastal assets."""
+    """Fetch EA and NRW bathing waters and Met Office UK rainfall, and link unlabelled coastal assets.
+
+    Exits with 1 when the last request to a source failed, after using any copy it holds.
+    """
     import httpx
 
+    from csodata.ingest.bathing_waters import ENGLAND, WALES, OfficialWaters, fetch_official_list
     from csodata.ingest.environment import fetch_met_office_uk_rainfall
-    from csodata.ingest.protected_waters import (
-        retrofit_bathing_waters_by_proximity,
-        sync_protected_waters,
-    )
+    from csodata.ingest.protected_waters import retrofit_bathing_waters_by_proximity
 
-    bw_cache = data_dir / "cache" / "protected_waters.json"
-    rain_cache = data_dir / "cache" / "met_office_uk_rainfall.json"
+    cache_dir = data_dir / "cache"
+    max_age = timedelta(hours=max_age_hours)
 
-    async def _fetch_all():
-        bw = await sync_protected_waters(cache_path=bw_cache)
+    async def _refresh() -> dict[str, SourceCopy]:
         headers = {"User-Agent": "csodata-observatory/2.0 (+https://github.com/csodata)"}
-        async with httpx.AsyncClient(timeout=25.0, headers=headers, follow_redirects=True) as client:
-            rain = await fetch_met_office_uk_rainfall(client, cache_path=rain_cache)
-        return bw, rain
+        async with httpx.AsyncClient(timeout=30.0, headers=headers, follow_redirects=True) as client:
+            return {
+                "EA bathing waters": await refresh_source_copy(
+                    cache_dir / ENGLAND.file, lambda: fetch_official_list(client, ENGLAND), max_age
+                ),
+                "NRW bathing waters": await refresh_source_copy(
+                    cache_dir / WALES.file, lambda: fetch_official_list(client, WALES), max_age
+                ),
+                "Met Office UK rainfall by year": await refresh_source_copy(
+                    cache_dir / "met_office_uk_rainfall.json",
+                    lambda: fetch_met_office_uk_rainfall(client),
+                    max_age,
+                ),
+            }
 
-    bw_items, rain_rows = asyncio.run(_fetch_all())
+    copies = asyncio.run(_refresh())
     with LakehouseStore(data_dir) as store:
-        retrofitted = retrofit_bathing_waters_by_proximity(store, bw_items, max_km=max_km)
+        retrofitted = retrofit_bathing_waters_by_proximity(
+            store, OfficialWaters.held(cache_dir), max_km=max_km
+        )
 
+    for label, copy in copies.items():
+        console.print(_describe_copy(label, copy))
     console.print(
-        f"[green]Protected waters synced:[/green] {len(bw_items):,} bathing waters, "
-        f"{retrofitted:,} coastal/Welsh assets retrofitted (<= {max_km:.1f} km), "
-        f"{len(rain_rows)} Met Office annual rainfall years."
+        f"{retrofitted:,} coastal/Welsh assets with no listed bathing water given one "
+        f"within {max_km:.1f} km."
     )
+    if any(copy.error for copy in copies.values()):
+        raise typer.Exit(1)
 
 
 @app.command("import-consents")

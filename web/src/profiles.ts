@@ -4,6 +4,7 @@
 // (docs/design/ux-review-2026-12-21.md, finding 1). The status summary is
 // shared with the map popup so the two never say different things.
 
+import { countPhrase, workingPhrase } from "./annualCounts";
 import { mountBarChart } from "./charts";
 import { mountDayStrip } from "./dayStrip";
 import { limitsCardHtml, rainNoteHtml, ukRainDiff } from "./context";
@@ -29,6 +30,7 @@ import { loadRevisions, monitorRevisionsHtml } from "./revisions";
 import { renderSortableTable } from "./table";
 import type {
   CompanyHistoryShard,
+  DisplayState,
   EATrends,
   EntityKind,
   OutfallGeoJSON,
@@ -54,6 +56,14 @@ export function isObservationStale(observedIso: string | null | undefined, now =
   return !Number.isNaN(t) && now - t > STALE_OBSERVATION_MS;
 }
 
+/** Status of a monitor when its feed last listed it, as the end of a sentence. */
+const LAST_KNOWN: Record<DisplayState, string> = {
+  discharging: ", when it was discharging",
+  recent_48h: ", when it was not discharging",
+  not_discharging: ", when it was not discharging",
+  offline: ", when it was offline",
+};
+
 /**
  * Plain status summary for one monitor. `durationHtml` is the running
  * duration (the map popup passes a span it updates every second).
@@ -73,6 +83,10 @@ export function monitorNowHtml(
   if (props.s === "discharging") {
     return `<p class="drawer-now-lead">Discharging since ${escapeHtml(formatUkDateTime(props.ls ?? props.ss))}</p>
       <p class="drawer-now-sub">${stale ? "Had been running for" : "Ongoing for"} ${durationHtml}.${staleNote}</p>`;
+  }
+  if (props.lo) {
+    return `<p class="drawer-now-lead">No data in the latest poll</p>
+      <p class="drawer-now-sub">Whether it is discharging is unknown. The company feed last listed it on ${escapeHtml(formatUkDateTime(props.lo))} <span class="muted-inline">(${escapeHtml(formatRelativeAge(props.lo))})</span>${props.los ? LAST_KNOWN[props.los] : ""}. ${lastStop}${staleNote}</p>`;
   }
   if (props.s === "offline") {
     return `<p class="drawer-now-lead">Offline since ${escapeHtml(formatUkDateTime(props.ss))}</p>
@@ -108,14 +122,14 @@ export function eaCompanyNameFor(slug: string, names: Iterable<string>): string 
   return partial;
 }
 
-/** Some records list several waters in one field ("A; B; C"): one link each. */
+/** Some records list several waters in one field ("A; B; C"): one link each. Names can hold commas. */
 function placeLinks(kind: EntityKind, names: string): string {
   return names
     .split(/;\s*/)
     .map((n) => n.trim())
     .filter(Boolean)
     .map((n) => placeLink(kind, n))
-    .join(", ");
+    .join("; ");
 }
 
 function placeLink(kind: EntityKind, name: string): string {
@@ -207,13 +221,15 @@ export function renderMonitorProfile(opts: {
     props.ao?.length ? `<tr><th>AONB / landscape</th><td>${props.ao.map((a) => placeLink("aonb", a)).join(", ")}</td></tr>` : "",
   ].join("");
 
-  // Annual returns: [year, spills, hours, edm_pct]
+  // Annual returns: [year, spills, hours, edm_pct], then [events, days with data] for Scottish Water
   const ea = [...(history?.ea ?? [])].sort((a, b) => a[0] - b[0]);
   const latestEa = ea[ea.length - 1];
   const historyTitle = latestEa
     ? `${escapeHtml(props.n)} discharged for ${hours(latestEa[2])} in ${latestEa[0]}`
     : "Annual returns";
 
+  const reportsEvents = ea.some((r) => r[4] !== undefined);
+  const workingKnown = ea.some((r) => r[3] !== null);
   const lowUptimeYears = ea.filter(([, , , pct]) => pct !== null && pct < 90).map(([y]) => y);
   const sensorLabel = props.st ? SENSOR_TYPE_LABELS[props.st] ?? props.st : null;
   const offlinePeriods = history?.off ?? [];
@@ -250,7 +266,7 @@ export function renderMonitorProfile(opts: {
       <div class="card-head">
         <div>
           <h2 class="profile-h2">${historyTitle}</h2>
-          <p class="footnote">Discharge hours by year, ${escapeHtml(reg)} annual returns ${explainBtn("spills_12_24h")}. ${tierTag("Reported")}</p>
+          <p class="footnote">Discharge hours by year, ${escapeHtml(reg)} annual returns ${explainBtn(reportsEvents ? "scottish_events" : "spills_12_24h")}. ${tierTag("Reported")}</p>
         </div>
       </div>
       <div id="profile-annual-chart">${ea.length ? "" : `<p class="muted-inline">No annual returns are matched to this monitor.</p>`}</div>
@@ -274,7 +290,7 @@ export function renderMonitorProfile(opts: {
         <h2 class="profile-h2">Reliability</h2>
       </div>
       <table class="drawer-table profile-table">
-        <tr><th>Years with monitor working under 90% ${explainBtn("edm_fault_reason")}</th><td>${lowUptimeYears.length ? lowUptimeYears.join(", ") : ea.length ? "None" : "&mdash;"}${props.frt ? ` <span class="muted-inline">(latest reason: ${escapeHtml(props.frt)})</span>` : ""}</td></tr>
+        <tr><th>Years with monitor working under 90% ${explainBtn("edm_fault_reason")}</th><td>${lowUptimeYears.length ? lowUptimeYears.join(", ") : workingKnown ? "None" : "&mdash;"}${reportsEvents ? ` <span class="muted-inline">Scottish Water reports days with data instead</span>` : ""}${props.frt ? ` <span class="muted-inline">(latest reason: ${escapeHtml(props.frt)})</span>` : ""}</td></tr>
         <tr><th>Offline periods recorded ${explainBtn("potential_pollution_hours")}</th><td>${offlinePeriods.length.toLocaleString()}${offlinePeriods.length ? ` <span class="muted-inline">(${offlinePeriods.filter((o) => o[3] === 1).length} straight after a discharge)</span>` : ""}${!ledger.sufficient ? ` <span class="muted-inline">${escapeHtml(ledger.reason)}</span>` : ""}</td></tr>
         <tr><th>Monitor installed ${explainBtn("edm_vintage")}</th><td>${props.cl ? `${escapeHtml(props.cl)}${props.cc && VINTAGE_COHORT_LABELS[props.cc] ? ` <span class="muted-inline">(${escapeHtml(VINTAGE_COHORT_LABELS[props.cc])})</span>` : ""}` : "&mdash;"}</td></tr>
         <tr><th>Sensor hardware ${explainBtn("sensor_hardware_eir")}</th><td>${sensorLabel ? escapeHtml(sensorLabel) : `<span class="muted-inline">Undisclosed (EIR required)</span>`}</td></tr>
@@ -306,10 +322,10 @@ export function renderMonitorProfile(opts: {
   const chartEl = document.getElementById("profile-annual-chart");
   if (chartEl && ea.length) {
     mountBarChart(chartEl, {
-      data: ea.map(([y, sp, hr, pct]) => ({
+      data: ea.map(([y, sp, hr, pct, events, days]) => ({
         label: String(y),
         value: hr ?? 0,
-        readout: `${y} · ${hours(hr).replace("&mdash;", "no data")}, ${sp ?? "unknown"} counted spills, monitor working ${pct ?? "unknown"}% of the year`,
+        readout: `${y} · ${hours(hr).replace("&mdash;", "no data")}, ${countPhrase(sp, events)}, ${workingPhrase(pct, days)}`,
       })),
       color: "var(--accent)",
       label: `${props.n}: discharge hours by year`,
@@ -325,9 +341,9 @@ export function renderMonitorProfile(opts: {
       initialSort: { key: "year", dir: "desc" },
       columns: [
         { key: "year", label: "Year", sortValue: (r) => r[0], render: (r) => String(r[0]) },
-        { key: "spills", label: "Counted spills", align: "right", explainKey: "spills_12_24h", sortValue: (r) => r[1] ?? -1, render: (r) => (r[1] ?? "&mdash;").toLocaleString() },
+        { key: "spills", label: reportsEvents ? "Reported events" : "Counted spills", align: "right", explainKey: reportsEvents ? "scottish_events" : "spills_12_24h", sortValue: (r) => (reportsEvents ? r[4] : r[1]) ?? -1, render: (r) => ((reportsEvents ? r[4] : r[1]) ?? "&mdash;").toLocaleString() },
         { key: "hours", label: "Hours", align: "right", sortValue: (r) => r[2] ?? -1, render: (r) => hours(r[2]) },
-        { key: "edm", label: "Monitor working (%)", align: "right", sortValue: (r) => r[3] ?? -1, render: (r) => (r[3] === null ? "&mdash;" : `${r[3]}%`) },
+        { key: "edm", label: reportsEvents ? "Days with data" : "Monitor working (%)", align: "right", sortValue: (r) => (reportsEvents ? r[5] : r[3]) ?? -1, render: (r) => (reportsEvents ? `${r[5] ?? "&mdash;"}` : r[3] === null ? "&mdash;" : `${r[3]}%`) },
         { key: "rain", label: "UK rainfall (% of average)", align: "right", sortValue: (r) => ukRainDiff(rainfall, r[0]) ?? -100, render: (r) => rainPct(rainfall, r[0]) },
       ],
     });
@@ -346,7 +362,7 @@ export function renderMonitorProfile(opts: {
       limitNoun: "discharges",
       columns: [
         { key: "start", label: "Started (UK)", sortValue: (r) => r[0] ?? "", render: (r) => escapeHtml(formatUkDateTime(r[0])) },
-        { key: "end", label: "Stopped (UK)", sortValue: (r) => r[1] ?? "", render: (r) => (r[1] ? escapeHtml(formatUkDateTime(r[1])) : "Ongoing at latest poll") },
+        { key: "end", label: "Stopped (UK)", sortValue: (r) => r[1] ?? "", render: (r) => (r[1] ? escapeHtml(formatUkDateTime(r[1])) : props.lo ? "Ongoing when last listed" : "Ongoing at latest poll") },
         { key: "dur", label: "Duration", align: "right", sortValue: (r) => r[2] ?? -1, render: (r) => minutesAsHours(r[2]) },
         { key: "wc", label: "Weather", explainKey: "weather_attribution", sortValue: (r) => r[3] ?? "", render: (r) => (r[3] ? escapeHtml(WEATHER_LABELS[r[3]] ?? r[3]) : "&mdash;") },
       ],
@@ -450,10 +466,13 @@ export function renderCompanyProfile(opts: {
     return hits && hits.length === 1 ? hits[0] : undefined;
   };
 
-  const tone = row.discharging > 0 ? "discharging" : row.recent_48h > 0 ? "recent_48h" : "not_discharging";
+  const noData = row.offline === row.total;
+  const missing = row.not_in_latest_poll ?? 0;
+  const tone = row.discharging > 0 ? "discharging" : row.recent_48h > 0 ? "recent_48h" : noData ? "offline" : "not_discharging";
   const nowParts = [
     row.recent_48h > 0 ? `${row.recent_48h.toLocaleString()} more stopped in the last 48 h.` : "",
-    row.offline > 0 ? `${row.offline.toLocaleString()} offline (${((row.offline / row.total) * 100).toFixed(1)}%), status unknown.` : "",
+    row.offline > 0 ? `${row.offline.toLocaleString()} offline / no data (${((row.offline / row.total) * 100).toFixed(1)}%), status unknown.` : "",
+    missing > 0 ? `${missing.toLocaleString()} of these ${missing === 1 ? "was" : "were"} missing from the latest poll.` : "",
     "Not discharging does not mean the water is safe.",
   ].filter(Boolean);
 
@@ -476,7 +495,7 @@ export function renderCompanyProfile(opts: {
         </div>
       </div>
       <section class="drawer-now drawer-now-${tone} place-now" aria-label="Right now">
-        <p class="drawer-now-lead">${row.discharging.toLocaleString()} of ${row.total.toLocaleString()} monitors discharging</p>
+        <p class="drawer-now-lead">${noData ? `No data from any of its ${row.total.toLocaleString()} monitors` : `${row.discharging.toLocaleString()} of ${row.total.toLocaleString()} monitors discharging`}</p>
         <p class="drawer-now-sub">${escapeHtml(nowParts.join(" "))}
           ${observedIso ? `<span class="place-now-when">${tierTag("Observed")} At the latest observation, ${escapeHtml(formatUkDateTime(observedIso))} (${escapeHtml(formatRelativeAge(observedIso))}).</span>` : ""}
         </p>
@@ -508,9 +527,9 @@ export function renderCompanyProfile(opts: {
     <div class="table-card">
       <div class="card-head"><h2 class="profile-h2">Reliability</h2></div>
       <table class="drawer-table profile-table">
-        <tr><th>Offline now</th><td>${row.offline.toLocaleString()} of ${row.total.toLocaleString()} monitors</td></tr>
+        <tr><th>Offline / no data now ${explainBtn("status_offline")}</th><td>${row.offline.toLocaleString()} of ${row.total.toLocaleString()} monitors${missing > 0 ? ` <span class="muted-inline">(${missing.toLocaleString()} missing from the latest poll)</span>` : ""}</td></tr>
         <tr><th>Offline after a spill ${explainBtn("potential_pollution_hours")}</th><td>${ledger.sufficient ? hours(row.potential_pollution_hours ?? 0) : `<span class="muted-inline">Not enough data yet. ${escapeHtml(ledger.reason)}</span>`}</td></tr>
-        <tr><th>Average time monitors were working, ${latest?.year ?? "latest year"}</th><td>${latest?.mean_edm_pct !== null && latest?.mean_edm_pct !== undefined ? `${latest.mean_edm_pct}%` : "&mdash;"} ${tierTag("Reported")}</td></tr>
+        <tr><th>${latest?.event_assets ? "Average days with data" : "Average time monitors were working"}, ${latest?.year ?? "latest year"} ${explainBtn(latest?.event_assets ? "scottish_events" : "edm_uptime")}</th><td>${latest?.event_assets ? latest.mean_data_days ?? "&mdash;" : latest?.mean_edm_pct !== null && latest?.mean_edm_pct !== undefined ? `${latest.mean_edm_pct}%` : "&mdash;"} ${tierTag("Reported")}</td></tr>
         <tr><th>Latest observation</th><td>${escapeHtml(formatUkDateTime(row.last_observed_utc))}</td></tr>
       </table>
     </div>
@@ -547,7 +566,7 @@ export function renderCompanyProfile(opts: {
         { key: "assets", label: "Monitors", align: "right", sortValue: (r) => r.assets, render: (r) => r.assets.toLocaleString() },
         { key: "per", label: "Hours / monitor", align: "right", sortValue: (r) => perMon(r), render: (r) => perMon(r).toFixed(1) },
         { key: "hours", label: "Total hours", align: "right", sortValue: (r) => r.total_hours, render: (r) => r.total_hours.toLocaleString() },
-        { key: "edm", label: "Monitor working (%)", align: "right", sortValue: (r) => r.mean_edm_pct ?? -1, render: (r) => (r.mean_edm_pct === null ? "&mdash;" : `${r.mean_edm_pct}%`) },
+        { key: "edm", label: latest?.event_assets ? "Average days with data" : "Monitor working (%)", align: "right", sortValue: (r) => (latest?.event_assets ? r.mean_data_days : r.mean_edm_pct) ?? -1, render: (r) => (latest?.event_assets ? `${r.mean_data_days ?? "&mdash;"}` : r.mean_edm_pct === null ? "&mdash;" : `${r.mean_edm_pct}%`) },
         { key: "rain", label: "UK rainfall (% of average)", align: "right", sortValue: (r) => ukRainDiff(trends?.uk_rainfall_by_year, r.year) ?? -100, render: (r) => rainPct(trends?.uk_rainfall_by_year, r.year) },
       ],
     });
@@ -584,7 +603,7 @@ export function renderCompanyProfile(opts: {
       columns: [
         { key: "name", label: "Monitor", sortValue: (r) => r.site_name, render: (r) => (uidFor(r) ? `<span class="row-link">${escapeHtml(r.site_name)}</span>` : `${escapeHtml(r.site_name)} <span class="muted-inline">(not in live feed)</span>`) },
         { key: "place", label: "Constituency", sortValue: (r) => r.constituency ?? "", render: (r) => escapeHtml(r.constituency ?? "—") },
-        { key: "spills", label: "Counted spills", align: "right", sortValue: (r) => r.spills ?? -1, render: (r) => (r.spills ?? "&mdash;").toLocaleString() },
+        { key: "spills", label: latest?.event_assets ? "Reported events" : "Counted spills", align: "right", sortValue: (r) => r.spills ?? r.events ?? -1, render: (r) => (r.spills ?? r.events ?? "&mdash;").toLocaleString() },
         { key: "hours", label: "Hours", align: "right", sortValue: (r) => r.hours, render: (r) => hours(r.hours) },
       ],
     });

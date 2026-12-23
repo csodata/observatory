@@ -6,13 +6,13 @@ import json
 import re
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 from csodata.export.annual_returns import AnnualReturnIndex
 from csodata.export.constituency_names import ConstituencyResolver, senedd_2026_for
 from csodata.export.river_paths import build_river_paths, shared_river_names
-from csodata.ingest.protected_waters import load_cached_protected_waters
+from csodata.ingest.bathing_waters import OfficialWaters
+from csodata.ingest.protected_waters import split_water_names
 from csodata.storage import LakehouseStore
 
 # A river needs this many monitors to be ranked (RANK_MIN_MONITORS in web/src/entities.ts) and
@@ -32,18 +32,6 @@ def _norm_key(name: str) -> str:
     return re.sub(r"\s+", " ", name.strip().lower())
 
 
-def split_water_names(raw: object) -> list[str]:
-    """Split a "A; B; C" designated-water field into distinct names."""
-    if not raw:
-        return []
-    seen: list[str] = []
-    for part in str(raw).split(";"):
-        name = part.strip()
-        if name and name not in seen:
-            seen.append(name)
-    return seen
-
-
 def _infer_country(companies: set[str], avg_lat: float) -> str:
     if companies == {"welsh_water"}:
         return "Wales"
@@ -54,33 +42,27 @@ def _infer_country(companies: set[str], avg_lat: float) -> str:
     return "England"
 
 
+def _add_counts(year: dict[str, Any], spills: int | None, events: int | None) -> None:
+    """Total 12/24 h counts and Scottish event counts apart; None means none was reported."""
+    if spills is not None:
+        year["spills"] = (year["spills"] or 0) + int(spills)
+    if events is not None:
+        year["events"] = (year["events"] or 0) + int(events)
+
+
 def build_entity_index(
     store: LakehouseStore,
-    protected_cache_path: Path | None = None,
+    official: OfficialWaters | None = None,
     river_paths: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build aggregated, rankable summaries across 6 entity types for entity_index.json."""
     now_utc = datetime.now(UTC)
 
-    bw_class_by_key: dict[str, str] = {}
-    if protected_cache_path and protected_cache_path.exists():
-        for bw in load_cached_protected_waters(protected_cache_path):
-            nm = (bw.get("name") or "").strip()
-            cl = (bw.get("classification") or "").strip()
-            if nm and cl:
-                bw_class_by_key[_norm_key(nm)] = cl
+    if official is None:
+        official = OfficialWaters.held(store.root_dir / "cache")
 
     assets_df = store.query_df(
         """
-        WITH latest_obs AS (
-            SELECT
-                asset_uid,
-                observed_at_utc,
-                status_code,
-                latest_event_end_utc,
-                ROW_NUMBER() OVER (PARTITION BY asset_uid ORDER BY observed_at_utc DESC) AS rn
-            FROM monitor_observations
-        )
         SELECT
             a.asset_uid,
             a.company,
@@ -97,12 +79,13 @@ def build_entity_index(
             a.ea_latest_spills,
             a.ea_latest_hours,
             a.ea_latest_edm_pct,
+            a.ea_latest_events,
             s.river_name AS snap_river_name,
             o.observed_at_utc,
             o.status_code,
             o.latest_event_end_utc
         FROM assets a
-        LEFT JOIN latest_obs o ON a.asset_uid = o.asset_uid AND o.rn = 1
+        LEFT JOIN latest_status o ON a.asset_uid = o.asset_uid
         LEFT JOIN asset_river_snap s ON a.asset_uid = s.asset_uid
         WHERE a.asset_uid NOT LIKE 'southern_water_legacy:%'
           AND a.lat IS NOT NULL AND a.lon IS NOT NULL
@@ -113,7 +96,8 @@ def build_entity_index(
     returns_index = AnnualReturnIndex(
         store.query_df(
             """
-            SELECT unique_id, permit_ref, annual_return_year, counted_spills_12_24hr, total_duration_hrs
+            SELECT unique_id, permit_ref, annual_return_year, counted_spills_12_24hr, total_duration_hrs,
+                   overflow_events
             FROM ea_annual_returns
             WHERE annual_return_year >= 2021
             """
@@ -147,6 +131,7 @@ def build_entity_index(
                 "offline": 0,
                 "low_reporting_lt50": 0,
                 "zero_reporting": 0,
+                "working_known": 0,
                 "companies": set(),
                 "rivers": set(),
                 "min_lon": float("inf"),
@@ -154,7 +139,7 @@ def build_entity_index(
                 "max_lon": float("-inf"),
                 "max_lat": float("-inf"),
                 "sum_lat": 0.0,
-                "years": defaultdict(lambda: {"assets": 0, "spills": 0, "hours": 0.0}),
+                "years": defaultdict(lambda: {"assets": 0, "spills": None, "events": None, "hours": 0.0}),
                 "sample_uids": [],
                 "country": country,
                 "current_boundary": current_boundary,
@@ -162,12 +147,14 @@ def build_entity_index(
             buckets[key] = b
         elif b["name"].isupper() and not disp.isupper():
             b["name"] = disp
+        b["country"] = b["country"] or country
 
         b["assets"] += 1
         if st_key:
             b[st_key] += 1
         edm_pct = row.get("ea_latest_edm_pct")
         if edm_pct is not None:
+            b["working_known"] += 1
             if float(edm_pct) <= 0.0:
                 b["zero_reporting"] += 1
             elif float(edm_pct) < 50.0:
@@ -192,13 +179,13 @@ def build_entity_index(
             for r in yr_rows:
                 yobj = b["years"][int(r["annual_return_year"])]
                 yobj["assets"] += 1
-                yobj["spills"] += int(r["counted_spills_12_24hr"] or 0)
+                _add_counts(yobj, r["counted_spills_12_24hr"], r["overflow_events"])
                 yobj["hours"] += float(r["total_duration_hrs"] or 0.0)
         elif row.get("ea_latest_year"):
             yr = int(row["ea_latest_year"])
             yobj = b["years"][yr]
             yobj["assets"] += 1
-            yobj["spills"] += int(row["ea_latest_spills"] or 0)
+            _add_counts(yobj, row["ea_latest_spills"], row["ea_latest_events"])
             yobj["hours"] += float(row["ea_latest_hours"] or 0.0)
 
     asset_rows = assets_df.to_dicts()
@@ -226,8 +213,10 @@ def build_entity_index(
                 st_key = "recent_48h"
 
         senedd: str | None = None
+        nation: str | None = None
         if row.get("constituency"):
             co_name, co_country, co_current = resolver.resolve(str(row["constituency"]))
+            nation = co_country
             _add_to_bucket("constituency", co_name, row, st_key, co_country, co_current)
             # Senedd constituencies since May 2026 are pairs of Westminster seats.
             if co_current and co_country == "Wales":
@@ -238,9 +227,10 @@ def build_entity_index(
             _add_to_bucket("senedd", senedd, row, st_key, "Wales", True)
         # Some records name several waters in one field ("A; B"). Each water is
         # its own place, so count the monitor towards each of them.
-        for kind, field in (("beach", "bathing_water_name"), ("shellfish", "shellfish_water_name")):
-            for name in split_water_names(row.get(field)):
-                _add_to_bucket(kind, name, row, st_key)
+        for name in official.split(row.get("bathing_water_name")):
+            _add_to_bucket("beach", name, row, st_key, nation)
+        for name in split_water_names(row.get("shellfish_water_name")):
+            _add_to_bucket("shellfish", name, row, st_key)
         if row.get("snap_river_name"):
             _add_to_bucket("river", str(row["snap_river_name"]), row, st_key)
         raw_aonb = row.get("aonb_names_json")
@@ -270,6 +260,7 @@ def build_entity_index(
 
     for (kind, nk), b in buckets.items():
         avg_lat = b["sum_lat"] / max(1, b["assets"])
+        listed = (official.find(b["name"]) if kind == "beach" else None) or {}
         years_out = []
         for yr in sorted(b["years"]):
             y = b["years"][yr]
@@ -279,6 +270,7 @@ def build_entity_index(
                     "year": yr,
                     "assets": y["assets"],
                     "spills": y["spills"],
+                    "events": y["events"],
                     "hours": round(y["hours"], 1),
                     "hours_per_monitor": round(y["hours"] / n_a, 1),
                 }
@@ -288,16 +280,21 @@ def build_entity_index(
             "slug": slugify_entity(b["name"]),
             "kind": kind,
             "name": b["name"],
-            "country": b["country"] or _infer_country(b["companies"], avg_lat),
+            # The company is the last resort: Welsh Water also serves Chester, in England.
+            "country": listed.get("country")
+            or b["country"]
+            or _infer_country(b["companies"], avg_lat),
             "assets": b["assets"],
             "discharging": b["discharging"],
             "recent_48h": b["recent_48h"],
             "offline": b["offline"],
             "low_reporting_lt50": b["low_reporting_lt50"],
             "zero_reporting": b["zero_reporting"],
+            "working_known": b["working_known"],
             "latest_year": latest["year"] if latest else None,
             "latest_hours": latest["hours"] if latest else 0.0,
-            "latest_spills": latest["spills"] if latest else 0,
+            "latest_spills": latest["spills"] if latest else None,
+            "latest_events": latest["events"] if latest else None,
             "latest_hours_per_monitor": latest["hours_per_monitor"] if latest else 0.0,
             "years": years_out,
             "bbox": [
@@ -310,8 +307,12 @@ def build_entity_index(
         }
         if b["current_boundary"] is False:
             entry["boundary"] = "pre-2024"
-        if kind == "beach" and nk in bw_class_by_key:
-            entry["classification"] = bw_class_by_key[nk]
+        if listed.get("classification"):
+            entry["classification"] = listed["classification"]
+        if other_names := official.other_names(listed):
+            entry["other_names"] = list(other_names)
+        if kind == "beach" and official.is_unlisted(b["name"]):
+            entry["designated"] = False
         if kind == "river" and nk in shared_names:
             entry["separate_rivers"] = shared_names[nk]
         if b["rivers"] and kind != "river":

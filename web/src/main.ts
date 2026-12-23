@@ -1,3 +1,4 @@
+import { countCell, countPhrase, workingCell, workingPhrase } from "./annualCounts";
 import "./style.css";
 import {
   mountBarChart,
@@ -84,6 +85,13 @@ import {
 } from "./search";
 import { loadRainRadar, type RainRadar } from "./rainRadar";
 import { renderSortableTable } from "./table";
+import {
+  loadEarlierHours,
+  longOptionLabel,
+  spanLabel,
+  timelineHours,
+  type EarlierHours,
+} from "./timelineRange";
 import { initTheme, onThemeChange, resolveTheme } from "./theme";
 import { ensureUpstreamIndex, upstreamOfMonitor, type UpstreamIndex } from "./upstream";
 import type {
@@ -95,6 +103,7 @@ import type {
   CompanySummary,
   DisplayState,
   EATrends,
+  ReportedCountTotals,
   EntityIndexBundle,
   EntityKind,
   EntitySummary,
@@ -514,8 +523,8 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
   const eaBlock =
     props.ey !== undefined && props.ey !== null
       ? `<tr>
-          <th>${reg} ${escapeHtml(props.ey)} Return ${explainBtn("spills_12_24h")}</th>
-          <td>${props.es !== null && props.es !== undefined ? escapeHtml(props.es.toLocaleString()) : "&mdash;"} spills (${props.eh ?? "&mdash;"} hrs, ${props.eu ?? "&mdash;"}% uptime)</td>
+          <th>${reg} ${escapeHtml(props.ey)} Return ${explainBtn(props.ee !== null && props.ee !== undefined ? "scottish_events" : "spills_12_24h")}</th>
+          <td>${escapeHtml(countPhrase(props.es, props.ee))}, ${props.eh ?? "&mdash;"} h, ${escapeHtml(workingPhrase(props.eu, props.ed))}</td>
         </tr>`
       : "";
 
@@ -546,10 +555,10 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
       ? `<tr><th>Leads to bathing or shellfish water ${explainBtn("leads_to_water")}</th><td>${escapeHtml(props.dbw)}${leadsToNote(props.dmk) ? ` <span class="muted-inline">(${leadsToNote(props.dmk)})</span>` : ""}</td></tr>`
       : "",
     props.bw
-      ? `<tr><th>Bathing water</th><td><button type="button" class="popover-link drawer-entity-link" data-ekind="beach" data-ename="${escapeHtml(props.bw)}">${escapeHtml(props.bw)}</button></td></tr>`
+      ? `<tr><th>Bathing water</th><td>${waterLinks("beach", props.bw)}</td></tr>`
       : "",
     props.sf
-      ? `<tr><th>Shellfish water</th><td><button type="button" class="popover-link drawer-entity-link" data-ekind="shellfish" data-ename="${escapeHtml(props.sf)}">${escapeHtml(props.sf)}</button></td></tr>`
+      ? `<tr><th>Shellfish water</th><td>${waterLinks("shellfish", props.sf)}</td></tr>`
       : "",
   ].join("");
 
@@ -759,11 +768,11 @@ function renderDrawer(props: OutfallProps, overlapping?: OutfallProps[]): void {
       const eaHtml = eaRows.length
         ? `<h4 style="margin:0.2rem 0 0.35rem">Annual returns ${tierTag("Reported")} ${explainBtn("outfall_history_ledger")}</h4>
            <table class="mini-table">
-             <thead><tr><th>Year</th><th class="num">Spills</th><th class="num">Hours</th><th class="num">Uptime</th></tr></thead>
+             <thead><tr><th>Year</th><th class="num">Spills</th><th class="num">Hours</th><th class="num">Working</th></tr></thead>
              <tbody>${eaRows
                .map(
-                 ([yr, sp, hr, up]) =>
-                   `<tr><td>${yr}</td><td class="num">${sp !== null ? sp.toLocaleString() : "&mdash;"}</td><td class="num">${hr !== null ? hr.toLocaleString() : "&mdash;"}</td><td class="num">${up !== null ? `${up.toFixed(1)}%` : "&mdash;"}</td></tr>`
+                 ([yr, sp, hr, up, events, days]) =>
+                   `<tr><td>${yr}</td><td class="num">${escapeHtml(countCell(sp, events))}</td><td class="num">${hr !== null ? hr.toLocaleString() : "&mdash;"}</td><td class="num">${escapeHtml(workingCell(up, days))}</td></tr>`
                )
                .join("")}</tbody>
            </table>`
@@ -903,7 +912,8 @@ function renderReachDrawer(props: RiverReachProps): void {
   const tl = loadedTimeline;
   const feat = loadedRivers?.features.find((f) => f.properties.lid === props.lid);
   const fid = feat?.id;
-  let seriesHtml = `<p class="muted-inline" style="margin:0.4rem 0">In the model, too little from the last 72 h passes this stretch to draw a chart. That does not mean the water is clean.</p>`;
+  const span = `last ${spanLabel(timelineHours(tl?.timestamps ?? []))}`;
+  let seriesHtml = `<p class="muted-inline" style="margin:0.4rem 0">In the model, too little from the ${span} passes this stretch to draw a chart. That does not mean the water is clean.</p>`;
 
   if (tl && fid !== undefined) {
     const nFrames = tl.timestamps.length;
@@ -923,10 +933,10 @@ function renderReachDrawer(props: RiverReachProps): void {
     if (maxV > 0) {
       const [title, yUnit] =
         currentTracerMode === "spill_count"
-          ? ["Upstream discharges passing, last 72 h", "Discharges at once"]
+          ? [`Upstream discharges passing, ${span}`, "Discharges at once"]
           : currentTracerMode === "bacteria"
-            ? ["E. coli passing, last 72 h", "Relative E. coli index (no physical unit)"]
-            : ["Load passing, last 72 h", "Relative CSO-hour index (no physical unit)"];
+            ? [`E. coli passing, ${span}`, "Relative E. coli index (no physical unit)"]
+            : [`Load passing, ${span}`, "Relative CSO-hour index (no physical unit)"];
       seriesHtml = renderModelSeriesSvg({
         timestamps: tl.timestamps,
         values: vals,
@@ -965,14 +975,14 @@ function renderReachDrawer(props: RiverReachProps): void {
     </div>
     <table class="drawer-table">
       ${props.dbw ? `<tr><th>Leads to bathing or shellfish water ${explainBtn("leads_to_water")}</th><td>${escapeHtml(props.dbw)}${leadsToNote(props.dmk) ? ` <span class="muted-inline">(${leadsToNote(props.dmk)})</span>` : ""}</td></tr>` : ""}
-      <tr><th>Upstream spills, 2025</th><td>${escapeHtml((props.as ?? 0).toLocaleString())} (${escapeHtml((props.ah ?? 0).toLocaleString())} h) ${tierTag("Reported")}</td></tr>
+      <tr><th>Upstream spills, 2025</th><td>${escapeHtml(countPhrase(props.as || !props.ae ? props.as ?? 0 : null, props.ae || null))} (${escapeHtml((props.ah ?? 0).toLocaleString())} h) ${tierTag("Reported")}</td></tr>
       <tr><th>Monitored overflows upstream</th><td>${escapeHtml((props.ao ?? 0).toLocaleString())} ${tierTag("Derived")}</td></tr>
       <tr><th>Highest load, last 72 h ${explainBtn("river_transport_model")}</th><td>${props.pkp.toFixed(2)} on a relative index${props.ms > 0 ? `, with up to ${props.ms} ${props.ms === 1 ? "discharge" : "discharges"} at once` : ""} ${tierTag("Modelled")}</td></tr>
     </table>
     <div style="margin:0.65rem 0">${seriesHtml}</div>
     <div class="table-scroll" style="max-height:170px;overflow-y:auto">
       <table class="mini-table">
-        <thead><tr><th>Upstream overflow</th><th class="num">Travel time (h)</th><th class="num">Share of load (%)</th></tr></thead>
+        <thead><tr><th>Upstream overflow</th><th class="num">Travel time (h)</th><th class="num">Share of load, last 72 h (%)</th></tr></thead>
         <tbody>${contribRows}</tbody>
       </table>
     </div>
@@ -997,6 +1007,15 @@ function renderReachDrawer(props: RiverReachProps): void {
   scheduleUrlSync(true);
 }
 
+/** One link for each water in a field that can list several ("A; B"). */
+function waterLinks(kind: EntityKind, names: string): string {
+  return names
+    .split(";")
+    .map((n) => escapeHtml(n.trim()))
+    .map((n) => `<button type="button" class="popover-link drawer-entity-link" data-ekind="${kind}" data-ename="${n}">${n}</button>`)
+    .join("; ");
+}
+
 function renderProtectedWaterDrawer(props: ProtectedWaterProps): void {
   const drawer = document.getElementById("drawer")!;
   selectedOutfallUid = null;
@@ -1007,7 +1026,21 @@ function renderProtectedWaterDrawer(props: ProtectedWaterProps): void {
   drawer.classList.remove("is-expanded");
   mapInstance?.keepPointAboveInset(null, 0);
 
-  const kindLabel = props.kind === "bathing" ? "Designated bathing water" : "Shellfish water";
+  // The export writes "Designated" or "Not designated" for a bathing water that has no grade.
+  const undesignated = props.classification === "Not designated";
+  const kindLabel =
+    props.kind !== "bathing"
+      ? "Shellfish water"
+      : undesignated
+        ? "Bathing water, not designated"
+        : "Designated bathing water";
+  const hasGrade = props.kind === "bathing" && !undesignated && props.classification !== "Designated";
+  const gradeHtml = hasGrade
+    ? `${escapeHtml(props.classification)} <span class="muted-inline">(annual regulatory grade)</span>`
+    : `— <span class="muted-inline">(${undesignated ? "not on the official list for England or Wales" : "no grade in the source"})</span>`;
+  // With no linked monitor nothing is measured here, so no row may read 0.
+  const linked = Number(props.outfalls);
+  const count = (n: number) => (linked ? Number(n).toLocaleString() : "—");
   drawer.innerHTML = `
     <div class="drawer-head">
       ${tierTag("Reported")}
@@ -1019,14 +1052,15 @@ function renderProtectedWaterDrawer(props: ProtectedWaterProps): void {
       <button type="button" class="btn-ghost btn-sm" id="pw-filter-map">Filter map to this site</button>
     </div>
     <table class="drawer-table">
-      <tr><th>Classification</th><td>${escapeHtml(props.classification)} <span class="muted-inline">(annual regulatory grade)</span></td></tr>
-      <tr><th>Linked monitors</th><td>${Number(props.outfalls).toLocaleString()} outfalls</td></tr>
-      <tr><th>Discharging now</th><td>${Number(props.discharging).toLocaleString()}</td></tr>
-      <tr><th>Recent (&le;48 h)</th><td>${Number(props.recent_48h).toLocaleString()}</td></tr>
-      <tr><th>Offline / no data</th><td>${Number(props.offline).toLocaleString()}</td></tr>
-      <tr><th>2025 annual return</th><td>${Number(props.spills_2025).toLocaleString()} spills (${Number(props.hours_2025).toLocaleString()} h)</td></tr>
+      <tr><th>Classification</th><td>${gradeHtml}</td></tr>
+      <tr><th>Linked monitors</th><td>${linked ? `${linked.toLocaleString()} outfalls` : "None"}</td></tr>
+      <tr><th>Discharging now</th><td>${count(props.discharging)}</td></tr>
+      <tr><th>Recent (&le;48 h)</th><td>${count(props.recent_48h)}</td></tr>
+      <tr><th>Offline / no data</th><td>${count(props.offline)}</td></tr>
+      <tr><th>2025 annual return</th><td>${linked ? `${escapeHtml(countPhrase(props.spills_2025, props.events_2025))} (${count(props.hours_2025)} h)` : "—"}</td></tr>
       <tr><th>Source</th><td>${escapeHtml(props.source)}</td></tr>
     </table>
+    ${linked ? "" : `<p class="footnote" style="margin-top:0.65rem">No monitor is linked to this water. That does not show that no overflow affects it.</p>`}
     <p class="footnote" style="margin-top:0.65rem">
       Annual bathing water classifications reflect multi-year regulatory samples and never indicate current bacterial levels or whether water is safe to enter.
     </p>
@@ -1372,7 +1406,7 @@ function renderForensicsTab(
       <div class="table-card">
         <div class="card-head">
           <h2>ML Sensor-Health Scorecard (${escapeHtml(titleCo)})</h2>
-          <span class="scope-badge">Pilot Scope: ${escapeHtml(titleCo)} &middot; ${anomaly.assets_modeled.toLocaleString()} assets &middot; ${anomaly.days}-day temporal split</span>
+          <span class="scope-badge">Pilot Scope: ${escapeHtml(titleCo)} &middot; ${anomaly.assets_modeled.toLocaleString()} assets &middot; ${anomaly.days}-day temporal split${anomaly.trained_at_utc ? ` &middot; trained ${formatUkDateTime(anomaly.trained_at_utc)}` : ""}</span>
         </div>
         <div class="kpi-strip">
           <div class="kpi">
@@ -1510,9 +1544,9 @@ function renderForensicsTab(
             <div class="kpi-value">${hw.faulted_latest_assets.toLocaleString()} (${faultedPct}%)</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">Non-Telemetry Loggers (All Yrs) ${explainBtn("edm_fault_reason")}</div>
+            <div class="kpi-label">Non-telemetry loggers, all years ${explainBtn("edm_fault_reason")}</div>
             <div class="kpi-value">${hw.non_telemetry_logger_all_years.toLocaleString()}</div>
-            <div class="kpi-sub">distinct EA assets flagged</div>
+            <div class="kpi-sub">annual-return records since 2021; a monitor can appear in several years</div>
           </div>
           <div class="kpi">
             <div class="kpi-label">EIR Sensor Hardware Disclosed ${explainBtn("sensor_hardware_eir")}</div>
@@ -1976,17 +2010,15 @@ function renderCoastalStudy(
   let mode: CoastalMode = initial.mode;
 
   const bwq = data.solent_bwq_linkage;
-  const hasBwq = bwq.total_samples_2021_2023 > 0;
   const ge2Sub =
     data.non_impacting_ge_2_cycle_hours !== null && data.non_impacting_ge_2_cycle_hours !== undefined
       ? `${Math.round(data.non_impacting_ge_2_cycle_hours).toLocaleString()} hrs total`
       : "Each &ge;24.8 hrs duration";
 
-  const bwqValueHtml = hasBwq
-    ? `<div class="kpi-value">${bwq.post_spill_median_ecoli ?? "&mdash;"} vs ${bwq.baseline_median_ecoli ?? "&mdash;"} <span class="kpi-unit">cfu/100ml</span></div>
-       <div class="kpi-sub">n = ${bwq.post_spill_48h_samples} post-spill / ${bwq.baseline_samples} baseline</div>`
-    : `<div class="kpi-value kpi-muted">No EA samples cached</div>
-       <div class="kpi-sub">n = 0 samples (2021&ndash;2023)</div>`;
+  const bwqHintHtml =
+    bwq.total_samples_2021_2023 > 0
+      ? `${tierTag("Derived")} Median count, cfu/100 ml. ${bwq.total_samples_2021_2023.toLocaleString()} Environment Agency samples at ${bwq.waters} bathing waters from Felpham to Sandown, May to September, 2021&ndash;2023. Rain washes in bacteria from other sources too, so this does not show that discharges caused the difference. A low count does not show that the water was safe.`
+      : `<strong>No bathing water samples in this build.</strong> The comparison of Environment Agency samples from 2021&ndash;2023 is missing because their file could not be used. This says nothing about water quality.`;
 
   root.innerHTML = `
     <div class="card-head" style="margin-bottom:0.75rem">
@@ -2015,10 +2047,6 @@ function renderCoastalStudy(
         <div class="kpi-value">${data.non_impacting_ge_2_tidal_cycles.toLocaleString()} events</div>
         <div class="kpi-sub">${ge2Sub}</div>
       </div>
-      <div class="kpi">
-        <div class="kpi-label">Solent E. coli (&le;48h vs Base) ${explainBtn("solent_bwq")}</div>
-        ${bwqValueHtml}
-      </div>
     </div>
 
     <div class="chart-card">
@@ -2031,6 +2059,12 @@ function renderCoastalStudy(
         </div>
       </div>
       <div id="coastal-diurnal-box"></div>
+    </div>
+
+    <div class="table-card" id="coastal-samples">
+      <h2>Bacteria in bathing water samples after a discharge ${explainBtn("solent_bwq")}</h2>
+      <p class="card-hint">${bwqHintHtml}</p>
+      <div id="coastal-samples-table"></div>
     </div>
 
     <div class="table-card">
@@ -2095,6 +2129,36 @@ function renderCoastalStudy(
     syncCoastalPills();
     draw();
   };
+
+  if (bwq.total_samples_2021_2023 > 0) {
+    const count = (value: number | null, isLimit: boolean) =>
+      value === null ? "&mdash;" : `${isLimit ? "&lt;" : ""}${value.toLocaleString()}`;
+    renderSortableTable(document.getElementById("coastal-samples-table")!, {
+      rows: [
+        {
+          when: "During a recorded discharge, or up to 48 h after",
+          n: bwq.post_spill_48h_samples,
+          ecoli: count(bwq.post_spill_median_ecoli, bwq.post_spill_median_ecoli_is_limit),
+          enterococci: count(bwq.post_spill_median_enterococci, bwq.post_spill_median_enterococci_is_limit),
+        },
+        {
+          when: "No recorded discharge in the 48 h before",
+          n: bwq.baseline_samples,
+          ecoli: count(bwq.baseline_median_ecoli, bwq.baseline_median_ecoli_is_limit),
+          enterococci: count(bwq.baseline_median_enterococci, bwq.baseline_median_enterococci_is_limit),
+        },
+      ],
+      columns: [
+        {
+          key: "when",
+          label: "Sample taken",
+          render: (r) => `${r.when} <span class="muted-inline">(${r.n.toLocaleString()} samples)</span>`,
+        },
+        { key: "ecoli", label: "E. coli", align: "right", render: (r) => r.ecoli },
+        { key: "enterococci", label: "Enterococci", align: "right", render: (r) => r.enterococci },
+      ],
+    });
+  }
 
   renderSortableTable(document.getElementById("coastal-sectors-table")!, {
     rows: data.sectors,
@@ -2182,6 +2246,7 @@ function renderEATrends(
             England EA (2021&ndash;2025), Scotland SEPA (2021&ndash;2025), Wales NRW (2023&ndash;2025).
             ${explainBtn("coverage_shift_2023")}
           </p>
+          <p class="footnote" style="margin:0.25rem 0 0" id="trend-count-note"></p>
         </div>
         <div class="trends-controls">
           <select id="trend-company-select" aria-label="Select water company for 5-year trend">
@@ -2194,7 +2259,7 @@ function renderEATrends(
           </div>
           <div class="segmented" id="trend-metric-pills" role="radiogroup" aria-label="Metric">
             <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-tmetric="hours">Spill Hours</button>
-            <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tmetric="spills">12/24h Spills</button>
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" data-tmetric="spills">Spill counts</button>
           </div>
         </div>
       </div>
@@ -2260,52 +2325,71 @@ function renderEATrends(
 
     const isHours = selectedMetric === "hours";
     const isPerMon = selectedNorm === "per_monitor";
+    // Scottish Water reports events, not 12/24 h counts. Its own view shows them under their own
+    // name. The UK view leaves them out of the counts and says so.
+    const showsEvents = rows.length > 0 && rows.every((r) => r.spill_assets === 0 && r.event_assets > 0);
+    const countOf = (r: ReportedCountTotals) => (showsEvents ? r.total_events : r.total_spills);
+    const countAssets = (r: ReportedCountTotals) => (showsEvents ? r.event_assets : r.spill_assets);
+    const countLabel = showsEvents ? "Reported events" : "12/24 h spills";
+    const countPerMonLabel = showsEvents ? "Events / monitor" : "12/24 h spills / monitor";
+    const countKey = showsEvents ? "scottish_events" : "spills_12_24h";
+    const countScope = selectedCompany === "all" ? "England and Wales" : selectedCompany;
+    const chartScope = isHours ? scopeLabel : countScope;
     const yUnit = isHours
       ? isPerMon
         ? "Hrs / Monitor"
         : "Total Hours"
       : isPerMon
-        ? "Spills / Monitor"
-        : "12/24h Spills";
+        ? countPerMonLabel
+        : countLabel;
     const metricLabel = isHours
       ? isPerMon
         ? "Hours per Monitor"
         : "Audited Spill Hours"
       : isPerMon
-        ? "12/24h Spills per Monitor"
-        : "Audited 12/24h Spills";
+        ? `${countLabel} per monitor`
+        : countLabel;
+    document.getElementById("trend-count-note")!.innerHTML = showsEvents
+      ? `Scottish Water reports the number of events, not 12/24 h counts, and days with data, not the share of the year a monitor worked. Do not compare either with England or Wales. ${explainBtn("scottish_events")}`
+      : selectedCompany === "all"
+        ? `Hours cover all three nations. Spill counts and time working cover England and Wales, because Scottish Water reports events and days with data instead. ${explainBtn("scottish_events")}`
+        : "";
 
-    // Detect major (>25%) YoY reporting asset expansion
+    // Mark the first year that monitors grew by more than 10%. Wales joining in 2023 added 15% to
+    // the UK count, and the chart has to show it.
     let breakBeforeIndex: number | undefined;
     let breakLabel: string | undefined;
     for (let i = 1; i < rows.length; i++) {
-      if (rows[i].assets > rows[i - 1].assets * 1.25) {
+      const now = isHours ? rows[i].assets : countAssets(rows[i]);
+      const before = isHours ? rows[i - 1].assets : countAssets(rows[i - 1]);
+      if (now > before * 1.1) {
         breakBeforeIndex = i;
         breakLabel = `${rows[i].year} coverage expansion (+${Math.round(
-          ((rows[i].assets - rows[i - 1].assets) / Math.max(1, rows[i - 1].assets)) * 100
+          ((now - before) / Math.max(1, before)) * 100
         )}% assets)`;
         break;
       }
     }
 
     const chartData = rows.map((r) => {
-      const raw = isHours ? r.total_hours : r.total_spills;
-      const val = isPerMon ? Number((raw / Math.max(1, r.assets)).toFixed(1)) : raw;
-      const perMon = (raw / Math.max(1, r.assets)).toFixed(1);
-      const unitStr = isHours ? "hrs" : "spills";
+      const raw = isHours ? r.total_hours : countOf(r) ?? 0;
+      const monitors = isHours ? r.assets : countAssets(r);
+      const val = isPerMon ? Number((raw / Math.max(1, monitors)).toFixed(1)) : raw;
+      const perMon = (raw / Math.max(1, monitors)).toFixed(1);
+      const unitStr = isHours ? "hrs" : showsEvents ? "events" : "spills";
       return {
         label: String(r.year),
         value: val,
-        readout: `${r.year} · ${Math.round(raw).toLocaleString()} ${unitStr} across ${r.assets.toLocaleString()} monitors (${perMon} ${unitStr}/monitor)`,
+        readout: `${r.year} · ${Math.round(raw).toLocaleString()} ${unitStr} across ${monitors.toLocaleString()} monitors (${perMon} ${unitStr}/monitor)`,
       };
     });
 
-    document.getElementById("trend-chart-heading")!.textContent = `${scopeLabel} — ${metricLabel}`;
+    document.getElementById("trend-chart-heading")!.textContent = `${chartScope} — ${metricLabel}`;
     const chartBox = document.getElementById("trend-chart-box")!;
     mountBarChart(chartBox, {
       data: chartData,
       color: "var(--accent)",
-      label: `${scopeLabel} (${metricLabel}, ${rows[0]?.year ?? 2021}–${rows[rows.length - 1]?.year ?? 2025})`,
+      label: `${chartScope} (${metricLabel}, ${rows[0]?.year ?? 2021}–${rows[rows.length - 1]?.year ?? 2025})`,
       yUnit,
       breakBeforeIndex,
       breakLabel,
@@ -2332,11 +2416,11 @@ function renderEATrends(
         },
         {
           key: "total_spills",
-          label: "12/24h Spills",
+          label: selectedCompany === "all" ? "Spills, England and Wales" : countLabel,
           align: "right",
-          explainKey: "spills_12_24h",
-          sortValue: (r) => r.total_spills,
-          render: (r) => r.total_spills.toLocaleString(),
+          explainKey: countKey,
+          sortValue: (r) => countOf(r) ?? -1,
+          render: (r) => countOf(r)?.toLocaleString() ?? "&mdash;",
         },
         {
           key: "total_hours",
@@ -2347,10 +2431,13 @@ function renderEATrends(
         },
         {
           key: "spills_per_mon",
-          label: "Spills / Monitor",
+          label: countPerMonLabel,
           align: "right",
-          sortValue: (r) => r.total_spills / Math.max(1, r.assets),
-          render: (r) => (r.total_spills / Math.max(1, r.assets)).toFixed(1),
+          sortValue: (r) => (countOf(r) ?? -1) / Math.max(1, countAssets(r)),
+          render: (r) => {
+            const count = countOf(r);
+            return count === null ? "&mdash;" : (count / Math.max(1, countAssets(r))).toFixed(1);
+          },
         },
         {
           key: "hours_per_mon",
@@ -2361,14 +2448,20 @@ function renderEATrends(
         },
         {
           key: "mean_edm_pct",
-          label: "Time monitors were working (%)",
+          label: showsEvents
+            ? "Average days with data"
+            : selectedCompany === "all"
+              ? "Working (%), England and Wales"
+              : "Time monitors were working (%)",
           align: "right",
-          explainKey: "edm_uptime",
-          sortValue: (r) => r.mean_edm_pct ?? -1,
+          explainKey: showsEvents ? "scottish_events" : "edm_uptime",
+          sortValue: (r) => (showsEvents ? r.mean_data_days : r.mean_edm_pct) ?? -1,
           render: (r) =>
-            r.mean_edm_pct !== null && r.mean_edm_pct !== undefined
-              ? `${r.mean_edm_pct}%`
-              : "&mdash;",
+            showsEvents
+              ? r.mean_data_days?.toLocaleString() ?? "&mdash;"
+              : r.mean_edm_pct !== null && r.mean_edm_pct !== undefined
+                ? `${r.mean_edm_pct}%`
+                : "&mdash;",
         },
       ],
     });
@@ -2405,10 +2498,11 @@ function renderEATrends(
         },
         {
           key: "total_spills",
-          label: "12/24h Spills",
+          label: countLabel,
           align: "right",
-          sortValue: (c) => c.total_spills,
-          render: (c) => c.total_spills.toLocaleString(),
+          explainKey: countKey,
+          sortValue: (c) => countOf(c) ?? -1,
+          render: (c) => escapeHtml(showsEvents ? c.total_events?.toLocaleString() ?? "—" : countCell(c.total_spills, c.total_events)),
         },
         {
           key: "total_hours",
@@ -2464,10 +2558,11 @@ function renderEATrends(
         },
         {
           key: "spills",
-          label: "Spills",
+          label: showsEvents ? "Reported events" : "Spills",
           align: "right",
-          sortValue: (o) => o.spills ?? -1,
-          render: (o) => (o.spills !== null && o.spills !== undefined ? o.spills.toLocaleString() : "&mdash;"),
+          explainKey: countKey,
+          sortValue: (o) => (showsEvents ? o.events : o.spills) ?? -1,
+          render: (o) => escapeHtml(showsEvents ? o.events?.toLocaleString() ?? "—" : countCell(o.spills, o.events)),
         },
         {
           key: "hours",
@@ -2873,6 +2968,7 @@ async function boot(): Promise<void> {
   let showTimelineRain = initialRoute.live.showTimelineRain;
   currentTracerMode = initialRoute.live.tracerMode;
   let cumulativeMode = initialRoute.live.cumulative;
+  let longTimeline = initialRoute.live.longTimeline;
   let clusterEnabled = initialRoute.live.clusterEnabled;
   let clusterRadius = initialRoute.live.clusterRadius;
   let clusterMaxZoom = initialRoute.live.clusterMaxZoom;
@@ -2911,6 +3007,7 @@ async function boot(): Promise<void> {
     showTimelineRain,
     tracerMode: currentTracerMode,
     cumulative: cumulativeMode,
+    longTimeline,
     timestamp: loadedTimeline
       ? currentTracerMode !== "annual_2025" && currentFrameIdx < loadedTimeline.timestamps.length - 1
         ? loadedTimeline.timestamps[currentFrameIdx]
@@ -3819,7 +3916,11 @@ async function boot(): Promise<void> {
         .getElementById("time-scrubber")
         ?.classList.toggle("is-annual", currentTracerMode === "annual_2025");
       const windowEl = document.getElementById("key-model-window");
-      if (windowEl) windowEl.textContent = currentTracerMode === "annual_2025" ? "2025, full year" : "Last 72 h";
+      if (windowEl) {
+        const hours = timelineHours(loadedTimeline?.timestamps ?? []) || 72;
+        windowEl.textContent =
+          currentTracerMode === "annual_2025" ? "2025, full year" : `Last ${spanLabel(hours)}`;
+      }
     };
 
     applyMonitorViewFn = (opts) => {
@@ -4027,11 +4128,13 @@ async function boot(): Promise<void> {
       rainNote.classList.toggle("hidden", text === "");
     };
     let rainUnavailable = false;
+    /** Rain for the hours before the latest 72, fetched when the timeline shows them. */
+    let earlierRain: "none" | "loading" | "ready" = "none";
     map.setRainStatusHandler((status) => {
       setRainNote(
         rainUnavailable
           ? "Rain radar could not be loaded"
-          : status === "loading"
+          : status === "loading" || (status === "no_radar" && longTimeline && earlierRain === "loading")
             ? "Loading rain radar"
             : status === "no_radar"
               ? "No radar data for this hour"
@@ -4050,17 +4153,26 @@ async function boot(): Promise<void> {
         setRainNote("");
         return;
       }
-      if (rainRadarRequest) return;
-      rainUnavailable = false;
-      rainRadarRequest = loadRainRadar("./data/rain_radar.bin");
-      const radar = await rainRadarRequest;
-      if (radar) {
-        map.setRainRadar(radar);
-      } else {
-        rainRadarRequest = null; // try again next time rain is switched on
-        rainUnavailable = true;
-        map.setShowTimelineRain(visible());
+      if (!rainRadarRequest) {
+        rainUnavailable = false;
+        rainRadarRequest = loadRainRadar("./data/rain_radar.bin");
+        const first = await rainRadarRequest;
+        if (first) {
+          map.setRainRadar(first);
+        } else {
+          rainRadarRequest = null; // try again next time rain is switched on
+          rainUnavailable = true;
+          map.setShowTimelineRain(visible());
+        }
       }
+      const radar = await rainRadarRequest;
+      if (!radar || !longTimeline || earlierRain !== "none") return;
+      earlierRain = "loading";
+      map.setShowTimelineRain(visible());
+      const earlier = await loadRainRadar("./data/rain_radar_earlier.bin");
+      if (earlier) radar.addHours(earlier);
+      earlierRain = earlier ? "ready" : "none";
+      map.setShowTimelineRain(visible());
     };
     syncTimelineRainFn = () => void syncTimelineRainLayer();
     document.getElementById("toggle-timeline-rain")?.addEventListener("change", () => {
@@ -4185,6 +4297,8 @@ async function boot(): Promise<void> {
     }
 
     let syncScrubberFromRoute: ((syncUrl?: boolean) => void) | null = null;
+    /** Change the hours on the timeline. Resolves once they are shown, or could not be. */
+    let setTimelineSpan: ((long: boolean, at?: string) => Promise<void>) | null = null;
 
     applyLiveRouteFn = (live) => {
       activeCompany =
@@ -4217,9 +4331,11 @@ async function boot(): Promise<void> {
       clusterRadius = live.clusterRadius;
       clusterMaxZoom = live.clusterMaxZoom;
       pendingTimelineTs = live.timestamp;
-      if (loadedTimeline) {
-        currentFrameIdx = resolveTimelineFrameIndex(loadedTimeline.timestamps, pendingTimelineTs);
+      if (setTimelineSpan) {
+        void setTimelineSpan(live.longTimeline, pendingTimelineTs);
         pendingTimelineTs = undefined;
+      } else {
+        longTimeline = live.longTimeline;
       }
 
       syncAllLiveUi();
@@ -4274,7 +4390,6 @@ async function boot(): Promise<void> {
           if (m.outlet_node_id) riverMouthById.set(m.outlet_node_id, m);
         }
         currentFrameIdx = resolveTimelineFrameIndex(timeline.timestamps, pendingTimelineTs);
-        pendingTimelineTs = undefined;
         map.setTransportData(rivers, timeline, {
           ...effectiveModelLayers(),
           tracerMode: currentTracerMode,
@@ -4304,9 +4419,11 @@ async function boot(): Promise<void> {
         const slider = document.getElementById("scrub-slider") as HTMLInputElement | null;
         const timeEl = document.getElementById("scrub-time");
         const freshnessEl = document.getElementById("scrub-freshness");
-        if (freshnessEl && timeline.timestamps.length > 0) {
-          const endIso = timeline.timestamps[timeline.timestamps.length - 1];
-          let label = `Model window to ${formatUkDateTime(endIso)} (${timeline.timestamps.length - 1} h)`;
+        const renderFreshness = () => {
+          const stamps = loadedTimeline?.timestamps ?? [];
+          if (!freshnessEl || stamps.length === 0) return;
+          const endIso = stamps[stamps.length - 1];
+          let label = `Model window to ${formatUkDateTime(endIso)} (${spanLabel(timelineHours(stamps))})`;
           // The timeline is built hourly from the polling ledger. Say so when it
           // trails the latest observation by more than its hourly rounding.
           const observedIso = loadedSummaryStats?.observed_at_utc;
@@ -4322,7 +4439,8 @@ async function boot(): Promise<void> {
           freshnessEl.title = lagging
             ? `The model timeline ends at ${formatUkDateTime(endIso)}, but the latest monitor observation is ${formatUkDateTime(observedIso)}. Model estimates do not yet include discharges after the timeline end.`
             : "";
-        }
+        };
+        renderFreshness();
         const playBtn = document.getElementById("scrub-play");
         const speedSel = document.getElementById("scrub-speed") as HTMLSelectElement | null;
         let playTimer: number | null = null;
@@ -4347,6 +4465,12 @@ async function boot(): Promise<void> {
               hour12: false,
             });
             const frag = document.createDocumentFragment();
+            // Label the hours only where they fit, and on a phone perhaps not every date.
+            const dayPx = (ticksEl.clientWidth / total) * 24;
+            if (dayPx === 0) return; // not on screen yet: the observer below draws it then
+            const crowded = dayPx < 176;
+            const dateStep = Math.ceil(56 / dayPx);
+            let midnights = 0;
             timestamps.forEach((iso, idx) => {
               const dt = new Date(iso);
               const pct = (idx / total) * 100;
@@ -4354,6 +4478,8 @@ async function boot(): Promise<void> {
               const isEdge = idx === 0 || idx === total;
               const isMajor = hh === 0;
               const isMedium = !isMajor && hh % 6 === 0;
+              if (crowded && !isMajor && !isMedium) return;
+              const dated = isMajor && midnights++ % dateStep === 0;
 
               const tick = document.createElement("span");
               tick.className = `ruler-tick ${
@@ -4362,7 +4488,7 @@ async function boot(): Promise<void> {
               tick.style.left = `${pct}%`;
               frag.appendChild(tick);
 
-              if (isMajor || isMedium || isEdge) {
+              if (crowded ? dated : isMajor || isMedium || isEdge) {
                 // Skip cramped edge label if a midnight tick is within 4 hours
                 if (isEdge && !isMajor && !isMedium) return;
                 const lbl = document.createElement("span");
@@ -4377,15 +4503,22 @@ async function boot(): Promise<void> {
             ticksEl.innerHTML = "";
             ticksEl.appendChild(frag);
           };
-          renderTimelineRuler(timeline.timestamps);
+          const rulerEl = document.getElementById("timeline-ruler-ticks");
+          if (rulerEl) {
+            new ResizeObserver(() =>
+              renderTimelineRuler((loadedTimeline ?? timeline).timestamps)
+            ).observe(rulerEl);
+          }
 
+          const stamps = () => (loadedTimeline ?? timeline).timestamps;
           const syncScrubber = (syncUrl = false, immediateUrl = false) => {
             slider.value = String(currentFrameIdx);
             const tsText =
               currentTracerMode === "annual_2025"
                 ? "2025 full year"
-                : formatUkDateTime(timeline.timestamps[currentFrameIdx]);
+                : formatUkDateTime(stamps()[currentFrameIdx]);
             timeEl.textContent = tsText;
+            slider.setAttribute("aria-valuetext", tsText);
             map.setTransportState({
               ...effectiveModelLayers(),
               tracerMode: currentTracerMode,
@@ -4426,7 +4559,7 @@ async function boot(): Promise<void> {
             playBtn.setAttribute("aria-pressed", "true");
             const ms = Number(speedSel?.value ?? 180);
             playTimer = window.setInterval(() => {
-              currentFrameIdx = (currentFrameIdx + 1) % timeline.timestamps.length;
+              currentFrameIdx = (currentFrameIdx + 1) % stamps().length;
               syncScrubber(false);
             }, ms);
           });
@@ -4451,7 +4584,7 @@ async function boot(): Promise<void> {
           });
           document.getElementById("scrub-next")?.addEventListener("click", () => {
             stopPlay(false);
-            currentFrameIdx = Math.min(timeline.timestamps.length - 1, currentFrameIdx + 1);
+            currentFrameIdx = Math.min(stamps().length - 1, currentFrameIdx + 1);
             syncScrubber(true, true);
           });
 
@@ -4469,8 +4602,87 @@ async function boot(): Promise<void> {
             syncScrubber(true, true);
           });
 
+          // Earlier hours: a second set of files, fetched the first time they are asked for.
+          const spanSel = document.getElementById("scrub-span") as HTMLSelectElement | null;
+          const latestIso = timeline.timestamps[timeline.timestamps.length - 1];
+          const earliestIso = timeline.earlier_from;
+          const longOption = spanSel?.querySelector<HTMLOptionElement>('option[value="long"]');
+          if (spanSel && longOption && earliestIso) {
+            longOption.textContent = longOptionLabel(earliestIso, latestIso);
+            spanSel.hidden = false;
+          }
+          let earlierHours: EarlierHours | null = null;
+          let earlierRequest: Promise<EarlierHours | null> | null = null;
+          let spanRequest = 0;
+
+          const showSpan = (long: boolean, at?: string): boolean => {
+            const shown = long && earlierHours ? earlierHours.timeline : timeline;
+            const idx = resolveTimelineFrameIndex(shown.timestamps, at);
+            const joined = map.setTimeline(
+              shown,
+              long,
+              { ...effectiveModelLayers(), tracerMode: currentTracerMode, cumulative: cumulativeMode, frameIdx: idx },
+              long ? earlierHours?.field : null
+            );
+            if (!joined) return false;
+            if (long && earlierHours) earlierHours.field = null; // joined once, then kept by the map
+            longTimeline = long;
+            loadedTimeline = shown;
+            currentFrameIdx = idx;
+            slider.max = String(timelineHours(shown.timestamps));
+            renderTimelineRuler(shown.timestamps);
+            renderFreshness();
+            const reach = loadedRivers?.features.find((f) => f.properties.lid === selectedReachLid);
+            if (reach) renderReachDrawer(reach.properties);
+            return true;
+          };
+
+          setTimelineSpan = async (long, at) => {
+            const request = ++spanRequest;
+            // A link can also name an hour that only the longer timeline has.
+            const older = at !== undefined && Date.parse(at) < Date.parse(timeline.timestamps[0]);
+            const want = (long || older) && Boolean(earliestIso);
+            stopPlay(false);
+            if (spanSel) spanSel.value = want ? "long" : "recent";
+            if (want && !earlierHours) {
+              if (freshnessEl) {
+                freshnessEl.textContent = timeline.earlier_mb
+                  ? `Loading earlier hours (${Math.ceil(timeline.earlier_mb)} MB)`
+                  : "Loading earlier hours";
+              }
+              earlierRequest ??= loadEarlierHours(timeline);
+              const [loaded] = await Promise.all([earlierRequest, map.plumeFieldReady()]);
+              earlierHours = loaded;
+              if (!loaded) earlierRequest = null; // try again next time they are asked for
+              if (request !== spanRequest) return; // the reader has chosen again since
+            }
+            const shown = want && earlierHours !== null && showSpan(true, at);
+            if (!shown) showSpan(false, at);
+            if (spanSel) spanSel.value = longTimeline ? "long" : "recent";
+            syncTracerUi();
+            syncScrubber(false);
+            void syncTimelineRainLayer();
+            if (want && !shown && freshnessEl) {
+              freshnessEl.textContent =
+                "Earlier hours could not be loaded. Reload the page to try again.";
+            }
+          };
+          spanSel?.addEventListener("change", () => {
+            const long = spanSel.value === "long";
+            // Keep the hour on screen when both timelines have it.
+            const at = stamps()[currentFrameIdx];
+            void setTimelineSpan?.(long, long || timeline.timestamps.includes(at) ? at : undefined).then(
+              () => scheduleUrlSync(true)
+            );
+          });
+
           syncTracerUi();
           syncScrubber(false);
+          const asked = pendingTimelineTs;
+          pendingTimelineTs = undefined;
+          if (longTimeline || asked) {
+            void setTimelineSpan(longTimeline, asked).then(() => scheduleUrlSync(true));
+          }
         }
       }
     });

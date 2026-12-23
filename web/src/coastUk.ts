@@ -3,6 +3,7 @@
 // and the UK tidal-persistence audit. No new modelling. The Solent study
 // remains as a case study (#coastal).
 
+import { countCell } from "./annualCounts";
 import { type Finding, findingsBlockHtml } from "./findings";
 import { COMPANY_LABELS, escapeHtml, formatRelativeAge, formatUkDateTime, tierTag } from "./format";
 import { renderSortableTable } from "./table";
@@ -43,7 +44,7 @@ export function renderUkCoastView(opts: {
   const withReturn = coastal.filter((f) => f.properties.ey === latestYear && f.properties.eh !== null && f.properties.eh !== undefined);
   const meanHours = withReturn.length ? withReturn.reduce((a, f) => a + (f.properties.eh ?? 0), 0) / withReturn.length : 0;
 
-  // Designated waters, from every monitor that names one (coastal or not:
+  // Bathing and shellfish waters, from every monitor linked to one (coastal or not:
   // bathing waters are also fed by rivers).
   const waters = new Map<string, WaterRow>();
   for (const f of all) {
@@ -80,7 +81,7 @@ export function renderUkCoastView(opts: {
       tier: "Observed",
     },
     {
-      text: `${bathingActive} of ${bathingTotal} designated bathing waters and ${shellfishActive} of ${shellfishTotal} shellfish waters had a directly linked monitor discharging at the latest observation.`,
+      text: `${bathingActive} of ${bathingTotal} bathing waters and ${shellfishActive} of ${shellfishTotal} shellfish waters had a directly linked monitor discharging at the latest observation.`,
       tier: "Observed",
     },
   ];
@@ -124,15 +125,15 @@ export function renderUkCoastView(opts: {
     </div>
     ${findingsBlockHtml({
       scope:
-        "Every UK monitor whose receiving water is the sea, an estuary or a tidal harbour, and every designated bathing or shellfish water named by a monitor's record. For the 2020–23 Southern Water deep dive see the Solent coastal case study.",
+        "Every UK monitor whose receiving water is the sea, an estuary or a tidal harbour, and every bathing or shellfish water linked to a monitor. For the 2020–23 Southern Water deep dive see the Solent coastal case study.",
       findings,
     })}
 
     <div class="table-card">
       <div class="card-head">
         <div>
-          <h2 class="profile-h2">Designated waters with a linked monitor discharging</h2>
-          <p class="footnote">Counts monitors whose record names the water directly; monitors upstream on rivers are not included. Not discharging does not mean the water is safe.${observed}</p>
+          <h2 class="profile-h2">Bathing and shellfish waters with a linked monitor discharging</h2>
+          <p class="footnote">Counts monitors whose records name the water, and some within 2 km of a designated bathing water whose records name none. Monitors upstream on rivers are not included. Not discharging does not mean the water is safe.${observed}</p>
         </div>
         <button type="button" class="btn-ghost btn-sm" id="coast-model-map">See the spread estimate on the map</button>
       </div>
@@ -159,7 +160,7 @@ export function renderUkCoastView(opts: {
   renderSortableTable<WaterRow>(document.getElementById("coast-waters-table")!, {
     rows: active,
     initialSort: { key: "discharging", dir: "desc" },
-    emptyMessage: "No designated water had a linked monitor discharging at the latest observation.",
+    emptyMessage: "No bathing or shellfish water had a linked monitor discharging at the latest observation.",
     onRowClick: (w) => opts.onOpenPlace(w.kind, w.name),
     rowTitle: (w) => `Open ${w.name}`,
     columns: [
@@ -196,7 +197,7 @@ export function renderUkCoastView(opts: {
       { key: "name", label: "Monitor", sortValue: (f) => f.properties.n, render: (f) => `<span class="row-link">${escapeHtml(f.properties.n)}</span>` },
       { key: "company", label: "Company", sortValue: (f) => f.properties.c, render: (f) => escapeHtml(COMPANY_LABELS[f.properties.c] ?? f.properties.c) },
       { key: "water", label: "Receiving water", sortValue: (f) => f.properties.w, render: (f) => escapeHtml(f.properties.w) },
-      { key: "spills", label: "Counted spills", align: "right", sortValue: (f) => f.properties.es ?? -1, render: (f) => (f.properties.es ?? "&mdash;").toLocaleString() },
+      { key: "spills", label: "Counted spills", align: "right", sortValue: (f) => f.properties.es ?? -1, render: (f) => escapeHtml(countCell(f.properties.es, f.properties.ee)) },
       { key: "hours", label: "Hours", align: "right", sortValue: (f) => f.properties.eh ?? -1, render: (f) => (f.properties.eh ?? 0).toLocaleString() },
     ],
   });

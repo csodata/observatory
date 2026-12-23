@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import warnings
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -58,6 +59,8 @@ class LakehouseStore:
             "ea_latest_spills INTEGER",
             "ea_latest_hours DOUBLE",
             "ea_latest_edm_pct DOUBLE",
+            "ea_latest_events INTEGER",
+            "ea_latest_data_days INTEGER",
             "wfd_waterbody_id VARCHAR",
             "wfd_waterbody_name VARCHAR",
             "hydro_receptor_class VARCHAR DEFAULT 'unknown'",
@@ -91,8 +94,12 @@ class LakehouseStore:
             "edm_commission_year INTEGER",
             "edm_commission_cohort VARCHAR",
             "edm_commission_label VARCHAR",
+            "overflow_events INTEGER",
+            "data_days INTEGER",
+            "source_dataset VARCHAR",
         ):
             self.conn.execute(f"ALTER TABLE ea_annual_returns ADD COLUMN IF NOT EXISTS {col_def};")
+        self._label_older_annual_returns()
         for col_def in (
             "travel_to_sea_h DOUBLE",
             "mouth_bw_sf_name VARCHAR",
@@ -180,6 +187,7 @@ class LakehouseStore:
                 protected_designations_json, nearest_rain_gauge_id, nearest_tide_station_id,
                 constituency, local_authority, bathing_water_name, shellfish_water_name,
                 ea_latest_year, ea_latest_spills, ea_latest_hours, ea_latest_edm_pct,
+                ea_latest_events, ea_latest_data_days,
                 wfd_waterbody_id, wfd_waterbody_name, hydro_receptor_class, hydro_routing_eligible,
                 ea_latest_edm_reason, ea_latest_edm_reason_raw, ea_fault_years,
                 edm_commission_year, edm_commission_cohort, edm_commission_label,
@@ -196,6 +204,7 @@ class LakehouseStore:
                 protected_designations_json, nearest_rain_gauge_id, nearest_tide_station_id,
                 constituency, local_authority, bathing_water_name, shellfish_water_name,
                 ea_latest_year, ea_latest_spills, ea_latest_hours, ea_latest_edm_pct,
+                ea_latest_events, ea_latest_data_days,
                 wfd_waterbody_id, wfd_waterbody_name, hydro_receptor_class, hydro_routing_eligible,
                 ea_latest_edm_reason, ea_latest_edm_reason_raw, ea_fault_years,
                 edm_commission_year, edm_commission_cohort, edm_commission_label,
@@ -230,6 +239,75 @@ class LakehouseStore:
         self.conn.unregister("_tmp_consents")
         return len(records)
 
+    def _label_older_annual_returns(self) -> None:
+        """Give rows stored before ``source_dataset`` existed a source and the Scottish columns.
+
+        The next sync replaces them. Until then a Scottish event count must not be read as a
+        12/24 h count.
+        """
+        self.conn.execute(
+            """
+            UPDATE ea_annual_returns SET
+                overflow_events = counted_spills_12_24hr,
+                data_days = CAST(ROUND(edm_operation_pct * 3.65) AS INTEGER),
+                counted_spills_12_24hr = NULL,
+                edm_operation_pct = NULL,
+                source_dataset = 'scottish_water'
+            WHERE source_dataset IS NULL AND water_company_name = 'Scottish Water'
+              AND overflow_events IS NULL
+            """
+        )
+        self.conn.execute(
+            """
+            UPDATE ea_annual_returns SET source_dataset = CASE
+                WHEN water_company_name = 'Scottish Water' THEN 'scottish_water'
+                WHEN water_company_name = 'Hafren Dyfrdwy'
+                  OR STARTS_WITH(unique_id, 'DCWW_') OR STARTS_WITH(unique_id, 'rt_wales_')
+                THEN 'wales_rivers_trust'
+                ELSE 'environment_agency'
+            END
+            WHERE source_dataset IS NULL
+            """
+        )
+
+    def replace_ea_annual_returns(self, returns: list[EAAnnualReturn]) -> int:
+        """Store returns so each source and year in the batch holds exactly these records.
+
+        Rows left from an earlier sync of the same source and year are removed, because a key
+        can change between syncs and the old row would then be counted as well. Sources and
+        years missing from the batch are left alone.
+        """
+        keys = Counter((r.unique_id, r.annual_return_year) for r in returns)
+        repeated = [k for k, n in keys.items() if n > 1]
+        if repeated:
+            raise ValueError(
+                f"{len(repeated)} annual-return keys name more than one record, e.g. {repeated[:3]}"
+            )
+        if any(r.source_dataset is None for r in returns):
+            raise ValueError("source_dataset is required to replace annual returns")
+        batches: dict[tuple[str | None, int], list[str]] = {}
+        for r in returns:
+            batches.setdefault((r.source_dataset, r.annual_return_year), []).append(r.unique_id)
+        self.conn.execute("BEGIN TRANSACTION")
+        try:
+            stored = self.upsert_ea_annual_returns(returns)
+            for (source, year), uids in batches.items():
+                self.conn.register("_tmp_ea_keep", pa.table({"unique_id": uids}))
+                self.conn.execute(
+                    """
+                    DELETE FROM ea_annual_returns
+                    WHERE source_dataset = ? AND annual_return_year = ?
+                      AND unique_id NOT IN (SELECT unique_id FROM _tmp_ea_keep)
+                    """,
+                    [source, year],
+                )
+                self.conn.unregister("_tmp_ea_keep")
+            self.conn.execute("COMMIT")
+        except Exception:
+            self.conn.execute("ROLLBACK")
+            raise
+        return stored
+
     def upsert_ea_annual_returns(self, returns: list[EAAnnualReturn]) -> int:
         if not returns:
             return 0
@@ -245,7 +323,8 @@ class LakehouseStore:
                 total_duration_hrs, edm_operation_pct, longterm_avg_spills,
                 ngr_easting, ngr_northing,
                 edm_operation_reason, edm_operation_reason_raw, edm_operation_action,
-                edm_commission_year, edm_commission_cohort, edm_commission_label
+                edm_commission_year, edm_commission_cohort, edm_commission_label,
+                overflow_events, data_days, source_dataset
             )
             SELECT
                 unique_id, annual_return_year, water_company_name,
@@ -255,7 +334,8 @@ class LakehouseStore:
                 total_duration_hrs, edm_operation_pct, longterm_avg_spills,
                 ngr_easting, ngr_northing,
                 edm_operation_reason, edm_operation_reason_raw, edm_operation_action,
-                edm_commission_year, edm_commission_cohort, edm_commission_label
+                edm_commission_year, edm_commission_cohort, edm_commission_label,
+                overflow_events, data_days, source_dataset
             FROM _tmp_ea_ret
             """
         )

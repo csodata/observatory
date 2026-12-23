@@ -42,6 +42,15 @@ The title appears once. Do not repeat the card heading inside the plot.
 - Modelled series use the modelled ramp and a dashed or hatched style, with "Model estimate" in the legend label.
 - Draw a chart at the width it is shown at, so its text stays 11 px or more on a phone and does not balloon on a desktop. `mountBarChart` in `charts.ts` does this for bar charts. Do not scale a drawing of fixed size.
 
+### Counts that use different methods
+
+English and Welsh annual returns count spills with the 12/24 h method and give the share of the year each monitor worked. Scottish Water gives the number of events and the days with data. This serves T3.2, T4.1 and T5.1.
+
+- Never add the two counts, rank them in one order or test Scottish events against the 40-spills threshold. They are separate fields in every export.
+- Say "events" or "days with data" beside each Scottish figure (`countCell`, `countPhrase` and `workingCell` in `annualCounts.ts`).
+- A UK total of spill counts covers England and Wales, and its label says so. Hours cover all three nations.
+- Where no monitor reported a measure, show "—", never 0.
+
 ### Rainfall beside annual figures
 
 Annual discharge charts on monitor, place and company pages carry a strip of UK rainfall under the years (`rainDiffs` in `mountBarChart`). Hours fall in dry years and rise in wet ones, and [Schellart et al. 2025](https://doi.org/10.2166/wst.2025.105) advise showing rainfall wherever spill figures appear.
@@ -84,6 +93,16 @@ Observed points always draw above modelled layers, so a model estimate never hid
 - Monitor-state points use a shared circle radius. Size may encode a separately keyed measure only when the control and key explicitly state that measure; do not use size to imply that a discharging monitor is more spatially extensive.
 - Do not encode by size and colour at once for the same variable.
 - Base map labels must remain legible above model layers; reduce model opacity rather than hide labels.
+
+### Timeline length
+
+The timeline opens on the last 72 hours. "Last 8 days" adds the hours before them (`span=long` in the URL).
+
+- The earlier hours are a second set of files, fetched only when asked for, with their size shown while they load. The first load does not grow.
+- The timeline never starts before the first poll (19 December 2026). Most discharges before it are unknown, and an empty map would read as a quiet one. Until eight days have been polled the option names its start: "Since 19 Dec".
+- Contributors, rankings, reach peaks and the exposure of bathing waters always cover the last 72 hours, and say so. Changing the timeline does not change them.
+- Cumulative mode adds up from the first hour shown, and the hover text names that hour.
+- If the earlier files are missing or come from another build, the timeline stays at 72 hours and says that they could not be loaded. Never show an hour with another hour's plume.
 
 ### Rain
 

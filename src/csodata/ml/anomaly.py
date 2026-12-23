@@ -298,6 +298,7 @@ async def train_and_score_company(
     report = {
         "company": company,
         "days": days,
+        "trained_at_utc": now.isoformat(),
         "assets_modeled": len(top_assets),
         "panel_rows": len(panel_rows),
         "validation_metrics": metrics,

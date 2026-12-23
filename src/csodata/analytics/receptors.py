@@ -153,7 +153,8 @@ def classify_all_assets(
             a.wfd_waterbody_name,
             a.ea_latest_year,
             a.ea_latest_spills,
-            a.ea_latest_hours
+            a.ea_latest_hours,
+            a.ea_latest_events
         FROM assets a
         WHERE a.asset_uid NOT LIKE 'southern_water_legacy:%'
         """
@@ -166,6 +167,7 @@ def classify_all_assets(
             "assets": 0,
             "routing_eligible": False,
             "spills_2025": 0,
+            "events_2025": 0,
             "hours_2025": 0.0,
         }
         for rc in RECEPTOR_CLASSES
@@ -190,6 +192,7 @@ def classify_all_assets(
             bucket["routing_eligible"] = True
         if r.get("ea_latest_year") == 2025:
             bucket["spills_2025"] += int(r.get("ea_latest_spills") or 0)
+            bucket["events_2025"] += int(r.get("ea_latest_events") or 0)
             bucket["hours_2025"] += float(r.get("ea_latest_hours") or 0.0)
 
         comp = str(r["company"])
@@ -227,6 +230,7 @@ def classify_all_assets(
                 "pct": round(b["assets"] / total * 100.0, 2),
                 "routing_eligible": b["routing_eligible"],
                 "spills_2025": b["spills_2025"],
+                "events_2025": b["events_2025"],
                 "hours_2025": round(b["hours_2025"], 1),
                 "examples": non_river_examples.get(rc, []),
             }

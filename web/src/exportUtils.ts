@@ -1,3 +1,4 @@
+import { countPhrase } from "./annualCounts";
 import { formatUkDateTime } from "./format";
 import type { EntitySummary, OutfallFeature } from "./types";
 
@@ -62,13 +63,14 @@ export function downloadOutfallsCsv(filename: string, features: OutfallFeature[]
       "monitor_uid", "monitor_name", "company", "feed_id", "status", "status_since_utc",
       "latest_start_utc", "latest_stop_utc", "receiving_water", "constituency", "bathing_water",
       "shellfish_water", "latitude", "longitude", "annual_return_year", "annual_counted_spills",
-      "annual_hours", "annual_monitor_working_pct", "permit",
+      "annual_hours", "annual_monitor_working_pct", "annual_events_scotland",
+      "annual_days_with_data_scotland", "permit",
     ],
     features.map((f) => {
       const p = f.properties;
       return [
         p.u, p.n, p.c, p.id, p.s, p.ss, p.ls, p.le, p.w, p.co, p.bw, p.sf,
-        f.geometry.coordinates[1], f.geometry.coordinates[0], p.ey, p.es, p.eh, p.eu, p.p,
+        f.geometry.coordinates[1], f.geometry.coordinates[0], p.ey, p.es, p.eh, p.eu, p.ee, p.ed, p.p,
       ];
     })
   );
@@ -275,7 +277,7 @@ export function downloadEntitySummaryCardPng(
   ctx.fillStyle = mutedCol;
   ctx.font = "600 20px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
   ctx.fillText(
-    `UK Storm Overflow Observatory · ${kindNames[entity.kind]} · ${entity.country}`,
+    `UK Storm Overflow Observatory · ${entity.designated === false ? "Bathing Water, Not Designated" : kindNames[entity.kind]} · ${entity.country}`,
     80,
     108
   );
@@ -304,7 +306,7 @@ export function downloadEntitySummaryCardPng(
     {
       label: "Total spill hours",
       value: `${entity.latest_hours.toLocaleString()} h`,
-      sub: `${entity.latest_spills.toLocaleString()} counted 12/24h spills`,
+      sub: countPhrase(entity.latest_spills, entity.latest_events),
     },
     {
       label: "Discharging now",
@@ -313,8 +315,10 @@ export function downloadEntitySummaryCardPng(
     },
     {
       label: "Low / zero reporting",
-      value: (entity.low_reporting_lt50 + entity.zero_reporting).toLocaleString(),
-      sub: `${entity.zero_reporting.toLocaleString()} at 0% · ${entity.low_reporting_lt50.toLocaleString()} at <50%`,
+      value: entity.working_known ? (entity.low_reporting_lt50 + entity.zero_reporting).toLocaleString() : "—",
+      sub: entity.working_known
+        ? `${entity.zero_reporting.toLocaleString()} at 0% · ${entity.low_reporting_lt50.toLocaleString()} at <50%`
+        : "Not reported here",
     },
   ];
 

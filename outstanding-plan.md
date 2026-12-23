@@ -1,4 +1,4 @@
-# Outstanding Work Plan (`csodata v2` & Budds Farm / Paper 1)
+# Outstanding Work Plan (`csodata v2` & Budds Farm)
 
 This document records all remaining work items as of 20 December 2026 so they can be resumed directly in a future session.
 
@@ -24,7 +24,6 @@ This document records all remaining work items as of 20 December 2026 so they ca
    1. `docs: Budds Farm academic cross-reference, BibTeX, EIR kit, and design docs`
    2. `feat(csodata): EA/NRW consents, WwTW forensics, Solent/national WQ sondes, and spatial/capacity analytics`
    3. `feat(web): design-language alignment, semantic status tokens, and WwTW/Budds Farm observatory UI`
-   4. `docs(paper1): integrate UK spatial autocorrelation (Moran's I / LISA) and WwTW DWF capacity results`
 
 5. **Stop background preview server:**
    - Stop the Vite preview server running on `http://127.0.0.1:4173` once manual visual inspection is complete.
@@ -42,13 +41,9 @@ Per [review-checklist.md](file:///Users/rjb/Downloads/stormwater2/docs/design/re
 
 ---
 
-## 3. Paper 1 Pre-Submission Items ([paper1_temporal_geographical_cso_draft.md](file:///Users/rjb/Downloads/stormwater2/reports/paper1_temporal_geographical_cso_draft.md) §4.4)
+## 3. Manuscripts
 
-*(Items #2 Spatial autocorrelation and #3 WwTW DWF capacity covariates are now resolved in §§2.6, 3.6.)*
-
-- **Item #1 (`[DATA NEEDED]` Gridded rainfall normalisation):** Integrate annual/monthly gridded rainfall (Met Office HadUK-Grid or ERA5) by WaSC and OS Open Rivers basin to compute rainfall-normalised spill performance rankings (`spill hours per mm` / residualised regressions).
-- **Item #4 (`[DATA NEEDED]` Multi-season live telemetry accumulation):** Accumulate 15-minute `csodata poll` snapshots across winter and summer seasons to test Missing-Not-At-Random (MNAR) monitor failure, storm-correlated blackouts, and silent retrospective timestamp edits directly.
-- **Manuscript completion:** Generate publication-ready figures replacing `[Figure 1–5 — Placeholder]`, complete co-author affiliations/contributions, and mint the Zenodo archive DOI upon submission.
+Plans for unpublished papers are kept outside this repository. See the rule in [AGENTS.md](AGENTS.md).
 
 ---
 

@@ -12,6 +12,7 @@ import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
   FAULT_REASON_COLORS,
+  formatUkDateTime,
   readCssToken,
   resolveColorMap,
   SENSOR_TYPE_COLORS,
@@ -64,6 +65,8 @@ const PLUME_PUFFS = "coastal-plumes-puffs";
 const PLUME_FIELD_PREFIX = "coastal-plume-field-";
 /** Not 1: MapLibre keeps the filter it picks for a square image, which later draws black. */
 const PLUME_EMPTY_WIDTH = 2;
+/** Timeline length that the colour scale for cumulative river load was set on. */
+const CUMULATIVE_SCALE_HOURS = 72;
 const FORCING_TIER_LABELS: Record<string, string> = {
   amm15: "Met Office AMM15 shelf model (1.5 km)",
   open_meteo: "Open-Meteo point currents (coarse)",
@@ -181,10 +184,13 @@ export class ObservatoryMap {
   private hoveredBasinOutlet: [number, number] | null = null;
   private plumePopup: maplibregl.Popup | null = null;
   private plumeField: PlumeField | null = null;
-  private plumeFieldRequested = false;
+  private plumeFieldRequest: Promise<PlumeField | null> | null = null;
   private plumeBacteriaRequested = false;
-  private plumeParticles: Array<Array<[number, number, number]>> | null = null;
-  private plumeParticlesRequested = false;
+  private plumeParticles: Partial<Record<"latest" | "earlier", Array<Array<[number, number, number]>>>> =
+    {};
+  private readonly plumeParticlesRequested = new Set<string>();
+  /** Whether the timeline includes the hours before the latest files. */
+  private withEarlier = false;
   private plumeFieldLayerCount = 0;
   /** One canvas per field window, PLUME_EMPTY_WIDTH by 1 while it has nothing to show. */
   private plumeCanvases: HTMLCanvasElement[] = [];
@@ -1165,6 +1171,35 @@ export class ObservatoryMap {
     mouthSrc?.setData(this.buildHoverOutletFC() as unknown as GeoJSON.GeoJSON);
   }
 
+  /**
+   * Swap in a timeline of another length. Pass the earlier plume field once, when it arrives.
+   * Returns false, and changes nothing, when the field cannot cover the timeline.
+   */
+  setTimeline(
+    timeline: TransportTimeline,
+    withEarlier: boolean,
+    state: Partial<TransportRenderState>,
+    earlierField?: PlumeField | null
+  ): boolean {
+    const field = this.plumeField;
+    if (withEarlier && field && !field.hasEarlier) {
+      // Without these hours, the field would show the wrong time.
+      if (!earlierField || !field.prepend(earlierField)) return false;
+    }
+    field?.showEarlier(withEarlier);
+    this.timelineData = timeline;
+    this.withEarlier = withEarlier;
+    this.plumeDrawn.fill("");
+    this.lastOutfallFrameKey = "";
+    this.setTransportState(state);
+    return true;
+  }
+
+  /** The plume field of the latest hours, once it has loaded (null if it could not be). */
+  plumeFieldReady(): Promise<PlumeField | null> {
+    return this.plumeFieldRequest ?? Promise.resolve(null);
+  }
+
   setTransportData(
     rivers: RiverNetworkGeoJSON,
     timeline: TransportTimeline,
@@ -1172,12 +1207,12 @@ export class ObservatoryMap {
   ): void {
     this.riverData = rivers;
     this.timelineData = timeline;
-    if (!this.plumeFieldRequested) {
-      this.plumeFieldRequested = true;
-      void loadPlumeField("./data/plume_field.bin").then((field) => {
+    if (!this.plumeFieldRequest) {
+      this.plumeFieldRequest = loadPlumeField("./data/plume_field.bin").then((field) => {
         this.plumeField = field;
         this.syncPlumeFieldLayers();
         this.applyTransportToMap();
+        return field;
       });
     }
     if (initialState) {
@@ -1245,16 +1280,15 @@ export class ObservatoryMap {
     const { showPlumes, tracerMode, cumulative, frameIdx } = this.transportState;
     if (!showPlumes || tracerMode === "annual_2025") return;
     const tracer = tracerMode === "bacteria" ? "bacteria" : "persistent";
-    if (tracer === "bacteria" && !field.hasBacteria) {
+    if (tracer === "bacteria" && field.missingBacteria.length > 0) {
       // The E. coli layer is a separate file, fetched the first time it is shown.
       if (!this.plumeBacteriaRequested) {
         this.plumeBacteriaRequested = true;
         void loadPlumeBacteria(field, "./data/").then((ok) => {
+          this.plumeBacteriaRequested = false; // a longer timeline needs a second file
           if (ok) {
             this.plumeDrawn.fill("");
             this.renderPlumeField();
-          } else {
-            this.plumeBacteriaRequested = false;
           }
         });
       }
@@ -1292,7 +1326,8 @@ export class ObservatoryMap {
         north >= bounds.getSouth() - padLat &&
         south <= bounds.getNorth() + padLat;
       const cells = field.filledCells(i);
-      if (!inView || cells.length === 0) {
+      const values = dense[i];
+      if (!inView || !values || cells.length === 0) {
         if (canvas.height === 1) return;
         canvas.width = PLUME_EMPTY_WIDTH;
         canvas.height = 1;
@@ -1310,7 +1345,7 @@ export class ObservatoryMap {
         if (canvas.height !== height) canvas.height = height;
         const image = ctx.createImageData(width, height);
         paintWindow(
-          dense[i],
+          values,
           cells,
           win.w,
           scale,
@@ -1346,7 +1381,9 @@ export class ObservatoryMap {
       return;
     }
     const modeLabel = tracerMode === "bacteria" ? "E. coli (24 h)" : "Persistent";
-    const windowLabel = cumulative ? "cumulative 72 h" : "hourly";
+    const windowLabel = cumulative
+      ? `added up from ${formatUkDateTime(this.timelineData?.timestamps[0] ?? null)}`
+      : "hourly";
     const tierLabel = FORCING_TIER_LABELS[field.header.forcing_tier] ?? field.header.forcing_tier;
     if (!this.plumePopup) {
       this.plumePopup = new maplibregl.Popup({
@@ -1445,6 +1482,8 @@ export class ObservatoryMap {
         const frames = this.timelineData.reach_frames;
         const idx = Math.max(0, Math.min(frames.length - 1, frameIdx));
         const frame = frames[idx] ?? [];
+        // A longer timeline adds up to more, so the colours for a total cover more too.
+        const span = (frames.length - 1) / CUMULATIVE_SCALE_HOURS;
         const nextIds: number[] = [];
         for (const [fid, bact, pers, nSpillers, cumPers] of frame) {
           let raw = 0;
@@ -1454,10 +1493,10 @@ export class ObservatoryMap {
             scale = 5;
           } else if (tracerMode === "bacteria") {
             raw = cumulative ? cumPers * 0.6 : bact;
-            scale = cumulative ? 18 : 2.5;
+            scale = cumulative ? 18 * span : 2.5;
           } else {
             raw = cumulative ? cumPers : pers;
-            scale = cumulative ? 25 : 3.0;
+            scale = cumulative ? 25 * span : 3.0;
           }
           const norm = Math.min(1, raw / scale);
           if (norm > 0.01) {
@@ -1480,16 +1519,14 @@ export class ObservatoryMap {
     const pSrc = this.map.getSource(PLUME_SRC) as maplibregl.GeoJSONSource | undefined;
     if (pSrc && this.timelineData) {
       const wantParticles = showPlumes && showPuffRings && tracerMode !== "annual_2025";
-      if (wantParticles && !this.plumeParticles && !this.plumeParticlesRequested) {
-        // Particles are a separate file, fetched the first time the layer is switched on.
-        this.plumeParticlesRequested = true;
-        void loadPlumeParticles("./data/plume_particles.bin").then((frames) => {
-          this.plumeParticles = frames;
-          if (!frames) this.plumeParticlesRequested = false;
-          else this.applyTransportToMap();
-        });
+      if (wantParticles) {
+        // Particles are separate files, fetched the first time their hours are switched on.
+        this.requestParticles("latest", "./data/plume_particles.bin");
+        if (this.withEarlier) this.requestParticles("earlier", "./data/plume_particles_earlier.bin");
       }
-      const pFrames = this.plumeParticles ?? [];
+      const latest = this.plumeParticles.latest ?? [];
+      const earlier = this.plumeParticles.earlier ?? [];
+      const pFrames = !this.withEarlier ? latest : earlier.length ? [...earlier, ...latest] : [];
       const features: GeoJSON.Feature[] = [];
       if (wantParticles && pFrames.length) {
         const idx = Math.max(0, Math.min(pFrames.length - 1, frameIdx));
@@ -1503,6 +1540,19 @@ export class ObservatoryMap {
       }
       pSrc.setData({ type: "FeatureCollection", features } as GeoJSON.GeoJSON);
     }
+  }
+
+  private requestParticles(part: "latest" | "earlier", url: string): void {
+    if (this.plumeParticlesRequested.has(part)) return;
+    this.plumeParticlesRequested.add(part);
+    void loadPlumeParticles(url).then((frames) => {
+      if (!frames) {
+        this.plumeParticlesRequested.delete(part);
+        return;
+      }
+      this.plumeParticles[part] = frames;
+      this.applyTransportToMap();
+    });
   }
 
   traceOutfallToSea(startLinkId: string | null | undefined, fly = true): number {

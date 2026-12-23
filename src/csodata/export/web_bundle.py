@@ -33,11 +33,20 @@ from csodata.export.timestamp_revisions import (
     revisions_by_monitor,
     write_timestamp_revisions,
 )
+from csodata.ingest.bathing_waters import OfficialWaters
 from csodata.ingest.ea_registry import HARDWARE_FAULT_CODES
 from csodata.ingest.legacy_beachbuoy import generate_legacy_reaudit_report
 from csodata.ingest.protected_waters import build_protected_waters_geojson
+from csodata.ingest.source_copy import read_source_copy
 from csodata.schema import ensure_utc
 from csodata.storage import LakehouseStore
+
+# 12/24 h counts (England and Wales) and event counts (Scotland) are different measures. Each
+# total comes with the monitors in returns that use it, and is NULL, not 0, where there are none.
+COUNT_TOTALS_SQL = """SUM(counted_spills_12_24hr) AS total_spills,
+            COUNT(*) FILTER (WHERE source_dataset IS DISTINCT FROM 'scottish_water') AS spill_assets,
+            SUM(overflow_events) AS total_events,
+            COUNT(*) FILTER (WHERE source_dataset = 'scottish_water') AS event_assets,"""
 
 UK_ANNUAL_RAINFALL_ASSET = Path(__file__).parent / "assets" / "uk_annual_rainfall.json"
 
@@ -53,29 +62,23 @@ def _iso_or_none(dt: Any) -> str | None:
 def load_uk_annual_rainfall(root_dir: Path) -> list[dict[str, Any]]:
     """Met Office UK rainfall by year: the synced copy if there is one, else the packaged one.
 
-    The scheduled build does not run ``sync-protected-waters``, which fetches the synced copy.
+    ``sync-protected-waters`` fetches the synced copy.
     """
-    for path in (root_dir / "cache" / "met_office_uk_rainfall.json", UK_ANNUAL_RAINFALL_ASSET):
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        rows = loaded.get("rows") if isinstance(loaded, dict) else loaded
-        if isinstance(rows, list) and rows:
-            return rows
-    return []
+    synced = root_dir / "cache" / "met_office_uk_rainfall.json"
+    return read_source_copy(synced).rows or read_source_copy(UK_ANNUAL_RAINFALL_ASSET).rows
 
 
 def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
     """Aggregate 5-year EA Annual Returns (2021-2025) and 2025 top constituencies/outfalls."""
     by_year = store.query_df(
-        """
+        f"""
         SELECT
             annual_return_year AS year,
             COUNT(*) AS assets,
-            COALESCE(SUM(counted_spills_12_24hr), 0) AS total_spills,
+            {COUNT_TOTALS_SQL}
             ROUND(COALESCE(SUM(total_duration_hrs), 0.0), 1) AS total_hours,
-            ROUND(AVG(edm_operation_pct), 1) AS mean_edm_pct
+            ROUND(AVG(edm_operation_pct), 1) AS mean_edm_pct,
+            ROUND(AVG(data_days), 0) AS mean_data_days
         FROM ea_annual_returns
         GROUP BY annual_return_year
         ORDER BY annual_return_year
@@ -83,14 +86,15 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
     ).to_dicts()
 
     by_company_year = store.query_df(
-        """
+        f"""
         SELECT
             water_company_name AS company,
             annual_return_year AS year,
             COUNT(*) AS assets,
-            COALESCE(SUM(counted_spills_12_24hr), 0) AS total_spills,
+            {COUNT_TOTALS_SQL}
             ROUND(COALESCE(SUM(total_duration_hrs), 0.0), 1) AS total_hours,
-            ROUND(AVG(edm_operation_pct), 1) AS mean_edm_pct
+            ROUND(AVG(edm_operation_pct), 1) AS mean_edm_pct,
+            ROUND(AVG(data_days), 0) AS mean_data_days
         FROM ea_annual_returns
         GROUP BY water_company_name, annual_return_year
         ORDER BY annual_return_year DESC, total_hours DESC
@@ -98,11 +102,11 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
     ).to_dicts()
 
     top_constituencies_2025 = store.query_df(
-        """
+        f"""
         SELECT
             constituency,
             COUNT(*) AS assets,
-            COALESCE(SUM(counted_spills_12_24hr), 0) AS total_spills,
+            {COUNT_TOTALS_SQL}
             ROUND(COALESCE(SUM(total_duration_hrs), 0.0), 1) AS total_hours
         FROM ea_annual_returns
         WHERE annual_return_year = 2025
@@ -124,6 +128,7 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
             water_company_name AS company,
             constituency,
             counted_spills_12_24hr AS spills,
+            overflow_events AS events,
             ROUND(total_duration_hrs, 1) AS hours,
             bathing_water,
             shellfish_water
@@ -145,6 +150,7 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
                 water_company_name AS company,
                 constituency,
                 counted_spills_12_24hr AS spills,
+                overflow_events AS events,
                 ROUND(total_duration_hrs, 1) AS hours,
                 bathing_water,
                 shellfish_water,
@@ -164,6 +170,7 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
             company,
             constituency,
             spills,
+            events,
             hours,
             bathing_water,
             shellfish_water
@@ -182,13 +189,13 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         top_outfalls_by_company_2025.setdefault(row["company"], []).append(row)
 
     constituencies_by_co_rows = store.query_df(
-        """
+        f"""
         WITH agg AS (
             SELECT
                 water_company_name AS company,
                 constituency,
                 COUNT(*) AS assets,
-                COALESCE(SUM(counted_spills_12_24hr), 0) AS total_spills,
+                {COUNT_TOTALS_SQL}
                 ROUND(COALESCE(SUM(total_duration_hrs), 0.0), 1) AS total_hours
             FROM ea_annual_returns
             WHERE annual_return_year = 2025
@@ -202,6 +209,9 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
                 constituency,
                 assets,
                 total_spills,
+                spill_assets,
+                total_events,
+                event_assets,
                 total_hours,
                 ROW_NUMBER() OVER (
                     PARTITION BY company
@@ -209,7 +219,7 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
                 ) AS rn
             FROM agg
         )
-        SELECT company, constituency, assets, total_spills, total_hours
+        SELECT company, constituency, assets, total_spills, spill_assets, total_events, event_assets, total_hours
         FROM ranked
         WHERE rn <= 10
         ORDER BY company, total_hours DESC
@@ -233,6 +243,17 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         "uk_rainfall_by_year": load_uk_annual_rainfall(store.root_dir),
         "duration_ecdf_latest": build_duration_ecdf_latest(store),
     }
+
+
+def _display_state(status_code: int, event_end: Any, observed_at: datetime) -> str:
+    """Status shown for a monitor: as the feed gave it, with discharges in the last 48 h set apart."""
+    if status_code == 1:
+        return "discharging"
+    if status_code == -1:
+        return "offline"
+    if isinstance(event_end, datetime) and ensure_utc(event_end) >= observed_at - timedelta(hours=48):
+        return "recent_48h"
+    return "not_discharging"
 
 
 def _dataset_version(now_utc: datetime) -> str:
@@ -278,7 +299,7 @@ def build_monitor_hardware_summary(store: LakehouseStore) -> dict[str, Any]:
     non_tel_all = int(
         store.conn.sql(
             """
-            SELECT COUNT(DISTINCT unique_id)
+            SELECT COUNT(*) -- records, not monitors: most IDs change between years
             FROM ea_annual_returns
             WHERE edm_operation_reason = 'non_telemetry_logger'
             """
@@ -324,8 +345,7 @@ def build_monitor_hardware_summary(store: LakehouseStore) -> dict[str, Any]:
         """
         SELECT
             edm_operation_reason AS reason,
-            COUNT(*) AS return_rows,
-            COUNT(DISTINCT unique_id) AS distinct_assets
+            COUNT(*) AS return_rows
         FROM ea_annual_returns
         WHERE edm_operation_reason IS NOT NULL
         GROUP BY edm_operation_reason
@@ -334,7 +354,6 @@ def build_monitor_hardware_summary(store: LakehouseStore) -> dict[str, Any]:
     ).to_dicts()
     for row in fault_reasons_all_years:
         row["return_rows"] = int(row["return_rows"])
-        row["distinct_assets"] = int(row["distinct_assets"])
 
     cohort_order = ("pre_2016", "2016_2019", "2020_2021", "2022_2023", "2024_plus")
     cohort_rows = store.query_df(
@@ -430,18 +449,7 @@ def export_web_bundles(
     # Latest observation + latest reconstructed spill attributes per live asset
     latest_df = store.query_df(
         """
-        WITH latest_obs AS (
-            SELECT
-                asset_uid,
-                observed_at_utc,
-                status_code,
-                status_start_utc,
-                latest_event_start_utc,
-                latest_event_end_utc,
-                ROW_NUMBER() OVER (PARTITION BY asset_uid ORDER BY observed_at_utc DESC) AS rn
-            FROM monitor_observations
-        ),
-        latest_ev AS (
+        WITH latest_ev AS (
             SELECT
                 asset_uid,
                 weather_class,
@@ -468,6 +476,8 @@ def export_web_bundles(
             a.ea_latest_spills,
             a.ea_latest_hours,
             a.ea_latest_edm_pct,
+            a.ea_latest_events,
+            a.ea_latest_data_days,
             a.ea_latest_edm_reason,
             a.ea_latest_edm_reason_raw,
             a.ea_fault_years,
@@ -488,7 +498,9 @@ def export_web_bundles(
             a.senedd_constituency,
             a.aonb_names_json,
             o.observed_at_utc,
+            o.in_latest_poll,
             o.status_code,
+            o.last_status_code,
             o.status_start_utc,
             o.latest_event_start_utc,
             o.latest_event_end_utc,
@@ -502,7 +514,7 @@ def export_web_bundles(
             s.downstream_bw_sf_name AS snap_downstream_bw_sf_name,
             s.downstream_bw_sf_km AS snap_downstream_bw_sf_km
         FROM assets a
-        JOIN latest_obs o ON a.asset_uid = o.asset_uid AND o.rn = 1
+        JOIN latest_status o ON a.asset_uid = o.asset_uid
         LEFT JOIN latest_ev ev ON a.asset_uid = ev.asset_uid AND ev.rn = 1
         LEFT JOIN asset_river_snap s ON a.asset_uid = s.asset_uid
         WHERE a.asset_uid NOT LIKE 'southern_water_legacy:%'
@@ -512,6 +524,7 @@ def export_web_bundles(
     )
 
     now_utc = datetime.now(UTC)
+    official = OfficialWaters.held(store.root_dir / "cache")
 
     revisions = build_timestamp_revisions(store, now_utc)
     revised_monitors = revisions_by_monitor(revisions)
@@ -562,16 +575,8 @@ def export_web_bundles(
             if row.get("observed_at_utc") is not None
             else now_utc
         )
-        cutoff_48h = obs_dt - timedelta(hours=48)
-        recent_48h = False
-        if st == 0 and isinstance(ev_end, datetime):
-            recent_48h = ensure_utc(ev_end) >= cutoff_48h
-
-        display_state = (
-            "discharging"
-            if st == 1
-            else ("offline" if st == -1 else ("recent_48h" if recent_48h else "not_discharging"))
-        )
+        display_state = _display_state(st, ev_end, obs_dt)
+        in_latest_poll = bool(row["in_latest_poll"])
 
         off_info = offline_stats.get(row["asset_uid"])
         off_h = float(off_info["offline_hours"]) if off_info else 0.0
@@ -587,14 +592,17 @@ def export_web_bundles(
                 "recent_48h": 0,
                 "not_discharging": 0,
                 "offline": 0,
+                "not_in_latest_poll": 0,
                 "offline_hours": 0.0,
                 "potential_pollution_hours": 0.0,
                 "offline_interrupts": 0,
-                "last_observed_utc": _iso_or_none(row.get("observed_at_utc")),
+                "last_observed_utc": None,
             },
         )
         cs["total"] += 1
         cs[display_state] += 1
+        cs["not_in_latest_poll"] += not in_latest_poll
+        cs["last_observed_utc"] = max(cs["last_observed_utc"] or "", obs_dt.isoformat())
         cs["offline_hours"] = round(cs["offline_hours"] + off_h, 2)
         cs["potential_pollution_hours"] = round(cs["potential_pollution_hours"] + pp_h, 2)
         cs["offline_interrupts"] += off_int
@@ -625,12 +633,14 @@ def export_web_bundles(
             "ss": _iso_or_none(row.get("status_start_utc")),
             "at": row.get("asset_type"),
             "co": co_resolver.resolve(row["constituency"])[0] if row.get("constituency") else None,
-            "bw": row.get("bathing_water_name"),
+            "bw": "; ".join(official.split(row.get("bathing_water_name"))) or None,
             "sf": row.get("shellfish_water_name"),
             "ey": row.get("ea_latest_year"),
             "es": row.get("ea_latest_spills"),
             "eh": round(float(row["ea_latest_hours"]), 1) if row.get("ea_latest_hours") is not None else None,
             "eu": round(float(row["ea_latest_edm_pct"]), 1) if row.get("ea_latest_edm_pct") is not None else None,
+            "ee": row.get("ea_latest_events"),
+            "ed": row.get("ea_latest_data_days"),
             "wc": row.get("weather_class") if row.get("weather_class") not in (None, "unknown") else None,
             "tc": row.get("tidal_cycles_spanned"),
             "rc": row.get("hydro_receptor_class") if row.get("hydro_receptor_class") not in (None, "unknown") else None,
@@ -670,6 +680,9 @@ def export_web_bundles(
         }
         if row["asset_uid"] in revised_monitors:
             props["rv"], props["rvk"] = revised_monitors[row["asset_uid"]]
+        if not in_latest_poll:
+            props["lo"] = obs_dt.isoformat()
+            props["los"] = _display_state(int(row["last_status_code"]), ev_end, obs_dt)
         for k, v in optional_map.items():
             if v is not None:
                 props[k] = v
@@ -701,6 +714,7 @@ def export_web_bundles(
         "total_discharging": sum(c["discharging"] for c in company_stats.values()),
         "total_recent_48h": sum(c["recent_48h"] for c in company_stats.values()),
         "total_offline": sum(c["offline"] for c in company_stats.values()),
+        "total_not_in_latest_poll": sum(c["not_in_latest_poll"] for c in company_stats.values()),
         "total_offline_hours": round(sum(c["offline_hours"] for c in company_stats.values()), 1),
         "total_potential_pollution_hours": round(
             sum(c["potential_pollution_hours"] for c in company_stats.values()), 1
@@ -727,6 +741,11 @@ def export_web_bundles(
         ("plume_field_bact.bin", "plume_field_bact_bin"),
         ("plume_particles.bin", "plume_particles_bin"),
         ("rain_radar.bin", "rain_radar_bin"),
+        ("transport_earlier.json", "transport_earlier_json"),
+        ("plume_field_earlier.bin", "plume_field_earlier_bin"),
+        ("plume_field_bact_earlier.bin", "plume_field_bact_earlier_bin"),
+        ("plume_particles_earlier.bin", "plume_particles_earlier_bin"),
+        ("rain_radar_earlier.bin", "rain_radar_earlier_bin"),
         ("wwtw_forensics.json", "wwtw_forensics_json"),
     ):
         src_f = store.root_dir / "exports" / fname
@@ -734,6 +753,9 @@ def export_web_bundles(
         if src_f.exists():
             shutil.copy2(src_f, dst_f)
             outputs[key] = str(dst_f)
+        elif "_earlier" in fname:
+            # Left from another build, these hours would not join on to the timeline.
+            dst_f.unlink(missing_ok=True)
 
     # Export 5-year EA Annual Returns trends if ea_annual_returns is populated
     ea_rows_cnt = int(
@@ -760,9 +782,7 @@ def export_web_bundles(
     outputs["river_paths_json"] = str(paths_path)
 
     # Export designated bathing & shellfish waters GeoJSON
-    pw_geo = build_protected_waters_geojson(
-        store, cache_path=store.root_dir / "cache" / "protected_waters.json"
-    )
+    pw_geo = build_protected_waters_geojson(store, official)
     pw_path = out / "protected_waters.geojson"
     pw_path.write_text(json.dumps(pw_geo, separators=(",", ":")), encoding="utf-8")
     outputs["protected_waters_geojson"] = str(pw_path)
@@ -790,7 +810,7 @@ def export_web_bundles(
     # Export Phase 3 per-entity summary index
     ent_index = build_entity_index(
         store,
-        protected_cache_path=store.root_dir / "cache" / "protected_waters.json",
+        official,
         river_paths=paths,
     )
     ent_path = out / "entity_index.json"
@@ -817,7 +837,7 @@ def export_web_bundles(
 
     # Counts for the "How the data is checked" panel (after transport bundles are copied)
     checks_path = out / "data_checks.json"
-    checks_path.write_text(json.dumps(build_data_checks(store, out, now_utc), indent=2), encoding="utf-8")
+    checks_path.write_text(json.dumps(build_data_checks(store, out, now_utc, official), indent=2), encoding="utf-8")
     outputs["data_checks_json"] = str(checks_path)
 
     aonb_cache = store.root_dir / "cache" / "aonb_boundaries.geojson"

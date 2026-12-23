@@ -31,6 +31,7 @@ from pyproj import Transformer
 
 RADAR_BUCKET = "https://met-office-radar-obs-data.s3.eu-west-2.amazonaws.com"
 RAIN_RADAR_FILE = "rain_radar.bin"
+EARLIER_RAIN_FILE = "rain_radar_earlier.bin"  # the timeline's hours before the first file
 SCANS_PER_HOUR = 4
 MIN_SCANS = 3
 # An hour with a late scan is fetched again until it is this old.
@@ -49,7 +50,9 @@ GRID_W, GRID_H = 148, 261
 MM_MIN, MM_MAX = 0.05, 100.0
 NODATA_CODE = 255
 LEVEL_CHOICES = (128, 64, 32)
+# Limit for a file of 73 hours, and in proportion for a longer one
 MAX_MAP_BYTES = 1_000_000
+MAX_MAP_HOURS = 73
 
 _CACHE_NODATA = np.iinfo(np.uint16).max
 
@@ -257,10 +260,14 @@ def parse_hour(iso: str) -> datetime:
     return (t if t.tzinfo else t.replace(tzinfo=UTC)).astimezone(UTC)
 
 
+def max_map_bytes(hours: int) -> int:
+    return MAX_MAP_BYTES * max(hours, MAX_MAP_HOURS) // MAX_MAP_HOURS
+
+
 def encode_rain_radar(timestamps: list[str], hours: dict[datetime, RainHour]) -> bytes:
     """Compressed map layer: header length, JSON header, then one byte per cell per hour.
 
-    Uses fewer levels when a very wet spell would push the file over ``MAX_MAP_BYTES``.
+    Uses fewer levels when a very wet spell would push the file over ``max_map_bytes``.
     """
     blank = np.full((GRID_H, GRID_W), np.nan, dtype=np.float32)
     frames = [hours.get(parse_hour(ts)) for ts in timestamps]
@@ -290,6 +297,6 @@ def encode_rain_radar(timestamps: list[str], hours: dict[datetime, RainHour]) ->
         head = json.dumps(header, separators=(",", ":")).encode()
         body = b"".join(pack_mm(f.mm if f else blank, levels).tobytes() for f in frames)
         raw = zlib.compress(len(head).to_bytes(4, "little") + head + body, 9)
-        if len(raw) <= MAX_MAP_BYTES:
+        if len(raw) <= max_map_bytes(len(timestamps)):
             break
     return raw

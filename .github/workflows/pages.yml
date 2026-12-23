@@ -68,7 +68,7 @@ jobs:
           restore-keys: |
             ea-flow-
       # Hourly rain grids worked out from Met Office radar. Only hours not in this cache
-      # are fetched: four 0.6 MB files per new hour, against 290 from cold.
+      # are fetched: four 0.6 MB files per new hour, against 770 from cold.
       - name: Restore rain radar cache
         uses: actions/cache/restore@v6
         with:
@@ -76,6 +76,38 @@ jobs:
           key: radar-${{ github.run_id }}
           restore-keys: |
             radar-
+      # Coastal map fields by hour and the currents behind them. Hours that nothing has
+      # changed are used again. An empty cache costs time but gives the same site.
+      - name: Restore coastal model cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            data/cache/plume
+            data/cache/open_meteo
+          key: plume-${{ github.run_id }}
+          restore-keys: |
+            plume-
+      # The anomaly model learns from 90 days, so it is trained on the first build of a day.
+      - name: Name today's anomaly report
+        id: today
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+      - name: Reuse today's anomaly report
+        uses: actions/cache@v6
+        with:
+          path: data/exports/anomaly_report.json
+          key: anomaly-report-v1-${{ steps.today.outputs.date }}
+      # EA and NRW bathing water grades, and Met Office UK rainfall by year. Each source is asked
+      # again once its last request is a day old, or at the next build if there is no copy.
+      - name: Restore bathing water and UK rainfall cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            data/cache/protected_waters.json
+            data/cache/nrw_bathing_waters.json
+            data/cache/met_office_uk_rainfall.json
+          key: protected-waters-${{ github.run_id }}
+          restore-keys: |
+            protected-waters-
       - name: Ensure disk headroom for first-time ORN extraction
         run: |
           if [ ! -f data/cache/orn_v2_slim.gpkg ]; then
@@ -100,12 +132,21 @@ jobs:
           uv run csodata revisions --pull --repo ${{ github.repository }} \
             || echo "::warning title=Revision history not loaded::the revised-times list covers only the last 14 days of polls in this build."
           uv run csodata analyze --days 7 || true
-          uv run csodata model-transport --hours 72 \
+          # 8 days of timeline for the map. Totals and rankings cover the last 72 hours.
+          uv run csodata model-transport --hours 192 --stats-hours 72 \
             || echo "::warning title=Transport model failed::model-transport exited non-zero; the site deploys without updated river and coastal plume layers."
           uv run csodata sync-radar \
             || echo "::warning title=Rain radar not loaded::the site deploys without the rain layer on the map timeline."
-          uv run csodata coastal-study || true
-          uv run csodata train-anomaly --company thames_water --days 90 || true
+          # After the models, which use only the bathing waters that records name. This step
+          # also gives one to coastal and Welsh monitors within 2 km that have none.
+          uv run csodata sync-protected-waters --max-age-hours 24 \
+            || echo "::warning title=Bathing water grades or UK rainfall not refreshed::the site deploys with the last copy fetched. If there is none, that nation's bathing waters have no grade, or rainfall comes from the packaged figures. The log says which source failed."
+          # Reads rainfall and bathing water samples kept in the package. Makes no requests.
+          uv run csodata coastal-study \
+            || echo "::warning title=Coastal study failed::the site deploys without the Solent coastal case study. The log above gives the reason."
+          if [ ! -f data/exports/anomaly_report.json ]; then
+            uv run csodata train-anomaly --company thames_water --days 90 || true
+          fi
           uv run csodata export-web
       # At most one cache entry per UTC hour (a save with an existing key is skipped).
       - name: Name AMM15 cache for this hour
@@ -141,6 +182,31 @@ jobs:
         with:
           path: data/cache/radar
           key: ${{ steps.radarkey.outputs.key }}
+      - name: Name coastal model cache for this hour
+        id: plumekey
+        if: always()
+        run: echo "key=plume-$(date -u +%Y%m%d%H)" >> "$GITHUB_OUTPUT"
+      - name: Save coastal model cache
+        if: always() && hashFiles('data/cache/plume/hours/*.bin') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            data/cache/plume
+            data/cache/open_meteo
+          key: ${{ steps.plumekey.outputs.key }}
+      # The files hold the time of the last request, so the key is new only after one:
+      # about one entry a day.
+      - name: Save bathing water and UK rainfall cache
+        if: always() && hashFiles('data/cache/protected_waters.json', 'data/cache/nrw_bathing_waters.json', 'data/cache/met_office_uk_rainfall.json') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            data/cache/protected_waters.json
+            data/cache/nrw_bathing_waters.json
+            data/cache/met_office_uk_rainfall.json
+          key: protected-waters-${{ hashFiles('data/cache/protected_waters.json', 'data/cache/nrw_bathing_waters.json', 'data/cache/met_office_uk_rainfall.json') }}
       - name: Build static web observatory
         working-directory: web
         env:

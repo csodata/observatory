@@ -25,6 +25,8 @@ export interface OutfallProps {
   ls?: string | null; // latest_event_start_utc
   le?: string | null; // latest_event_end_utc
   ss?: string | null; // status_start_utc
+  lo?: string; // When the feed last listed it. Set only if the latest poll left it out.
+  los?: DisplayState; // Its status then. Its current status (s) is offline: no data.
   at?: string | null; // asset_type
   co?: string | null; // constituency
   bw?: string | null; // bathing_water_name
@@ -33,6 +35,8 @@ export interface OutfallProps {
   es?: number | null; // ea_latest_spills (12/24h)
   eh?: number | null; // ea_latest_hours
   eu?: number | null; // ea_latest_edm_pct
+  ee?: number | null; // ea_latest_events (Scottish Water: events, not 12/24h counts)
+  ed?: number | null; // ea_latest_data_days (Scottish Water: days with data)
   wc?: string | null; // weather_class
   tc?: number | null; // tidal_cycles_spanned
   rc?: string | null; // hydro_receptor_class
@@ -88,7 +92,9 @@ export interface CompanySummary {
   discharging: number;
   recent_48h: number;
   not_discharging: number;
+  /** Offline, or not in the latest poll. */
   offline: number;
+  not_in_latest_poll?: number;
   offline_hours?: number;
   potential_pollution_hours?: number;
   offline_interrupts?: number;
@@ -107,6 +113,7 @@ export interface SummaryStats {
   total_discharging: number;
   total_recent_48h: number;
   total_offline: number;
+  total_not_in_latest_poll?: number;
   total_offline_hours?: number;
   total_potential_pollution_hours?: number;
   companies: CompanySummary[];
@@ -205,39 +212,47 @@ export interface CoastalStudy {
   }>;
   solent_bwq_linkage: {
     total_samples_2021_2023: number;
+    /** Why there are none, when there are none. */
+    no_samples_reason: string | null;
+    waters: number;
+    waters_without_a_spill_record: string[];
     post_spill_48h_samples: number;
     baseline_samples: number;
+    /** `_is_limit`: the laboratory reported "less than" this value. */
     post_spill_median_ecoli: number | null;
+    post_spill_median_ecoli_is_limit: boolean;
     baseline_median_ecoli: number | null;
-    post_spill_mean_ecoli: number | null;
-    baseline_mean_ecoli: number | null;
+    baseline_median_ecoli_is_limit: boolean;
     post_spill_median_enterococci: number | null;
+    post_spill_median_enterococci_is_limit: boolean;
     baseline_median_enterococci: number | null;
+    baseline_median_enterococci_is_limit: boolean;
   };
 }
 
+/** 12/24 h counts (England, Wales) and Scottish Water's events are different measures, so each
+ *  has its own total and its own number of monitors. Null means none was reported. */
+export interface ReportedCountTotals {
+  total_spills: number | null;
+  spill_assets: number;
+  total_events: number | null;
+  event_assets: number;
+}
+
+export interface AnnualReturnYear extends ReportedCountTotals {
+  year: number;
+  assets: number;
+  total_hours: number;
+  mean_edm_pct: number | null;
+  mean_data_days: number | null;
+}
+
 export interface EATrends {
-  by_year: Array<{
-    year: number;
-    assets: number;
-    total_spills: number;
-    total_hours: number;
-    mean_edm_pct: number | null;
-  }>;
-  by_company_year: Array<{
-    company: string;
-    year: number;
-    assets: number;
-    total_spills: number;
-    total_hours: number;
-    mean_edm_pct: number | null;
-  }>;
-  top_constituencies_2025: Array<{
-    constituency: string;
-    assets: number;
-    total_spills: number;
-    total_hours: number;
-  }>;
+  by_year: AnnualReturnYear[];
+  by_company_year: Array<AnnualReturnYear & { company: string }>;
+  top_constituencies_2025: Array<
+    ReportedCountTotals & { constituency: string; assets: number; total_hours: number }
+  >;
   top_outfalls_2025: Array<{
     unique_id: string;
     permit_ref?: string | null;
@@ -245,18 +260,14 @@ export interface EATrends {
     company: string;
     constituency: string | null;
     spills: number | null;
+    events: number | null;
     hours: number;
     bathing_water: string | null;
     shellfish_water: string | null;
   }>;
   top_constituencies_by_company_2025?: Record<
     string,
-    Array<{
-      constituency: string;
-      assets: number;
-      total_spills: number;
-      total_hours: number;
-    }>
+    Array<ReportedCountTotals & { constituency: string; assets: number; total_hours: number }>
   >;
   top_outfalls_by_company_2025?: Record<
     string,
@@ -267,6 +278,7 @@ export interface EATrends {
       company: string;
       constituency: string | null;
       spills: number | null;
+      events: number | null;
       hours: number;
       bathing_water: string | null;
       shellfish_water: string | null;
@@ -288,7 +300,8 @@ export interface CompanyDurationEcdf {
 }
 
 export interface OutfallHistoryEntry {
-  ea?: Array<[number, number | null, number | null, number | null]>; // [year, spills, hours, edm_pct]
+  /** [year, spills, hours, edm_pct], then [events, days with data] for Scottish Water. */
+  ea?: Array<[number, number | null, number | null, number | null, (number | null)?, (number | null)?]>;
   ev?: Array<[string | null, string | null, number | null, string | null, number]>; // [start, end, mins, wc, offline_int]
   off?: Array<[string | null, string | null, number, number]>; // [start, end, mins, was_discharging]
   dy?: Array<[string, number, number | null]>; // [YYYY-MM-DD, spill_hours, rain_mm]
@@ -344,7 +357,8 @@ export type EntityKind = "constituency" | "senedd" | "beach" | "shellfish" | "ri
 export interface EntityYearStat {
   year: number;
   assets: number;
-  spills: number;
+  spills: number | null;
+  events: number | null;
   hours: number;
   hours_per_monitor: number;
 }
@@ -355,15 +369,22 @@ export interface EntitySummary {
   name: string;
   country: string;
   classification?: string;
+  /** Older or local names that records use for a bathing water. */
+  other_names?: string[];
+  /** False when a bathing water's name is on neither official list. Absent when not known. */
+  designated?: false;
   assets: number;
   discharging: number;
   recent_48h: number;
   offline: number;
   low_reporting_lt50: number;
   zero_reporting: number;
+  /** Monitors whose return gives the share of the year they worked (not Scottish Water). */
+  working_known: number;
   latest_year: number | null;
   latest_hours: number;
-  latest_spills: number;
+  latest_spills: number | null;
+  latest_events: number | null;
   latest_hours_per_monitor: number;
   years: EntityYearStat[];
   bbox: [number, number, number, number];
@@ -399,7 +420,8 @@ export interface ProtectedWaterProps {
   discharging: number;
   recent_48h: number;
   offline: number;
-  spills_2025: number;
+  spills_2025: number | null;
+  events_2025: number | null;
   hours_2025: number;
   source: string;
 }
@@ -421,6 +443,8 @@ export interface ProtectedWatersGeoJSON {
 export interface AnomalyReport {
   company: string;
   days: number;
+  /** The model is trained once a day, so this can be hours older than the rest of the page. */
+  trained_at_utc?: string;
   assets_modeled: number;
   panel_rows: number;
   validation_metrics: {
@@ -447,6 +471,7 @@ export interface HydroReceptorBucket {
   pct: number;
   routing_eligible: boolean;
   spills_2025: number;
+  events_2025: number;
   hours_2025: number;
   examples: string[];
 }
@@ -471,6 +496,7 @@ export interface RiverReachProps {
   f: string;
   ah: number;
   as: number;
+  ae: number;
   ao: number;
   pkb: number;
   pkp: number;
@@ -532,6 +558,10 @@ export type ParticleFrameTuple = [number, number, number];
 
 export interface TransportTimeline {
   timestamps: string[];
+  /** First hour of `transport_earlier.json`, when this build has one. */
+  earlier_from?: string;
+  /** Size of the files for those hours, in MB as downloaded. */
+  earlier_mb?: number;
   flow_mode: string;
   gauges_matched: number;
   gauges_with_history?: number;
@@ -566,6 +596,16 @@ export interface TransportTimeline {
   bathing_water_attribution: BathingWaterAttribution[];
 }
 
+/** The hours before `TransportTimeline`, in the same form. IDs are those of the main file. */
+export interface EarlierTimeline {
+  timestamps: string[];
+  reach_frames: ReachFrameTuple[][];
+  /** [feature_id, load that has passed by the end of these hours]. */
+  reach_totals: Array<[number, number]>;
+  outfall_frames: number[][];
+  outfall_recent_frames: number[][];
+}
+
 export interface MonitorHardwareSummary {
   total_live_assets: number;
   matched_vintage_assets: number;
@@ -581,7 +621,6 @@ export interface MonitorHardwareSummary {
   fault_reasons_all_years: Array<{
     reason: string;
     return_rows: number;
-    distinct_assets: number;
   }>;
   vintage_cohorts: Array<{
     cohort: string;

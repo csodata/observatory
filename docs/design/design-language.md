@@ -67,6 +67,14 @@ Colour is semantic. Pick the role first, then the token. Never write a hex value
 
 Status hues are used only for monitor status: map points, status chips, status badges, status count KPIs and status count table cells. They are not used for other KPIs, chart series or model layers.
 
+A monitor missing from the latest poll of its company has no current status, whether the feed left it out or could not be read.
+
+- Show it as Offline / no data, with the time its feed last listed it and its status then (`lo`, `los`). Never show it as not discharging, and never drop it without saying so.
+- Where offline monitors are counted for a company or the UK, say how many of them were missing from the poll. The gap may be ours and not the company's.
+- "None discharging" covers only monitors with data: "None of the 14 monitors with data discharging".
+
+*Why (23 Dec 2026):* a Yorkshire Water poll missed 548 of 2,177 monitors, and they vanished from the map without a message.
+
 ### Interaction palette
 
 | Role | Token | Use |
@@ -124,7 +132,7 @@ Contrast: body text and figures at least 4.5:1 against their surface; large figu
 | --- | --- | --- |
 | Which monitors? | Filter bar | Status buttons with counts, company, water type, name, flags |
 | What am I looking at? | Key and layers | What colour shows, and a tick box on the row of each layer |
-| When? | Timeline (spread estimate only) | Play, speed, step, hour. Nothing that is not about time |
+| When? | Timeline (spread estimate only) | Play, speed, hours shown, step, hour. Nothing that is not about time |
 
 - The status buttons are the summary, the filter and the key for live status. With all shown, none is pressed. Pressing one shows only that status, and pressing others adds them. Each count respects every filter except status. Their dots are hidden when colour shows something else.
 - At 1100 px and above: the filter bar is always visible above the map, the key floats on the map and is open by default, and `Lists` (companies, river basins) opens beside the map and is closed by default. Open and closed states persist in `localStorage`.

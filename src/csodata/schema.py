@@ -59,6 +59,8 @@ class Asset(BaseModel):
     ea_latest_spills: int | None = None
     ea_latest_hours: float | None = None
     ea_latest_edm_pct: float | None = None
+    ea_latest_events: int | None = None
+    ea_latest_data_days: int | None = None
     wfd_waterbody_id: str | None = None
     wfd_waterbody_name: str | None = None
     hydro_receptor_class: str = "unknown"
@@ -119,6 +121,9 @@ class EAAnnualReturn(BaseModel):
     counted_spills_12_24hr: int | None = None
     total_duration_hrs: float | None = None
     edm_operation_pct: float | None = None
+    # Scottish Water publishes events and days with data, not 12/24 h counts and operability.
+    overflow_events: int | None = None
+    data_days: int | None = None
     longterm_avg_spills: float | None = None
     ngr_easting: float | None = None
     ngr_northing: float | None = None
@@ -128,6 +133,7 @@ class EAAnnualReturn(BaseModel):
     edm_commission_year: int | None = None
     edm_commission_cohort: str | None = None
     edm_commission_label: str | None = None
+    source_dataset: str | None = None
 
 
 class SensorHardwareRecord(BaseModel):
@@ -295,6 +301,8 @@ CREATE TABLE IF NOT EXISTS assets (
     ea_latest_spills INTEGER,
     ea_latest_hours DOUBLE,
     ea_latest_edm_pct DOUBLE,
+    ea_latest_events INTEGER,
+    ea_latest_data_days INTEGER,
     wfd_waterbody_id VARCHAR,
     wfd_waterbody_name VARCHAR,
     hydro_receptor_class VARCHAR NOT NULL DEFAULT 'unknown',
@@ -360,6 +368,9 @@ CREATE TABLE IF NOT EXISTS ea_annual_returns (
     edm_commission_year INTEGER,
     edm_commission_cohort VARCHAR,
     edm_commission_label VARCHAR,
+    overflow_events INTEGER,
+    data_days INTEGER,
+    source_dataset VARCHAR,
     PRIMARY KEY (unique_id, annual_return_year)
 );
 
@@ -549,6 +560,40 @@ CREATE INDEX IF NOT EXISTS idx_river_links_basin ON river_links(basin_id);
 CREATE INDEX IF NOT EXISTS idx_asset_snap_link ON asset_river_snap(link_id);
 CREATE INDEX IF NOT EXISTS idx_wwtw_flow_asset_time ON wwtw_flow_timeseries(asset_uid, stream_type, timestamp_utc);
 CREATE INDEX IF NOT EXISTS idx_wwtw_qual_asset_time ON wwtw_quality_samples(asset_uid, determinand, timestamp_utc);
+
+-- The latest status of each monitor. A monitor that is not in its company's latest poll has no
+-- current status, because the feed left it out or could not be read. It gets status_code -1
+-- (offline / no data), so that it never passes for one that is not discharging. What the feed
+-- last said about it is in last_status_code, at observed_at_utc.
+CREATE OR REPLACE VIEW latest_status AS
+WITH latest AS (
+    SELECT *, split_part(asset_uid, ':', 1) AS company
+    FROM monitor_observations
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY asset_uid ORDER BY observed_at_utc DESC) = 1
+),
+polled AS (
+    SELECT company, MAX(polled_at_utc) AS polled_at_utc
+    FROM (
+        SELECT company, observed_at_utc AS polled_at_utc FROM latest
+        UNION ALL
+        SELECT source, observed_at_utc FROM raw_snapshots
+    )
+    GROUP BY company
+),
+dated AS (
+    SELECT latest.*, observed_at_utc >= polled_at_utc AS in_latest_poll
+    FROM latest JOIN polled USING (company)
+)
+SELECT
+    asset_uid,
+    observed_at_utc,
+    in_latest_poll,
+    CASE WHEN in_latest_poll THEN dated.status_code ELSE -1 END AS status_code,
+    dated.status_code AS last_status_code,
+    CASE WHEN in_latest_poll THEN dated.status_start_utc END AS status_start_utc,
+    latest_event_start_utc,
+    latest_event_end_utc
+FROM dated;
 """
 
 

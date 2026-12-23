@@ -57,7 +57,9 @@ export function searchSources(
     const kindOrder: EntityKind[] = ["beach", "shellfish", "river", "constituency", "aonb", "senedd"];
     kindOrder.forEach((kind, ki) => {
       for (const e of entities.entities[kind] ?? []) {
-        const rank = matchRank(e.name, query);
+        const otherName = e.other_names?.find((n) => matchRank(n, query) >= 0);
+        let rank = matchRank(e.name, query);
+        if (rank < 0 && otherName) rank = matchRank(otherName, query);
         if (rank < 0) continue;
         scored.push({
           r: {
@@ -65,7 +67,7 @@ export function searchSources(
             kind,
             slug: e.slug,
             label: e.name,
-            sub: `${ENTITY_LABELS[kind]} · ${e.assets.toLocaleString()} ${e.assets === 1 ? "monitor" : "monitors"}${e.boundary === "pre-2024" ? " · pre-2024 boundary" : ""}`,
+            sub: `${ENTITY_LABELS[kind]} · ${e.assets.toLocaleString()} ${e.assets === 1 ? "monitor" : "monitors"}${e.boundary === "pre-2024" ? " · pre-2024 boundary" : ""}${otherName ? ` · also called ${otherName}` : ""}`,
           },
           score: rank * 10 + ki + (e.boundary === "pre-2024" ? 5 : 0),
         });

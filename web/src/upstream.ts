@@ -111,8 +111,8 @@ export function upstreamOfRiver(ix: UpstreamIndex, outfalls: OutfallGeoJSON, nam
 }
 
 /**
- * Overflows upstream of one recorded against the water, and all those on rivers that
- * reach the sea within WATER_MOUTH_KM of one. `direct` are the overflows recorded against it.
+ * Overflows upstream of one linked to the water, and all those on rivers that reach the
+ * sea within WATER_MOUTH_KM of one. `direct` are the overflows linked to it.
  */
 export function upstreamOfWater(
   ix: UpstreamIndex,
@@ -172,10 +172,19 @@ export function upstreamLineHtml(kind: UpstreamKind, rows: UpstreamRow[] | null)
   }
   const recent = rows.filter((r) => r.p.s === "recent_48h").length;
   const offline = rows.filter((r) => r.p.s === "offline").length;
-  const count = `${active.length ? active.length.toLocaleString() : "none"} of ${n.toLocaleString()} monitored overflows ${active.length === 1 ? "is" : "are"} discharging`;
+  // "None" covers only the overflows that gave a status.
+  const known = n - offline;
+  if (known === 0) return `${lead}: no data from any of ${n.toLocaleString()} monitored overflows.${scope}${tail}`;
+  const count = active.length
+    ? `${active.length.toLocaleString()} of ${n.toLocaleString()} monitored overflows ${active.length === 1 ? "is" : "are"} discharging`
+    : known === n
+      ? `none of ${n.toLocaleString()} monitored overflows are discharging`
+      : known === 1
+        ? "the 1 monitored overflow with data is not discharging"
+        : `none of the ${known.toLocaleString()} monitored overflows with data are discharging`;
   const also = [
     recent ? `; ${recent.toLocaleString()} stopped in the last 48 h` : "",
-    offline ? `; ${offline.toLocaleString()} offline, status unknown` : "",
+    offline ? `; ${offline.toLocaleString()} offline / no data, status unknown` : "",
   ].join("");
   return `${lead}: ${count}${also}.${nearestText}${scope}${tail}`;
 }
@@ -183,7 +192,7 @@ export function upstreamLineHtml(kind: UpstreamKind, rows: UpstreamRow[] | null)
 const ONE_STATUS: Record<DisplayState, string> = {
   discharging: "is discharging",
   recent_48h: "stopped discharging in the last 48 h",
-  offline: "is offline, status unknown",
+  offline: "is offline / no data, status unknown",
   not_discharging: "is not discharging",
 };
 

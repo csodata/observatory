@@ -48,8 +48,9 @@ export const GLOSSARY = {
   status_offline: {
     title: "Offline / no data",
     summary:
-      "The feed gives no usable status for this monitor, so whether it is discharging is unknown.",
-    formula: "status_code = -1 in the latest water-company feed.",
+      "The feed gives no usable status for this monitor, or left it out of the latest poll, so whether it is discharging is unknown.",
+    formula:
+      "status_code = -1 in the latest poll, or the monitor is not in the latest poll of its company. In that case lo gives the time it was last listed, and los its status then.",
     caveat:
       "An offline monitor can miss a discharge, which matters most when it goes offline in rain.",
     methodAnchor: "method-bitemporal",
@@ -59,7 +60,7 @@ export const GLOSSARY = {
     summary:
       "What each storm overflow monitor last reported to its water company. Select a status to show only those monitors, then select others to add them.",
     formula:
-      "Discharging: status_code = 1. Recent ≤48 h: status_code = 0 and latest_event_end_utc within 48 hours of observed_at_utc. Not discharging: status_code = 0 with no such event. Offline: status_code = -1. Each count applies every filter except status.",
+      "Discharging: status_code = 1. Recent ≤48 h: status_code = 0 and latest_event_end_utc within 48 hours of observed_at_utc. Not discharging: status_code = 0 with no such event. Offline: status_code = -1, or not in the latest poll. Each count applies every filter except status.",
     caveat:
       "Not discharging does not mean the water is safe. Monitors record storm overflow discharges only, and an offline monitor may miss one.",
     methodAnchor: "method-bitemporal",
@@ -85,11 +86,11 @@ export const GLOSSARY = {
   flag_coastal: {
     title: "Bathing or shellfish link",
     summary:
-      "Shows monitors recorded as discharging to a designated bathing or shellfish water. It can also add monitors upstream, within a range you choose.",
+      "Links a monitor to a designated bathing or shellfish water. The map filter can also add monitors upstream, within a range you choose.",
     formula:
-      "Direct: bathing_water_name or shellfish_water_name is set. Upstream: dmk within the chosen mouth distance, and travel time or river distance to the sea within the chosen range.",
+      "Direct: the monitor's annual return or company feed names the water (bw or sf). If neither names a designated bathing water, a coastal, estuary or Welsh Water monitor is linked to the nearest one on the Environment Agency or Natural Resources Wales list within 2 km, in a straight line (Derived). Upstream: dmk within the chosen mouth distance, and travel time or river distance to the sea within the chosen range.",
     caveat:
-      "Direct links come from annual returns and company records, so an overflow they leave out is missed. A link does not show that a discharge reaches the water.",
+      "A monitor linked by distance may not discharge to that water. Welsh Water's own links are by distance too. No link shows that a discharge reaches the water.",
     methodAnchor: "method-transport",
   },
   coastal_upstream_range: {
@@ -106,7 +107,7 @@ export const GLOSSARY = {
     summary:
       "Other monitored overflows whose water flows past this point on its way down the river, with the latest status of each.",
     formula:
-      "Monitor page: overflows whose path down the river network passes this one. River page: overflows on rivers that flow into it. Bathing or shellfish water page: overflows upstream of one recorded against the water, and all those on rivers that reach the sea within 5 km of one, in a straight line. Distance is measured along the river. Links from river_paths.json (Derived); status from the latest poll (Observed).",
+      "Monitor page: overflows whose path down the river network passes this one. River page: overflows on rivers that flow into it. Bathing or shellfish water page: overflows upstream of one linked to the water, and all those on rivers that reach the sea within 5 km of one, in a straight line. Distance is measured along the river. Links from river_paths.json (Derived); status from the latest poll (Observed).",
     caveat:
       "Counts only overflows that can be placed on the river network, so the true number can be higher. A discharge upstream may not have reached this point, and this does not show what state the water is in.",
     methodAnchor: "method-transport",
@@ -136,7 +137,7 @@ export const GLOSSARY = {
     summary:
       "The designated bathing or shellfish water that this river leads to first.",
     formula:
-      "1. The water named on the annual return of the first overflow downstream that has one. 2. Otherwise the water nearest to the river mouth within 10 km: a straight line from the mouth to the nearest overflow recorded against it. 3. Otherwise nothing is shown. Fields dbw and dmk, where dmk = 0 means rule 1 (Derived).",
+      "1. The water named in the annual return or company feed of the first overflow downstream that has one. Bathing waters on neither official list are left out. 2. Otherwise the water nearest to the river mouth within 10 km: a straight line from the mouth to the nearest overflow recorded against it. 3. Otherwise nothing is shown. Fields dbw and dmk, where dmk = 0 means rule 1 (Derived).",
     caveat:
       "A bathing water is missed when no overflow on that stretch is recorded against it. This shows where the river leads. It does not show that a discharge arrives there, or in what state.",
     methodAnchor: "method-transport",
@@ -154,9 +155,10 @@ export const GLOSSARY = {
   flag_high_spiller: {
     title: "40 or more spills a year",
     summary:
-      "Monitors with 40 or more counted spills in the latest annual return (EA, NRW or SEPA).",
-    formula: "ea_latest_spills (12/24h block method) ≥ 40.",
-    caveat: "Scottish Water reports raw event counts rather than EA 12/24h blocks in some returns.",
+      "Monitors in England and Wales with 40 or more counted spills in the latest annual return (EA or NRW).",
+    formula: "es ≥ 40, where es is the 12/24 h count (ea_latest_spills).",
+    caveat:
+      "Scottish monitors are never flagged, because Scottish Water reports events and not 12/24 h counts. That does not mean they spill less.",
     methodAnchor: "method-12-24h",
   },
   weather_attribution: {
@@ -181,7 +183,7 @@ export const GLOSSARY = {
     summary:
       "Links each live monitor to its record in the official annual returns from EA (England), NRW (Wales) and SEPA (Scotland).",
     formula:
-      "First by the same unique ID (England and Scotland), then by the same permit reference (Wales).",
+      "First by the same unique ID (England and Scotland), then by the same permit number (mostly Wales), if no year lists that permit on more than one record.",
     caveat:
       "A monitor whose ID or permit differs between the feed and the return stays unmatched, so its page shows no annual figures.",
     methodAnchor: "method-coverage",
@@ -250,15 +252,26 @@ export const GLOSSARY = {
     formula:
       "First block covers up to 12 hours from onset (= 1 spill); each subsequent 24-hour block with discharge adds +1 spill.",
     caveat:
-      "Scottish Water / SEPA returns may report ungrouped event counts rather than 12/24h blocks.",
+      "A year has 365 or 366 days, so the method cannot give much more than that. Scottish Water does not use it. Its event counts are shown apart, marked as events.",
     methodAnchor: "method-12-24h",
+  },
+  scottish_events: {
+    title: "Events reported by Scottish Water",
+    summary:
+      "Scottish Water reports how many events each monitor recorded, not spills counted with the 12/24 h method. It also reports days with data, not the share of the year a monitor worked.",
+    formula:
+      "overflow_events = Overflow_Events_<year> and data_days = Data_Days_<year> in Scottish Water's returns, or countedSpills<year> and noOfDaysData<year> in The Rivers Trust's copy. Shown as published (Reported).",
+    caveat:
+      "Do not compare either figure with England or Wales. Several short events in one day count once under the 12/24 h method, so event counts can be much higher: 40 monitors had more than 366 events in 2025.",
+    methodAnchor: "method-coverage",
   },
   edm_uptime: {
     title: "Time monitors were working",
-    summary: "The average share of the year that monitors were working.",
+    summary:
+      "The average share of the year that monitors in England and Wales were working.",
     formula: "Mean of edm_operation_pct across the monitors in scope that reported it.",
     caveat:
-      "An average can hide single monitors that worked for little of the year. Monitors with no figure are left out.",
+      "An average can hide single monitors that worked for little of the year. Monitors with no figure are left out, as are all of Scottish Water's, which report days with data instead.",
     methodAnchor: "method-coverage",
   },
   coverage_shift_2023: {
@@ -266,7 +279,7 @@ export const GLOSSARY = {
     summary:
       "Multi-year UK totals reflect both the weather and more monitors being reported, above all in Wales in 2023 and Scotland in 2025.",
     formula:
-      "Dŵr Cymru Welsh Water grew from 124 to 2,177 monitors in 2023. Scottish Water grew from 273 to 1,287 in 2025.",
+      "Dŵr Cymru Welsh Water grew from 126 to 2,258 records in 2023. Scottish Water grew from 273 to 1,287 in 2025.",
     caveat: "Use the per-monitor view to compare years.",
     methodAnchor: "method-coverage",
   },
@@ -316,10 +329,11 @@ export const GLOSSARY = {
   solent_bwq: {
     title: "Solent bathing water samples",
     summary:
-      "Compares EA Bathing Water E. coli and enterococci samples taken ≤48h after a genuine spill against baseline samples (>48h).",
-    formula: "Median cfu/100 ml for post-spill (≤48h) vs. baseline samples across 2021–2023.",
+      "Compares bacteria in Environment Agency samples taken during or soon after a recorded discharge with samples taken at other times.",
+    formula:
+      "Median E. coli and intestinal enterococci, cfu/100 ml, at 14 bathing waters, 2021–2023. After a discharge = a discharge that Southern Water classed as genuine at the same bathing water started before the sample and ended no more than 48 h before it. Each sample counts once, using its latest record. “<10” means the laboratory reported fewer than 10.",
     caveat:
-      "If n = 0, no cached EA Bathing Water samples were available for this static build (API rate-limit / offline build).",
+      "The waters are pooled. Some have no sample after a discharge, and most have fewer than 10. Samples are one moment each, about 10 to 20 a year per water. Rain, rivers and other sources also raise counts, and only discharges in the Southern Water record are known. The source does not state the time zone of its samples, so they are read as UK time.",
     methodAnchor: "method-tidal",
   },
   morning_peak: {
@@ -373,17 +387,17 @@ export const GLOSSARY = {
   coastal_plume_model: {
     title: "Coastal plume model",
     summary:
-      "Estimates where discharges from coastal outfalls and river mouths spread at sea over the last 72 hours. The shaded field is drawn only on water cells of a 100 m shoreline mask, so it cannot cover land.",
+      "Estimates where discharges from coastal outfalls and river mouths spread at sea, hour by hour, over the hours on the timeline. The shaded field is drawn only on water cells of a 100 m shoreline mask, so it cannot cover land.",
     formula:
       "Particles (8 per source-hour, mass = hourly CSO-hour load / 8) move with surface currents (tier `forcing_tier`: Met Office AMM15 1.5 km when available, else Open-Meteo point currents, else a synthetic M2 + S2 tide used only for hours with no current) plus wind drift (1.5% on AMM15, 3% otherwise), and a random walk with K_h = 12 m²/s. Within 500 m of land the cross-shore K_h ramps down to 10% with the Visser (1997) drift correction. A step that would cross land is reflected about the shore normal, or held. Mass is deposited on water cells of a 100 m OSGB mask from OpenStreetMap land polygons and smoothed by no-flux diffusion (about 200 m for particles under 6 h old, 600 m after). Value = relative CSO-hour index per 100 m cell. E. coli tracer decays with T90 = 8 h by day, 30 h by night.",
     caveat:
-      "Screening estimate, not yet checked against bathing-water samples. Coarse forcing tiers miss harbour and channel circulation, and the upper tidal reaches of some estuaries (for example the Thames above Southend) sit outside the coastal mask and are covered by the river model instead.",
+      "Screening estimate, not yet checked against bathing-water samples. The colour scale runs up to the highest value on the timeline, so it can change with the hours shown. Coarse forcing tiers miss harbour and channel circulation, and the upper tidal reaches of some estuaries (for example the Thames above Southend) sit outside the coastal mask and are covered by the river model instead.",
     methodAnchor: "method-transport",
   },
   map_mode: {
     title: "Monitors or spread estimate",
     summary:
-      "The map shows one kind of evidence at a time. Monitors (observed) shows what each storm overflow monitor last reported. Spread estimate (model) adds the 72-hour river and coastal model, with its timeline.",
+      "The map shows one kind of evidence at a time. Monitors (observed) shows what each storm overflow monitor last reported. Spread estimate (model) adds the river and coastal model, with a timeline of the last 72 hours or up to 8 days.",
     formula:
       "Observed: latest company feed status per monitor. Model: river load and coastal plume field from the transport model, driven by reported discharge durations (Model estimate).",
     caveat:
@@ -403,9 +417,10 @@ export const GLOSSARY = {
     title: "Cumulative over the window",
     summary:
       "Adds up the estimated load, hour by hour, to the time on the timeline instead of showing that hour alone.",
-    formula: "Cumulative(r, t) = Σ_{τ=0..t} C(r, τ) Δτ (unit-hours of CSO load).",
+    formula:
+      "Cumulative(r, t) = Σ_{τ=0..t} C(r, τ) Δτ (unit-hours of CSO load), where 0 is the first hour on the timeline. The river colour scale grows with the length of the timeline.",
     caveat:
-      "A relative index with no physical unit. One short, strong pulse and a long, weak one can give the same total.",
+      "Totals start from the first hour shown, so they change when you change the hours on the timeline. A relative index with no physical unit. One short, strong pulse and a long, weak one can give the same total.",
     methodAnchor: "method-transport",
   },
   top_basins: {
@@ -422,7 +437,7 @@ export const GLOSSARY = {
     summary:
       "Shows what each colour and shape on the map means. Use the same rows to change what colour shows and to turn layers on or off.",
     formula:
-      "Monitors use the latest poll, at the time shown in the header. Spread estimate layers and rain use the hour on the timeline (`transport_timeline.json`, `rain_radar.bin`), which is rounded to the hour and can trail the latest poll.",
+      "Monitors use the latest poll, at the time shown in the header. Spread estimate layers and rain use the hour on the timeline (`transport_timeline.json`, `rain_radar.bin`, and their `earlier` files for hours before the last 72), which is rounded to the hour and can trail the latest poll.",
     caveat:
       "Each layer has its own data time. Spread estimate layers appear only when the map shows the spread estimate.",
   },
@@ -487,11 +502,11 @@ export const GLOSSARY = {
   protected_waters_layer: {
     title: "Designated bathing & shellfish waters",
     summary:
-      "Locations of designated bathing waters (EA API + Welsh proximity retrofit) and shellfish waters (case-insensitively deduplicated across annual returns), paired with linked outfall counts and 2025 spill totals.",
+      "Bathing waters on the official lists for England and Wales, with their annual classification, and shellfish waters named in annual returns. Each shows its linked monitors and their 2025 totals.",
     formula:
-      "Bathing water points from EA Bathing Water Quality API; unlabelled coastal/Welsh assets matched within 2.0 km; shellfish waters grouped by normalized name.",
+      "Lists: Environment Agency (England) and Natural Resources Wales. Joined names in records are separated, and older names updated, to match the lists. A monitor whose records name no listed bathing water is linked to the nearest within 2.0 km, if it is coastal, estuarine or Welsh Water's. A bathing water on neither list is marked \"not designated\". Shellfish waters are grouped by name.",
     caveat:
-      "Annual bathing water classifications (Excellent, Good, Sufficient, Poor) are multi-year regulatory grades and never indicate current bacterial levels or whether water is safe to enter.",
+      "Annual bathing water classifications (Excellent, Good, Sufficient, Poor) are multi-year regulatory grades and never indicate current bacterial levels or whether water is safe to enter. For 15 Welsh waters the 2026 grade leaves out samples from 2024, and Natural Resources Wales says that some of these grades are less certain. Scottish bathing waters are not included.",
     methodAnchor: "method-protected-waters",
   },
   place_search_radius: {
@@ -591,7 +606,7 @@ export const GLOSSARY = {
     formula:
       "COUNT(*) where ea_latest_edm_pct = 0 (zero reporting) or 0 < ea_latest_edm_pct < 50 (low reporting) from ea_annual_returns (Reported).",
     caveat:
-      "Total spill hours for areas with low-reporting monitors represent a lower bound on actual discharges.",
+      "Total spill hours for areas with low-reporting monitors represent a lower bound on actual discharges. Scottish monitors are not counted, because Scottish Water reports days with data instead.",
     methodAnchor: "method-coverage",
   },
   dwf_consent: {

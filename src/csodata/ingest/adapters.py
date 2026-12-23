@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -17,6 +18,10 @@ from csodata.schema import Asset, MonitorObservation, StatusCode
 
 UK_TZ = ZoneInfo("Europe/London")
 
+# Rows that one ArcGIS response can hold when resultType is "standard" (the layers'
+# standardMaxRecordCount). Without it the limit is 1,000 or 2,000 rows.
+ARCGIS_PAGE_SIZE = 16_000
+
 
 @dataclass
 class AdapterResult:
@@ -25,6 +30,8 @@ class AdapterResult:
     assets: list[Asset]
     observations: list[MonitorObservation]
     raw_rows: list[dict[str, Any]]
+    # How many different monitors the feed says it lists, if it can be asked.
+    listed: int | None = None
 
 
 def _ms_to_utc(ms: Any) -> datetime | None:
@@ -105,6 +112,60 @@ async def request_json_with_retry(
     raise last_exc
 
 
+async def read_arcgis_layer(
+    client: httpx.AsyncClient,
+    company: str,
+    query_url: str,
+    id_field: str,
+    page_size: int = ARCGIS_PAGE_SIZE,
+) -> tuple[list[dict[str, Any]], int | None]:
+    """Read every row of a layer, and how many different monitors the layer says it lists.
+
+    Pages of one layer can disagree. Some companies empty and refill their layer at each update,
+    which gives every row a new OBJECTID in a new order. Each page is also cached by itself for up
+    to five minutes. When page 1 is from before an update and page 2 from after it, some monitors
+    come twice and others not at all.
+
+    - ``resultType=standard`` fits a whole layer into one response, which cannot disagree with itself.
+    - Any further pages follow the monitor ID, which stays the same through an update. OBJECTID,
+      the layer's own unique ID, does not, so it only separates rows that share a monitor ID.
+    - ``_ts`` is new for each read, so that no page comes from the cache.
+    """
+    shared = {"where": "1=1", "f": "json", "returnGeometry": "false", "_ts": time.time_ns()}
+
+    async def query(**params: Any) -> dict[str, Any]:
+        payload = await request_json_with_retry(client, query_url, params={**shared, **params})
+        if "error" in payload:
+            raise RuntimeError(f"ArcGIS error for {company}: {payload['error']}")
+        return payload
+
+    rows: list[dict[str, Any]] = []
+    max_pages = 50
+    for _ in range(max_pages):
+        payload = await query(
+            outFields="*",
+            orderByFields=f"{id_field},OBJECTID",
+            resultType="standard",
+            resultRecordCount=page_size,
+            resultOffset=len(rows),
+        )
+        features = payload.get("features") or []
+        rows.extend(f.get("attributes") or {} for f in features)
+        if not features:
+            break
+        if not payload.get("exceededTransferLimit") and len(features) < page_size:
+            break
+
+    try:
+        counted = await query(
+            outFields=id_field, returnDistinctValues="true", returnCountOnly="true"
+        )
+        listed = int(counted["count"])
+    except (httpx.HTTPError, RuntimeError, KeyError, TypeError, ValueError):
+        listed = None  # The count only checks the rows, so losing it must not lose them.
+    return rows, listed
+
+
 class WaterCompanyAdapter(ABC):
     """Base interface for UK water company live EDM feeds."""
 
@@ -126,7 +187,7 @@ class ArcGISStreamAdapter(WaterCompanyAdapter):
         company: str,
         display_name: str,
         query_url: str,
-        page_size: int = 1000,
+        page_size: int = ARCGIS_PAGE_SIZE,
     ) -> None:
         self.company = company
         self.display_name = display_name
@@ -136,30 +197,9 @@ class ArcGISStreamAdapter(WaterCompanyAdapter):
     async def fetch(
         self, client: httpx.AsyncClient, snapshot_id: str, observed_at_utc: datetime
     ) -> AdapterResult:
-        raw_rows: list[dict[str, Any]] = []
-        offset = 0
-        max_pages = 50
-
-        for _ in range(max_pages):
-            params = {
-                "where": "1=1",
-                "outFields": "*",
-                "f": "json",
-                "resultRecordCount": self.page_size,
-                "resultOffset": offset,
-            }
-            payload = await request_json_with_retry(client, self.query_url, params=params)
-            if "error" in payload:
-                raise RuntimeError(f"ArcGIS error for {self.company}: {payload['error']}")
-            features = payload.get("features") or []
-            if not features:
-                break
-            for feat in features:
-                attrs = feat.get("attributes") or {}
-                raw_rows.append(attrs)
-            offset += len(features)
-            if not payload.get("exceededTransferLimit") and len(features) < self.page_size:
-                break
+        raw_rows, listed = await read_arcgis_layer(
+            client, self.company, self.query_url, "Id", self.page_size
+        )
 
         assets: list[Asset] = []
         observations: list[MonitorObservation] = []
@@ -226,6 +266,7 @@ class ArcGISStreamAdapter(WaterCompanyAdapter):
             assets=assets,
             observations=observations,
             raw_rows=raw_rows,
+            listed=listed,
         )
 
 
@@ -326,27 +367,9 @@ class WelshWaterAdapter(WaterCompanyAdapter):
     async def fetch(
         self, client: httpx.AsyncClient, snapshot_id: str, observed_at_utc: datetime
     ) -> AdapterResult:
-        raw_rows: list[dict[str, Any]] = []
-        offset = 0
-        page_size = 1000
-        for _ in range(50):
-            params = {
-                "where": "1=1",
-                "outFields": "*",
-                "f": "json",
-                "resultRecordCount": page_size,
-                "resultOffset": offset,
-            }
-            payload = await request_json_with_retry(client, self.QUERY_URL, params=params)
-            if "error" in payload:
-                raise RuntimeError(f"ArcGIS error for {self.company}: {payload['error']}")
-            features = payload.get("features") or []
-            if not features:
-                break
-            raw_rows.extend((f.get("attributes") or {}) for f in features)
-            offset += len(features)
-            if not payload.get("exceededTransferLimit") and len(features) < page_size:
-                break
+        raw_rows, listed = await read_arcgis_layer(
+            client, self.company, self.QUERY_URL, "DCWW_ID"
+        )
 
         assets: list[Asset] = []
         observations: list[MonitorObservation] = []
@@ -419,6 +442,7 @@ class WelshWaterAdapter(WaterCompanyAdapter):
             assets=assets,
             observations=observations,
             raw_rows=raw_rows,
+            listed=listed,
         )
 
 

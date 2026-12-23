@@ -19,11 +19,21 @@ Each spill that a monitor reports is routed down the OS Open Rivers network from
 | Canal | 0.08 × Q^0.20, clipped to 0.05–0.25 |
 | Lake or reservoir | 0.06 × Q^0.20, clipped to 0.04–0.18 |
 
-**Timing.** A spill is split into release parcels of at most 30 minutes, and at most 320 of them. Each parcel crosses each link in the time that link takes at the flow when the parcel enters it. Water spilled after a river rises therefore reaches the sea sooner than water spilled before the rise. Where every link so far has constant flow, all parcels share one lag and the model uses the exact block pulse instead, which gives the same answer faster.
+**Timing.** A spill is split into release parcels of 30 minutes, counted from its start, with a shorter one at the end. An ongoing spill therefore keeps the parcels it had, and past hours do not shift when the next build adds an hour. Each parcel crosses each link in the time that link takes at the flow when the parcel enters it. Water spilled after a river rises therefore reaches the sea sooner than water spilled before the rise. Where every link so far has constant flow, all parcels share one lag and the model uses the exact block pulse instead, which gives the same answer faster.
 
-**Spread, decay and dilution.** Arrivals are spread by a Gaussian whose width grows with the square root of travel time. The E. coli tracer decays with a T90 of 24 h over each parcel's own travel time. Dilution is the ratio of source to downstream discharge, each taken as its median over the run.
+**Spread, decay and dilution.** Arrivals are spread by a Gaussian whose width grows with the square root of travel time. The E. coli tracer decays with a T90 of 24 h over each parcel's own travel time. Dilution is the ratio of source to downstream discharge, each taken as its median over the statistics window and the 96 h before it.
 
-Water released more than 96 h before the window start is not routed.
+**Hours.** `run_river_transport` works with three spans:
+
+| Span | Length | Used for |
+| --- | --- | --- |
+| Timeline (`hours`) | 8 days | Load on each reach, by hour |
+| Statistics (`stats_hours`) | Last 72 h of the timeline | Contributors, totals, rankings and peaks |
+| Lead (`lead_hours`) | 72 h before the timeline | River-mouth load only, for the coastal model to start from |
+
+Water released more than 96 h before the lead starts is not routed. `timeline_hours` keeps the timeline from starting before the first poll.
+
+**Parallel runs.** Rivers that never meet do not affect each other. Events are grouped by the end of their network and each group is routed in its own process. The result is the same for any number of processes.
 
 ## River mouths
 
@@ -75,6 +85,10 @@ On the 21 Dec 2026 lakehouse (4,809 spill events, run ending 19 Dec 2026 13:00 G
 - 234 gauges were matched, all with hourly history. Over the 7 days, the median gauge's highest hourly flow was 3.4 times its lowest.
 - `run_river_transport` took 8.3 s, against 3.9 s with one reading per gauge.
 - Compared with one reading per gauge, the median lag to the river mouth stayed at 11.1 h, and 90% of lags moved by between −5% and +9%. Speed scales with about the cube root of discharge, and the basin median smooths single gauges, so a threefold change in flow moves a lag by about a third.
+
+On 23 Dec 2026, with 11 days of routing for a 192 h timeline on a lakehouse of the size the live build has (19,337 events, 20,401 reaches), the run took 12.8 s on four cores. The earlier code took 22.3 s for 72 h (17,849 events).
+
+Parcels now start with the spill. On one river system in twenty (1,489 reaches), both versions were compared with a run of 3-minute parcels and bins. The largest error on a reach, as a share of its peak, was 3.4% at the median reach against 6.3% before, and 23% against 27% at the 90th percentile. The 15-minute arrival bins cause most of what is left. Total load at the mouths did not change.
 
 ## Known limits
 
