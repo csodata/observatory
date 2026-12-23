@@ -32,3 +32,6 @@ web/.env.local
 ops/cron-trigger/.wrangler/
 .claude/
 .licenses/
+
+# Unpublished manuscripts: kept in their own private repository
+/private/

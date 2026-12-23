@@ -6,6 +6,10 @@ Guidance for coding agents working in this repository.
 
 `csodata` is a Python lakehouse (`src/csodata/`) that polls UK water company storm overflow feeds, reconstructs discharge events and exports static data bundles. `web/` is the static observatory front end (Vite, TypeScript, MapLibre GL) that reads those bundles from `web/public/data/`.
 
+## Unpublished work (mandatory)
+
+This repository is public. Draft papers, their analysis, figures and notes live in `private/`, which git ignores here and which has its own private repository. Never commit them to this repository, and never quote their results in a commit, pull request, issue, workflow artifact or the site. When a paper is published, link to it by DOI.
+
 ## Commands
 
 ```bash
