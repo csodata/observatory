@@ -41,11 +41,6 @@ def build_data_checks(store: LakehouseStore, out_dir: Path, now_utc: datetime) -
 
     # 1. Annual-return matching
     by_id = by_permit = ambiguous = none = 0
-    permit_uids: dict[str, set[str]] = {}
-    for r in store.query_df(
-        "SELECT DISTINCT unique_id, permit_ref FROM ea_annual_returns WHERE permit_ref IS NOT NULL"
-    ).to_dicts():
-        permit_uids.setdefault(str(r["permit_ref"]).strip(), set()).add(str(r["unique_id"]))
     ambiguous_by_company: Counter[str] = Counter()
     for a in assets:
         src, permit = str(a["source_asset_id"]), a.get("ea_permit_id")
@@ -54,11 +49,21 @@ def build_data_checks(store: LakehouseStore, out_dir: Path, now_utc: datetime) -
             by_id += 1
         elif uid:
             by_permit += 1
-        elif permit and len(permit_uids.get(str(permit).strip(), ())) > 1:
+        elif returns.is_shared(permit):
             ambiguous += 1
             ambiguous_by_company[a["company"]] += 1
         else:
             none += 1
+
+    # Records held for each year, to compare with the count each source publishes.
+    records_by_year: dict[str, dict[str, int]] = {}
+    for year, source, n in store.conn.execute(
+        """
+        SELECT annual_return_year, source_dataset, COUNT(*) FROM ea_annual_returns
+        GROUP BY ALL ORDER BY annual_return_year, source_dataset
+        """
+    ).fetchall():
+        records_by_year.setdefault(str(year), {})[str(source)] = int(n)
 
     # 2. Constituency names and nations
     resolver = ConstituencyResolver((a.get("constituency"), a.get("company")) for a in assets)
@@ -120,6 +125,7 @@ def build_data_checks(store: LakehouseStore, out_dir: Path, now_utc: datetime) -
             "not_matched_shared_permit_by_company": dict(ambiguous_by_company),
             "not_matched_other": none,
         },
+        "annual_return_records": records_by_year,
         "constituencies": {
             "ons_suffix_removed": suffix_stripped,
             "plain_name_in_england": plain_in_england,

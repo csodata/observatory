@@ -3,6 +3,7 @@
 // and the UK tidal-persistence audit. No new modelling. The Solent study
 // remains as a case study (#coastal).
 
+import { countCell } from "./annualCounts";
 import { type Finding, findingsBlockHtml } from "./findings";
 import { COMPANY_LABELS, escapeHtml, formatRelativeAge, formatUkDateTime, tierTag } from "./format";
 import { renderSortableTable } from "./table";
@@ -196,7 +197,7 @@ export function renderUkCoastView(opts: {
       { key: "name", label: "Monitor", sortValue: (f) => f.properties.n, render: (f) => `<span class="row-link">${escapeHtml(f.properties.n)}</span>` },
       { key: "company", label: "Company", sortValue: (f) => f.properties.c, render: (f) => escapeHtml(COMPANY_LABELS[f.properties.c] ?? f.properties.c) },
       { key: "water", label: "Receiving water", sortValue: (f) => f.properties.w, render: (f) => escapeHtml(f.properties.w) },
-      { key: "spills", label: "Counted spills", align: "right", sortValue: (f) => f.properties.es ?? -1, render: (f) => (f.properties.es ?? "&mdash;").toLocaleString() },
+      { key: "spills", label: "Counted spills", align: "right", sortValue: (f) => f.properties.es ?? -1, render: (f) => escapeHtml(countCell(f.properties.es, f.properties.ee)) },
       { key: "hours", label: "Hours", align: "right", sortValue: (f) => f.properties.eh ?? -1, render: (f) => (f.properties.eh ?? 0).toLocaleString() },
     ],
   });

@@ -353,7 +353,7 @@
                     <button type="button" class="explain-btn" data-explain-key="flag_coastal" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain bathing or shellfish link">i</button>
                   </span>
                   <span class="chip-wrap">
-                    <button type="button" class="chip" id="toggle-high-spiller" aria-pressed="false">&ge;40 spills/yr</button>
+                    <button type="button" class="chip" id="toggle-high-spiller" aria-pressed="false">&ge;40 spills/yr (England, Wales)</button>
                     <button type="button" class="explain-btn" data-explain-key="flag_high_spiller" aria-haspopup="dialog" aria-expanded="false" aria-label="Explain 40 or more spills a year">i</button>
                   </span>
                   <button type="button" class="chip active hidden" id="clear-key-filter"></button>
@@ -772,14 +772,26 @@
               <h3>6. UK Regulatory Coverage (EA / NRW / SEPA)</h3>
               <p>
                 Annual returns are harmonized across England (EA), Wales (NRW / D&#373;r Cymru,
-                expanded 124 &rarr; 2,177 assets in 2023), and Scotland (SEPA / Scottish Water,
-                expanded 273 &rarr; 1,287 assets in 2025). Always use Per-Monitor normalization for multi-year comparisons.
+                expanded 126 &rarr; 2,258 records in 2023), and Scotland (SEPA / Scottish Water,
+                expanded 273 &rarr; 1,287 records in 2025). Always use Per-Monitor normalization for multi-year comparisons.
+              </p>
+              <p>
+                Every record a source publishes is kept. The Environment Agency&rsquo;s returns for
+                2021 and 2022 have no overflow ID, so each of their records has its own key
+                (<code>ea_2021_</code> or <code>ea_2022_</code>, then the source&rsquo;s
+                <code>GlobalID</code>). To follow an overflow back to those years, use the permit number.
+              </p>
+              <p>
+                Scottish Water reports the number of events and the days with data. England and Wales
+                report 12/24 h counts and the share of the year each monitor worked. The two are kept
+                in separate fields and are never added together or ranked as one. Spill hours cover
+                all three nations.
               </p>
               <p>
                 Each live monitor is matched to its annual returns by feed ID, or else by permit
-                number, but only when that permit names exactly one annual-return record. Look-alike
-                IDs are never matched: Welsh Water&rsquo;s <code>DCWW_777</code> and
-                <code>DCWW777</code> are different monitors. Monitors whose permit is shared by several
+                number, but only when no year lists that permit on more than one annual-return
+                record. Look-alike IDs are never matched: number 777 in Welsh Water&rsquo;s returns and
+                <code>DCWW777</code> in its feed are different monitors. Monitors whose permit is shared by several
                 records are left unmatched rather than risk counting one record twice. This
                 build&rsquo;s counts are in <a href="#forensics">How the data is checked</a>.
               </p>

@@ -87,7 +87,7 @@ export function trendsFindings(data: EATrends): Finding[] {
   ];
   if (last.mean_edm_pct !== null) {
     out.push({
-      text: `In ${last.year} monitors were working for ${last.mean_edm_pct}% of the year on average.`,
+      text: `In ${last.year} monitors in England and Wales were working for ${last.mean_edm_pct}% of the year on average.`,
       tier: "Reported",
     });
   }

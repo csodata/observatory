@@ -39,6 +39,13 @@ from csodata.ingest.protected_waters import build_protected_waters_geojson
 from csodata.schema import ensure_utc
 from csodata.storage import LakehouseStore
 
+# 12/24 h counts (England and Wales) and event counts (Scotland) are different measures. Each
+# total comes with the monitors in returns that use it, and is NULL, not 0, where there are none.
+COUNT_TOTALS_SQL = """SUM(counted_spills_12_24hr) AS total_spills,
+            COUNT(*) FILTER (WHERE source_dataset IS DISTINCT FROM 'scottish_water') AS spill_assets,
+            SUM(overflow_events) AS total_events,
+            COUNT(*) FILTER (WHERE source_dataset = 'scottish_water') AS event_assets,"""
+
 UK_ANNUAL_RAINFALL_ASSET = Path(__file__).parent / "assets" / "uk_annual_rainfall.json"
 
 
@@ -69,13 +76,14 @@ def load_uk_annual_rainfall(root_dir: Path) -> list[dict[str, Any]]:
 def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
     """Aggregate 5-year EA Annual Returns (2021-2025) and 2025 top constituencies/outfalls."""
     by_year = store.query_df(
-        """
+        f"""
         SELECT
             annual_return_year AS year,
             COUNT(*) AS assets,
-            COALESCE(SUM(counted_spills_12_24hr), 0) AS total_spills,
+            {COUNT_TOTALS_SQL}
             ROUND(COALESCE(SUM(total_duration_hrs), 0.0), 1) AS total_hours,
-            ROUND(AVG(edm_operation_pct), 1) AS mean_edm_pct
+            ROUND(AVG(edm_operation_pct), 1) AS mean_edm_pct,
+            ROUND(AVG(data_days), 0) AS mean_data_days
         FROM ea_annual_returns
         GROUP BY annual_return_year
         ORDER BY annual_return_year
@@ -83,14 +91,15 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
     ).to_dicts()
 
     by_company_year = store.query_df(
-        """
+        f"""
         SELECT
             water_company_name AS company,
             annual_return_year AS year,
             COUNT(*) AS assets,
-            COALESCE(SUM(counted_spills_12_24hr), 0) AS total_spills,
+            {COUNT_TOTALS_SQL}
             ROUND(COALESCE(SUM(total_duration_hrs), 0.0), 1) AS total_hours,
-            ROUND(AVG(edm_operation_pct), 1) AS mean_edm_pct
+            ROUND(AVG(edm_operation_pct), 1) AS mean_edm_pct,
+            ROUND(AVG(data_days), 0) AS mean_data_days
         FROM ea_annual_returns
         GROUP BY water_company_name, annual_return_year
         ORDER BY annual_return_year DESC, total_hours DESC
@@ -98,11 +107,11 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
     ).to_dicts()
 
     top_constituencies_2025 = store.query_df(
-        """
+        f"""
         SELECT
             constituency,
             COUNT(*) AS assets,
-            COALESCE(SUM(counted_spills_12_24hr), 0) AS total_spills,
+            {COUNT_TOTALS_SQL}
             ROUND(COALESCE(SUM(total_duration_hrs), 0.0), 1) AS total_hours
         FROM ea_annual_returns
         WHERE annual_return_year = 2025
@@ -124,6 +133,7 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
             water_company_name AS company,
             constituency,
             counted_spills_12_24hr AS spills,
+            overflow_events AS events,
             ROUND(total_duration_hrs, 1) AS hours,
             bathing_water,
             shellfish_water
@@ -145,6 +155,7 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
                 water_company_name AS company,
                 constituency,
                 counted_spills_12_24hr AS spills,
+                overflow_events AS events,
                 ROUND(total_duration_hrs, 1) AS hours,
                 bathing_water,
                 shellfish_water,
@@ -164,6 +175,7 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
             company,
             constituency,
             spills,
+            events,
             hours,
             bathing_water,
             shellfish_water
@@ -182,13 +194,13 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
         top_outfalls_by_company_2025.setdefault(row["company"], []).append(row)
 
     constituencies_by_co_rows = store.query_df(
-        """
+        f"""
         WITH agg AS (
             SELECT
                 water_company_name AS company,
                 constituency,
                 COUNT(*) AS assets,
-                COALESCE(SUM(counted_spills_12_24hr), 0) AS total_spills,
+                {COUNT_TOTALS_SQL}
                 ROUND(COALESCE(SUM(total_duration_hrs), 0.0), 1) AS total_hours
             FROM ea_annual_returns
             WHERE annual_return_year = 2025
@@ -202,6 +214,9 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
                 constituency,
                 assets,
                 total_spills,
+                spill_assets,
+                total_events,
+                event_assets,
                 total_hours,
                 ROW_NUMBER() OVER (
                     PARTITION BY company
@@ -209,7 +224,7 @@ def build_ea_trends(store: LakehouseStore) -> dict[str, Any]:
                 ) AS rn
             FROM agg
         )
-        SELECT company, constituency, assets, total_spills, total_hours
+        SELECT company, constituency, assets, total_spills, spill_assets, total_events, event_assets, total_hours
         FROM ranked
         WHERE rn <= 10
         ORDER BY company, total_hours DESC
@@ -278,7 +293,7 @@ def build_monitor_hardware_summary(store: LakehouseStore) -> dict[str, Any]:
     non_tel_all = int(
         store.conn.sql(
             """
-            SELECT COUNT(DISTINCT unique_id)
+            SELECT COUNT(*) -- records, not monitors: most IDs change between years
             FROM ea_annual_returns
             WHERE edm_operation_reason = 'non_telemetry_logger'
             """
@@ -324,8 +339,7 @@ def build_monitor_hardware_summary(store: LakehouseStore) -> dict[str, Any]:
         """
         SELECT
             edm_operation_reason AS reason,
-            COUNT(*) AS return_rows,
-            COUNT(DISTINCT unique_id) AS distinct_assets
+            COUNT(*) AS return_rows
         FROM ea_annual_returns
         WHERE edm_operation_reason IS NOT NULL
         GROUP BY edm_operation_reason
@@ -334,7 +348,6 @@ def build_monitor_hardware_summary(store: LakehouseStore) -> dict[str, Any]:
     ).to_dicts()
     for row in fault_reasons_all_years:
         row["return_rows"] = int(row["return_rows"])
-        row["distinct_assets"] = int(row["distinct_assets"])
 
     cohort_order = ("pre_2016", "2016_2019", "2020_2021", "2022_2023", "2024_plus")
     cohort_rows = store.query_df(
@@ -468,6 +481,8 @@ def export_web_bundles(
             a.ea_latest_spills,
             a.ea_latest_hours,
             a.ea_latest_edm_pct,
+            a.ea_latest_events,
+            a.ea_latest_data_days,
             a.ea_latest_edm_reason,
             a.ea_latest_edm_reason_raw,
             a.ea_fault_years,
@@ -631,6 +646,8 @@ def export_web_bundles(
             "es": row.get("ea_latest_spills"),
             "eh": round(float(row["ea_latest_hours"]), 1) if row.get("ea_latest_hours") is not None else None,
             "eu": round(float(row["ea_latest_edm_pct"]), 1) if row.get("ea_latest_edm_pct") is not None else None,
+            "ee": row.get("ea_latest_events"),
+            "ed": row.get("ea_latest_data_days"),
             "wc": row.get("weather_class") if row.get("weather_class") not in (None, "unknown") else None,
             "tc": row.get("tidal_cycles_spanned"),
             "rc": row.get("hydro_receptor_class") if row.get("hydro_receptor_class") not in (None, "unknown") else None,

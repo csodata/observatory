@@ -182,6 +182,7 @@ def build_protected_waters_geojson(
             a.ea_latest_year,
             a.ea_latest_spills,
             a.ea_latest_hours,
+            a.ea_latest_events,
             o.observed_at_utc,
             o.status_code,
             o.latest_event_end_utc
@@ -216,7 +217,9 @@ def build_protected_waters_geojson(
             elif isinstance(ev_end, datetime) and ev_end.astimezone(UTC) >= cutoff_48h:
                 state_key = "recent_48h"
 
-        spills_val = int(row["ea_latest_spills"] or 0) if row.get("ea_latest_year") == 2025 else 0
+        is_2025 = row.get("ea_latest_year") == 2025
+        spills_val = row["ea_latest_spills"] if is_2025 else None
+        events_val = row["ea_latest_events"] if is_2025 else None
         hours_val = float(row["ea_latest_hours"] or 0.0) if row.get("ea_latest_year") == 2025 else 0.0
 
         for kind, raw_name in (
@@ -236,7 +239,8 @@ def build_protected_waters_geojson(
                     "discharging": 0,
                     "recent_48h": 0,
                     "offline": 0,
-                    "spills_2025": 0,
+                    "spills_2025": None,
+                    "events_2025": None,
                     "hours_2025": 0.0,
                     "lats": [],
                     "lons": [],
@@ -249,7 +253,10 @@ def build_protected_waters_geojson(
             bucket["outfalls"] += 1
             if state_key:
                 bucket[state_key] += 1
-            bucket["spills_2025"] += spills_val
+            # 12/24 h counts and Scottish event counts are different measures: never add them.
+            for count_key, count in (("spills_2025", spills_val), ("events_2025", events_val)):
+                if count is not None:
+                    bucket[count_key] = (bucket[count_key] or 0) + int(count)
             bucket["hours_2025"] += hours_val
             bucket["lats"].append(float(row["lat"]))
             bucket["lons"].append(float(row["lon"]))
@@ -285,7 +292,8 @@ def build_protected_waters_geojson(
                     "discharging": b["discharging"] if b else 0,
                     "recent_48h": b["recent_48h"] if b else 0,
                     "offline": b["offline"] if b else 0,
-                    "spills_2025": b["spills_2025"] if b else 0,
+                    "spills_2025": b["spills_2025"] if b else None,
+                    "events_2025": b["events_2025"] if b else None,
                     "hours_2025": round(b["hours_2025"], 1) if b else 0.0,
                     "source": bw.get("source") or "EA Bathing Water Quality API",
                 },
@@ -317,6 +325,7 @@ def build_protected_waters_geojson(
                     "recent_48h": b["recent_48h"],
                     "offline": b["offline"],
                     "spills_2025": b["spills_2025"],
+                    "events_2025": b["events_2025"],
                     "hours_2025": round(b["hours_2025"], 1),
                     "source": "EA/NRW/SEPA EDM Annual Returns (centroid)",
                 },

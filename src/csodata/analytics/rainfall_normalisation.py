@@ -215,7 +215,8 @@ def _load_annual_return_points(
                 "unique_id": r["unique_id"],
                 "year": int(r["year"]),
                 "company": str(r["water_company_name"]),
-                "spills": float(r["spills"] or 0.0),
+                # Scottish Water reports events, not 12/24 h counts, so it has no value here.
+                "spills": float(r["spills"]) if r["spills"] is not None else None,
                 "hours": float(r["hours"] or 0.0),
                 "cell": cell_key(glat, glon),
                 "glat": glat,
@@ -256,19 +257,21 @@ def compute_rainfall_normalisation(
     def _agg_group(key: str, items: list[dict[str, Any]], extra: dict[str, Any] | None = None) -> dict[str, Any]:
         n = len(items)
         mean_h = float(np.mean([x["hours"] for x in items]))
-        mean_s = float(np.mean([x["spills"] for x in items]))
+        counts = [x["spills"] for x in items if x["spills"] is not None]
+        mean_s = float(np.mean(counts)) if counts else None
         mean_r = float(np.mean([x["rain_mm"] for x in items]))
         h_per_1000 = mean_h / (mean_r / 1000.0)
-        s_per_1000 = mean_s / (mean_r / 1000.0)
         out = {
             "key": key,
             "n_assets": n,
             "total_hours": round(float(sum(x["hours"] for x in items)), 1),
             "mean_hours_per_asset": round(mean_h, 1),
-            "mean_spills_per_asset": round(mean_s, 1),
+            "mean_spills_per_asset": round(mean_s, 1) if mean_s is not None else None,
             "weighted_rain_mm": round(mean_r, 1),
             "hours_per_1000mm": round(h_per_1000, 1),
-            "spills_per_1000mm": round(s_per_1000, 1),
+            "spills_per_1000mm": (
+                round(mean_s / (mean_r / 1000.0), 1) if mean_s is not None else None
+            ),
         }
         if extra:
             out.update(extra)
@@ -309,7 +312,9 @@ def compute_rainfall_normalisation(
     basins_by_res_desc = sorted(basins, key=lambda x: -(x["residual_hours"] or 0.0))
     basins_by_res_asc = sorted(basins, key=lambda x: (x["residual_hours"] or 0.0))
 
-    # --- 3. 2021-2025 balanced English panel ---
+    # --- 3. 2021-2025 balanced panel ---
+    # English and Welsh IDs do not carry from 2022 to 2023, so a panel matched on ID holds
+    # Scottish Water monitors only. "companies" says who is in it.
     by_uid_years: dict[str, set[int]] = defaultdict(set)
     for r in rows:
         by_uid_years[r["unique_id"]].add(r["year"])
@@ -352,6 +357,7 @@ def compute_rainfall_normalisation(
         },
         "balanced_panel_2021_2025": {
             "n_balanced_assets": len(balanced_uids),
+            "companies": sorted({r["company"] for r in rows if r["unique_id"] in balanced_uids}),
             "ols": {k: v for k, v in panel_ols.items() if k not in ("expected", "residuals")},
             "by_year": panel_by_year,
         },
