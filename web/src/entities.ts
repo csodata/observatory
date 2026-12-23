@@ -102,8 +102,24 @@ const UPSTREAM_KIND: Partial<Record<EntityKind, UpstreamKind>> = {
 function renderPlaceNow(e: EntitySummary, observedAtIso: string | null, upstreamHtml = ""): string {
   const n = e.assets;
   const monitors = (k: number) => `${k.toLocaleString()} ${k === 1 ? "monitor" : "monitors"}`;
+  // Monitors with no data say nothing about whether they are discharging.
+  const known = n - e.offline;
+  const none =
+    known === n
+      ? `None of ${monitors(n)} discharging`
+      : known > 1
+        ? `None of the ${monitors(known)} with data discharging`
+        : known === 1
+          ? "The 1 monitor with data is not discharging"
+          : `No data from any of its ${monitors(n)}`;
   const tone =
-    e.discharging > 0 ? "discharging" : e.recent_48h > 0 ? "recent_48h" : "not_discharging";
+    e.discharging > 0
+      ? "discharging"
+      : e.recent_48h > 0
+        ? "recent_48h"
+        : known > 0
+          ? "not_discharging"
+          : "offline";
   const lead =
     n === 1
       ? e.discharging > 0
@@ -111,19 +127,19 @@ function renderPlaceNow(e: EntitySummary, observedAtIso: string | null, upstream
         : e.recent_48h > 0
           ? "Its one monitor stopped discharging in the last 48 h"
           : e.offline > 0
-            ? "Its one monitor is offline"
+            ? "No data from its one monitor"
             : "Its one monitor is not discharging"
       : e.discharging > 0
       ? `${e.discharging.toLocaleString()} of ${monitors(n)} discharging`
       : e.recent_48h > 0
-        ? `None of ${monitors(n)} discharging; ${e.recent_48h.toLocaleString()} stopped in the last 48 h`
-        : `None of ${monitors(n)} discharging`;
+        ? `${none}; ${e.recent_48h.toLocaleString()} stopped in the last 48 h`
+        : none;
   const parts: string[] = [];
   if (n > 1 && e.discharging > 0 && e.recent_48h > 0) {
     parts.push(`${e.recent_48h.toLocaleString()} more stopped in the last 48 h.`);
   }
   if (n > 1 && e.offline > 0) {
-    parts.push(`${e.offline.toLocaleString()} offline, status unknown.`);
+    parts.push(`${e.offline.toLocaleString()} offline / no data, status unknown.`);
   }
   if (e.discharging < n) {
     parts.push("Not discharging does not mean the water is safe.");

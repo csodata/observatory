@@ -30,6 +30,7 @@ import { loadRevisions, monitorRevisionsHtml } from "./revisions";
 import { renderSortableTable } from "./table";
 import type {
   CompanyHistoryShard,
+  DisplayState,
   EATrends,
   EntityKind,
   OutfallGeoJSON,
@@ -55,6 +56,14 @@ export function isObservationStale(observedIso: string | null | undefined, now =
   return !Number.isNaN(t) && now - t > STALE_OBSERVATION_MS;
 }
 
+/** Status of a monitor when its feed last listed it, as the end of a sentence. */
+const LAST_KNOWN: Record<DisplayState, string> = {
+  discharging: ", when it was discharging",
+  recent_48h: ", when it was not discharging",
+  not_discharging: ", when it was not discharging",
+  offline: ", when it was offline",
+};
+
 /**
  * Plain status summary for one monitor. `durationHtml` is the running
  * duration (the map popup passes a span it updates every second).
@@ -74,6 +83,10 @@ export function monitorNowHtml(
   if (props.s === "discharging") {
     return `<p class="drawer-now-lead">Discharging since ${escapeHtml(formatUkDateTime(props.ls ?? props.ss))}</p>
       <p class="drawer-now-sub">${stale ? "Had been running for" : "Ongoing for"} ${durationHtml}.${staleNote}</p>`;
+  }
+  if (props.lo) {
+    return `<p class="drawer-now-lead">No data in the latest poll</p>
+      <p class="drawer-now-sub">Whether it is discharging is unknown. The company feed last listed it on ${escapeHtml(formatUkDateTime(props.lo))} <span class="muted-inline">(${escapeHtml(formatRelativeAge(props.lo))})</span>${props.los ? LAST_KNOWN[props.los] : ""}. ${lastStop}${staleNote}</p>`;
   }
   if (props.s === "offline") {
     return `<p class="drawer-now-lead">Offline since ${escapeHtml(formatUkDateTime(props.ss))}</p>
@@ -349,7 +362,7 @@ export function renderMonitorProfile(opts: {
       limitNoun: "discharges",
       columns: [
         { key: "start", label: "Started (UK)", sortValue: (r) => r[0] ?? "", render: (r) => escapeHtml(formatUkDateTime(r[0])) },
-        { key: "end", label: "Stopped (UK)", sortValue: (r) => r[1] ?? "", render: (r) => (r[1] ? escapeHtml(formatUkDateTime(r[1])) : "Ongoing at latest poll") },
+        { key: "end", label: "Stopped (UK)", sortValue: (r) => r[1] ?? "", render: (r) => (r[1] ? escapeHtml(formatUkDateTime(r[1])) : props.lo ? "Ongoing when last listed" : "Ongoing at latest poll") },
         { key: "dur", label: "Duration", align: "right", sortValue: (r) => r[2] ?? -1, render: (r) => minutesAsHours(r[2]) },
         { key: "wc", label: "Weather", explainKey: "weather_attribution", sortValue: (r) => r[3] ?? "", render: (r) => (r[3] ? escapeHtml(WEATHER_LABELS[r[3]] ?? r[3]) : "&mdash;") },
       ],
@@ -453,10 +466,13 @@ export function renderCompanyProfile(opts: {
     return hits && hits.length === 1 ? hits[0] : undefined;
   };
 
-  const tone = row.discharging > 0 ? "discharging" : row.recent_48h > 0 ? "recent_48h" : "not_discharging";
+  const noData = row.offline === row.total;
+  const missing = row.not_in_latest_poll ?? 0;
+  const tone = row.discharging > 0 ? "discharging" : row.recent_48h > 0 ? "recent_48h" : noData ? "offline" : "not_discharging";
   const nowParts = [
     row.recent_48h > 0 ? `${row.recent_48h.toLocaleString()} more stopped in the last 48 h.` : "",
-    row.offline > 0 ? `${row.offline.toLocaleString()} offline (${((row.offline / row.total) * 100).toFixed(1)}%), status unknown.` : "",
+    row.offline > 0 ? `${row.offline.toLocaleString()} offline / no data (${((row.offline / row.total) * 100).toFixed(1)}%), status unknown.` : "",
+    missing > 0 ? `${missing.toLocaleString()} of these ${missing === 1 ? "was" : "were"} missing from the latest poll.` : "",
     "Not discharging does not mean the water is safe.",
   ].filter(Boolean);
 
@@ -479,7 +495,7 @@ export function renderCompanyProfile(opts: {
         </div>
       </div>
       <section class="drawer-now drawer-now-${tone} place-now" aria-label="Right now">
-        <p class="drawer-now-lead">${row.discharging.toLocaleString()} of ${row.total.toLocaleString()} monitors discharging</p>
+        <p class="drawer-now-lead">${noData ? `No data from any of its ${row.total.toLocaleString()} monitors` : `${row.discharging.toLocaleString()} of ${row.total.toLocaleString()} monitors discharging`}</p>
         <p class="drawer-now-sub">${escapeHtml(nowParts.join(" "))}
           ${observedIso ? `<span class="place-now-when">${tierTag("Observed")} At the latest observation, ${escapeHtml(formatUkDateTime(observedIso))} (${escapeHtml(formatRelativeAge(observedIso))}).</span>` : ""}
         </p>
@@ -511,7 +527,7 @@ export function renderCompanyProfile(opts: {
     <div class="table-card">
       <div class="card-head"><h2 class="profile-h2">Reliability</h2></div>
       <table class="drawer-table profile-table">
-        <tr><th>Offline now</th><td>${row.offline.toLocaleString()} of ${row.total.toLocaleString()} monitors</td></tr>
+        <tr><th>Offline / no data now ${explainBtn("status_offline")}</th><td>${row.offline.toLocaleString()} of ${row.total.toLocaleString()} monitors${missing > 0 ? ` <span class="muted-inline">(${missing.toLocaleString()} missing from the latest poll)</span>` : ""}</td></tr>
         <tr><th>Offline after a spill ${explainBtn("potential_pollution_hours")}</th><td>${ledger.sufficient ? hours(row.potential_pollution_hours ?? 0) : `<span class="muted-inline">Not enough data yet. ${escapeHtml(ledger.reason)}</span>`}</td></tr>
         <tr><th>${latest?.event_assets ? "Average days with data" : "Average time monitors were working"}, ${latest?.year ?? "latest year"} ${explainBtn(latest?.event_assets ? "scottish_events" : "edm_uptime")}</th><td>${latest?.event_assets ? latest.mean_data_days ?? "&mdash;" : latest?.mean_edm_pct !== null && latest?.mean_edm_pct !== undefined ? `${latest.mean_edm_pct}%` : "&mdash;"} ${tierTag("Reported")}</td></tr>
         <tr><th>Latest observation</th><td>${escapeHtml(formatUkDateTime(row.last_observed_utc))}</td></tr>

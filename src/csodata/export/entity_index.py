@@ -63,15 +63,6 @@ def build_entity_index(
 
     assets_df = store.query_df(
         """
-        WITH latest_obs AS (
-            SELECT
-                asset_uid,
-                observed_at_utc,
-                status_code,
-                latest_event_end_utc,
-                ROW_NUMBER() OVER (PARTITION BY asset_uid ORDER BY observed_at_utc DESC) AS rn
-            FROM monitor_observations
-        )
         SELECT
             a.asset_uid,
             a.company,
@@ -94,7 +85,7 @@ def build_entity_index(
             o.status_code,
             o.latest_event_end_utc
         FROM assets a
-        LEFT JOIN latest_obs o ON a.asset_uid = o.asset_uid AND o.rn = 1
+        LEFT JOIN latest_status o ON a.asset_uid = o.asset_uid
         LEFT JOIN asset_river_snap s ON a.asset_uid = s.asset_uid
         WHERE a.asset_uid NOT LIKE 'southern_water_legacy:%'
           AND a.lat IS NOT NULL AND a.lon IS NOT NULL

@@ -101,6 +101,21 @@ def build_data_checks(
         "SELECT MIN(observed_at_utc) AS first, MAX(observed_at_utc) AS last, "
         "COUNT(DISTINCT observed_at_utc) AS polls FROM monitor_observations"
     ).to_dicts()[0]
+    missing_by_company = {
+        r["company"]: r["monitors"]
+        for r in store.query_df(
+            """
+            SELECT a.company, COUNT(*) AS monitors
+            FROM assets a
+            JOIN latest_status s ON a.asset_uid = s.asset_uid
+            WHERE NOT s.in_latest_poll
+              AND a.asset_uid NOT LIKE 'southern_water_legacy:%'
+              AND a.lat IS NOT NULL AND a.lon IS NOT NULL
+            GROUP BY a.company
+            ORDER BY monitors DESC, a.company
+            """
+        ).to_dicts()
+    }
 
     # 5. Coastal plume model checks, from the transport bundle header
     plume: dict[str, Any] = {}
@@ -147,6 +162,8 @@ def build_data_checks(
             "first_poll_utc": iso(obs.get("first")),
             "latest_poll_utc": iso(obs.get("last")),
             "polls": int(obs.get("polls") or 0),
+            "monitors_missing": sum(missing_by_company.values()),
+            "monitors_missing_by_company": missing_by_company,
         },
         "plume_model": plume,
     }

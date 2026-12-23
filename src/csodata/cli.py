@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -114,6 +115,7 @@ from csodata.ml.anomaly import train_and_score_company
 from csodata.storage import LakehouseStore
 from csodata.sync import (
     pull_from_gh_release,
+    pull_monitor_list,
     pull_revision_files,
     push_revision_files,
     sync_to_gh_release,
@@ -126,6 +128,15 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 console = Console()
+
+
+def _warn(title: str, message: str) -> None:
+    """Print a warning. In GitHub Actions it also shows on the summary page of the run."""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        text = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        typer.echo(f"::warning title={title}::{text}")
+    else:
+        console.print(f"{title}: {message}", style="yellow", markup=False)
 
 
 @app.command()
@@ -143,21 +154,25 @@ def poll(
     table = Table(title="Live UK CSO Poll Results")
     table.add_column("Company")
     table.add_column("Status")
-    table.add_column("Assets", justify="right")
+    table.add_column("Monitors", justify="right")
+    table.add_column("Missing", justify="right")
     table.add_column("Discharging", justify="right")
     table.add_column("Offline", justify="right")
-    table.add_column("Notes")
 
     for o in outcomes:
         table.add_row(
             o.company,
             o.status,
             str(o.asset_count),
+            str(o.missing_count),
             str(o.discharging_count),
             str(o.offline_count),
-            o.error or o.snapshot_id,
         )
     console.print(table)
+    # Below the table, because a workflow log is 80 characters wide and would cut them short.
+    for o in outcomes:
+        if o.note:
+            _warn(f"{o.company} poll {o.status}", o.note)
 
 
 @app.command()
@@ -379,15 +394,27 @@ def sync_snapshots(
 def pull_snapshots(
     backend: str = typer.Option("gh-release", "--backend", help="Storage backend: 'gh-release'."),
     repo: str = typer.Option("", "--repo", help="GitHub repo owner/name."),
-    days: int = typer.Option(14, "--days", help="Number of recent UTC days to pull."),
+    days: int = typer.Option(
+        14, "--days", help="Number of recent UTC days to pull (0 for the monitor list only)."
+    ),
     data_dir: Path = typer.Option(Path("data"), "--data-dir"),
 ) -> None:
-    """Pull archived Parquet observations from GitHub Releases into DuckDB."""
+    """Pull archived observations, and the list of monitors, from GitHub Releases into DuckDB."""
     if backend != "gh-release":
         raise typer.BadParameter("Only 'gh-release' is currently supported for pull-snapshots")
     with LakehouseStore(data_dir) as store:
         rows = pull_from_gh_release(store, repo=repo or None, days=days)
-    console.print(f"[green]Pulled {rows:,} archived observation rows into DuckDB.[/green]")
+        monitors = pull_monitor_list(store, repo=repo or None)
+    console.print(
+        f"[green]Pulled {rows:,} archived observation rows and a list of {monitors:,} monitors "
+        "into DuckDB.[/green]"
+    )
+    if not monitors:
+        _warn(
+            "Monitor list not loaded",
+            "no list from the last 48 hours was found, so the next poll may not notice monitors "
+            "that a feed leaves out.",
+        )
 
 
 @app.command()

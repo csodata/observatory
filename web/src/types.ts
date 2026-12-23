@@ -25,6 +25,8 @@ export interface OutfallProps {
   ls?: string | null; // latest_event_start_utc
   le?: string | null; // latest_event_end_utc
   ss?: string | null; // status_start_utc
+  lo?: string; // When the feed last listed it. Set only if the latest poll left it out.
+  los?: DisplayState; // Its status then. Its current status (s) is offline: no data.
   at?: string | null; // asset_type
   co?: string | null; // constituency
   bw?: string | null; // bathing_water_name
@@ -90,7 +92,9 @@ export interface CompanySummary {
   discharging: number;
   recent_48h: number;
   not_discharging: number;
+  /** Offline, or not in the latest poll. */
   offline: number;
+  not_in_latest_poll?: number;
   offline_hours?: number;
   potential_pollution_hours?: number;
   offline_interrupts?: number;
@@ -109,6 +113,7 @@ export interface SummaryStats {
   total_discharging: number;
   total_recent_48h: number;
   total_offline: number;
+  total_not_in_latest_poll?: number;
   total_offline_hours?: number;
   total_potential_pollution_hours?: number;
   companies: CompanySummary[];

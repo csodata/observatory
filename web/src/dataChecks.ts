@@ -30,7 +30,13 @@ export interface DataChecks {
     bathing_names?: number;
     bathing_names_unlisted?: string[];
   };
-  observation: { first_poll_utc: string | null; latest_poll_utc: string | null; polls: number };
+  observation: {
+    first_poll_utc: string | null;
+    latest_poll_utc: string | null;
+    polls: number;
+    monitors_missing?: number;
+    monitors_missing_by_company?: Record<string, number>;
+  };
   plume_model: {
     land_cells_nonzero?: number;
     forcing_tier?: string;
@@ -85,6 +91,10 @@ export const CORRECTIONS_LOG: Array<{ date: string; text: string }> = [
   {
     date: "23 Dec 2026",
     text: "On the map, a monitor whose record names several waters now counts towards each of them. Before, it was drawn as one extra water with the names joined together. In the 23 Dec 2026 data, 51 of 423 bathing waters showed too few monitors on the map and 88 were missing. Of 74 shellfish waters, 23 showed too few and 20 were missing.",
+  },
+  {
+    date: "23 Dec 2026",
+    text: "A poll could lose monitors without saying so. Some companies empty and reload their feed at each update, and a poll that caught one part way listed some monitors twice and missed others, which left them off the map. One Yorkshire Water poll on 23 Dec 2026 missed 548 of 2,177. Such a poll is now read again. A monitor that is still missing stays on the map as offline / no data, with the time its feed last listed it.",
   },
   {
     date: "23 Dec 2026",
@@ -159,6 +169,9 @@ export function renderDataChecksPanel(
     .map(([k, v]) => `${COMPANY(k)} ${n(v)}`)
     .join(", ");
   const ledger = ledgerCoverage(summary);
+  const missing = Object.entries(c.observation.monitors_missing_by_company ?? {})
+    .map(([k, v]) => `${COMPANY(k)} ${n(v)}`)
+    .join(", ");
   const pm = c.plume_model;
 
   const recordYears = Object.entries(c.annual_return_records)
@@ -206,6 +219,12 @@ export function renderDataChecksPanel(
       "Observation time and polling history",
       "Times shown as observed are the latest poll. Figures needing at least 24 h of polls say so until there is enough.",
       `${n(c.observation.polls)} polls from ${escapeHtml(formatUkDateTime(c.observation.first_poll_utc))} to ${escapeHtml(formatUkDateTime(c.observation.latest_poll_utc))}. ${ledger.sufficient ? "Enough for offline-after-spill figures." : escapeHtml(ledger.reason)}`,
+      "Observed",
+    ],
+    [
+      "Monitors missing from the latest poll",
+      "A feed that leaves out monitors from the poll before is read up to three times. Those still missing are shown as offline / no data, with their last known status, for 48 h.",
+      `${n(c.observation.monitors_missing)} of ${n(c.monitors)} monitors${missing ? ` (${missing})` : ""}.`,
       "Observed",
     ],
   ];
