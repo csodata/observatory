@@ -2666,12 +2666,12 @@ tr.active-row .row-link {
   font-variant-numeric: tabular-nums;
 }
 
-/* Time and distance down a river. */
-.river-hours-legend {
+/* Charts read by pointing at a place in them: time and distance down a river, and the day-by-hour strip. */
+.chart-legend-keys {
   flex-wrap: wrap;
   margin: 0.5rem 0;
 }
-.river-hours-legend i {
+.chart-legend-keys i {
   display: inline-block;
   margin-right: 0.4rem;
   vertical-align: middle;
@@ -2694,13 +2694,29 @@ tr.active-row .row-link {
   );
   opacity: 0.8;
 }
-.river-hours-plot {
+.day-strip-key-on,
+.day-strip-key-none {
+  width: 18px;
+  height: 8px;
+}
+.day-strip-key-on {
+  background: var(--accent);
+}
+.day-strip-key-none {
+  background: repeating-linear-gradient(45deg, var(--muted) 0 1.5px, var(--surface) 1.5px 5px);
+}
+[data-event].is-chosen {
+  stroke: var(--text);
+  stroke-width: 2;
+  paint-order: stroke;
+}
+.chart-plot {
   margin-top: 0.4rem;
   cursor: crosshair;
   /* A finger can still scroll the page up and down from here. */
   touch-action: pan-y;
 }
-.chart-card .chart-readout:has(+ .river-hours-plot) {
+.chart-readout:has(+ .chart-plot) {
   min-height: 2.6em;
 }
 

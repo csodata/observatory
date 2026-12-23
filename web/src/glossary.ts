@@ -121,6 +121,16 @@ export const GLOSSARY = {
       "Monitors record when an overflow runs and not how much flows, so load is a relative index, not mg/L. Discharges from before the window are not counted. In tidal water the model only moves load towards the sea, so it is weak there. Unshaded water is not clean water.",
     methodAnchor: "method-transport",
   },
+  day_strip: {
+    title: "Discharges by day and time of day",
+    summary:
+      "Shows when this monitor was discharging, one row for each day, so a repeated time of day or a discharge that runs for days stands out.",
+    formula:
+      "Each reconstructed event is drawn from its start to its stop in UK time and cut at midnight. Up to the latest 60 days with a record. A day counts if any part of a discharge falls in it. Shown once discharges fall on 5 or more days.",
+    caveat:
+      "Most companies publish only the latest discharge, so their record starts when polling began on 19 December 2026, and a discharge that starts and stops between two polls can be missed. Thames Water publishes past events, but not past offline time, so a blank before that date means only that no discharge was reported.",
+    methodAnchor: "method-bitemporal",
+  },
   leads_to_water: {
     title: "Bathing or shellfish water reached",
     summary:

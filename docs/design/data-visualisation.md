@@ -11,6 +11,8 @@ Rules for maps, charts and tables. Colour roles and tokens are defined in [desig
 | How do places compare? | Sorted horizontal bar chart or sorted table, per-monitor by default |
 | What share of a whole? | Single stacked bar with labelled segments. No pies or donuts |
 | When in the day? | Column chart by hour, shared y-axis when comparing groups, as percentage of each group's daily total |
+| When, day after day? | Day-by-hour strip: one row per day, midnight to midnight in UK time |
+| How did it move down a river? | Time across and distance from the sea up, with recorded discharges as solid bars over modelled shading |
 | How good is a model? | Calibration plot or a small table of metrics with plain-language interpretation. Not a lone AUC figure |
 
 ## Charts
@@ -49,6 +51,15 @@ Annual discharge charts on monitor, place and company pages carry a strip of UK 
 - Labels say "9% above" where there is room, and "+9%" in narrow columns.
 - A sentence under the chart gives the latest two years in words, says the figure covers the whole UK, and credits the Met Office.
 - A year with no figure shows "—".
+
+### Charts read by pointing at a place in them
+
+The river time-and-distance chart (`riverHours.ts`) and the day-by-hour strip (`dayStrip.ts`) hold too many marks to give each one a tab stop.
+
+- The whole plot is one tab stop. Arrow keys move the reading, Escape clears it, and a line above the plot says it in words.
+- What was recorded is drawn in solid text colour or the accent. What a model works out is shaded in the model colours, in the same steps as the live map.
+- Time with no data is hatched. A blank never stands for "not known".
+- Tables below hold the same data.
 
 ## Map
 

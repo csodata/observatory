@@ -61,11 +61,11 @@ MONITORS = [
 ]
 
 
-def spill(uid: str, start_h: float, end_h: float | None) -> SpillEvent:
+def spill(uid: str, start_h: float, end_h: float | None, source: str = "live") -> SpillEvent:
     start = START + timedelta(hours=start_h)
     end = None if end_h is None else START + timedelta(hours=end_h)
     return SpillEvent(
-        event_uid=f"{uid}:{start_h}",
+        event_uid=f"{source}:{uid}:{start_h}",
         asset_uid=uid,
         start_utc=start,
         end_utc=end,
@@ -81,6 +81,7 @@ def built(tmp_path: Path) -> dict[str, Any]:
             [
                 spill("wessex_water:A", -3.0, 0.5),  # began before the window
                 spill("wessex_water:A", 1.0, 1.25),
+                spill("wessex_water:A", 1.0, 1.25, "company_history"),  # the same one again
                 spill("wessex_water:B", 4.0, None),  # still running
                 spill("wessex_water:C", -9.0, -2.0),  # over before the window
             ]

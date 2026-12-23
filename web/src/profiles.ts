@@ -5,6 +5,7 @@
 // shared with the map popup so the two never say different things.
 
 import { mountBarChart } from "./charts";
+import { mountDayStrip } from "./dayStrip";
 import { limitsCardHtml, rainNoteHtml, ukRainDiff } from "./context";
 import { copyCitation, downloadCsv } from "./exportUtils";
 import {
@@ -262,6 +263,7 @@ export function renderMonitorProfile(opts: {
         <h2 class="profile-h2">Recorded events in the polling history</h2>
         <span class="card-hint">${tierTag("Derived")} Reconstructed from 15-minute polls</span>
       </div>
+      <div id="profile-day-strip"></div>
       <div id="profile-events-table"></div>
       <h3 class="profile-section-head">Revised times ${explainBtn("timestamp_revisions")} ${tierTag("Derived")}</h3>
       <div id="profile-revisions"><p class="muted-inline">Loading revised times&hellip;</p></div>
@@ -331,12 +333,17 @@ export function renderMonitorProfile(opts: {
     });
   }
 
+  const dayStrip = document.getElementById("profile-day-strip");
+  if (dayStrip) mountDayStrip(dayStrip, props.n, history, shard);
+
   const eventsTable = document.getElementById("profile-events-table");
   if (eventsTable) {
     renderSortableTable(eventsTable, {
       rows: history?.ev ?? [],
       initialSort: { key: "start", dir: "desc" },
       emptyMessage: "No discharge events in the polling history for this monitor.",
+      limit: 10,
+      limitNoun: "discharges",
       columns: [
         { key: "start", label: "Started (UK)", sortValue: (r) => r[0] ?? "", render: (r) => escapeHtml(formatUkDateTime(r[0])) },
         { key: "end", label: "Stopped (UK)", sortValue: (r) => r[1] ?? "", render: (r) => (r[1] ? escapeHtml(formatUkDateTime(r[1])) : "Ongoing at latest poll") },

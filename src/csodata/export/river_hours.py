@@ -86,10 +86,13 @@ def _spills_by_monitor(
 ) -> dict[str, list[list[float | None]]]:
     rows = store.conn.execute(
         """
-        SELECT asset_uid, start_utc, end_utc
+        -- Thames Water's own history can repeat a discharge that the polls recorded too.
+        SELECT asset_uid, start_utc,
+               CASE WHEN BOOL_OR(end_utc IS NULL) THEN NULL ELSE MAX(end_utc) END
         FROM spill_events
         WHERE event_uid NOT LIKE 'legacy_beachbuoy:%'
           AND start_utc <= ? AND (end_utc IS NULL OR end_utc >= ?)
+        GROUP BY asset_uid, start_utc
         ORDER BY asset_uid, start_utc
         """,
         [end, start],

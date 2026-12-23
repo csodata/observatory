@@ -447,12 +447,12 @@ export function mountRiverHours(card: HTMLElement, file: RiverHoursFile, opts: R
         <p class="footnote">${span}. Time runs from left to right and ${bottom}, so load moving downstream slopes down to the right. ${explainBtn("river_hours")}</p>
       </div>
     </div>
-    <div class="chart-legend-inline river-hours-legend">
+    <div class="chart-legend-inline chart-legend-keys">
       <span><i class="river-hours-key-spill"></i>Overflow discharging ${tierTag("Derived")}</span>
       <span><i class="river-hours-key-load"></i>Load in the water, low to high ${tierTag("Modelled")}</span>
     </div>
     <div class="chart-readout" aria-live="polite"></div>
-    <div class="river-hours-plot" tabindex="0" role="application" aria-label="Chart of ${name} by hour and distance from the sea. Use the arrow keys to read a time and place, or choose Show data for tables."></div>
+    <div class="chart-plot" tabindex="0" role="application" aria-label="Chart of ${name} by hour and distance from the sea. Use the arrow keys to read a time and place, or choose Show data for tables."></div>
     <p class="footnote">In the model, load was highest at ${escapeHtml(at(r, peak.hour))}, ${formatKm(r.low + (peak.row + 0.5) * rowKm)} km from the sea: about ${formatLoad(peak.load)} on a relative index with no physical unit. Discharges from before the window are not counted, so the left edge starts low.</p>
     <div class="chart-actions">
       <span class="muted-inline">Source: company feeds and river model, built ${escapeHtml(formatUkDateTime(opts.buildIso))}</span>
@@ -467,7 +467,7 @@ export function mountRiverHours(card: HTMLElement, file: RiverHoursFile, opts: R
       <div id="river-hours-load"></div>
     </div>`;
 
-  const plot = card.querySelector<HTMLElement>(".river-hours-plot")!;
+  const plot = card.querySelector<HTMLElement>(".chart-plot")!;
   drawToFit(plot, (width) => {
     plot.innerHTML = riverSvg(r, width);
   });
