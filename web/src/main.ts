@@ -2917,9 +2917,14 @@ async function boot(): Promise<void> {
   const ensureEntityIndex = (): Promise<EntityIndexBundle | null> => {
     if (loadedEntityIndex) return Promise.resolve(loadedEntityIndex);
     if (entityIndexPromise) return entityIndexPromise;
-    entityIndexPromise = fetch("./data/entity_index.json")
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then((bundle: EntityIndexBundle) => {
+    // Place pages also show the observation time and UK rainfall, which come with the overview data.
+    entityIndexPromise = Promise.all([
+      fetch("./data/entity_index.json").then((r) =>
+        r.ok ? (r.json() as Promise<EntityIndexBundle>) : Promise.reject(new Error(`HTTP ${r.status}`))
+      ),
+      ensureOverviewData().catch(() => undefined),
+    ])
+      .then(([bundle]) => {
         loadedEntityIndex = bundle;
         const placesRoot = document.getElementById("places-content");
         if (placesRoot) {
@@ -2976,6 +2981,7 @@ async function boot(): Promise<void> {
               upstreamIndex: loadedRiverPaths,
               getObservedAtIso: () =>
                 loadedSummaryStats?.observed_at_utc ?? loadedSummaryStats?.generated_at_utc ?? null,
+              getRainfall: () => loadedEaTrends?.uk_rainfall_by_year,
               state: placesState,
               onChange: (next) => {
                 placesState = next;
@@ -3296,6 +3302,7 @@ async function boot(): Promise<void> {
         observedIso: loadedSummaryStats?.observed_at_utc ?? null,
         buildIso: loadedSummaryStats?.generated_at_utc ?? null,
         upstream: feat && riverPaths ? upstreamOfMonitor(riverPaths, geo, feat.properties) : undefined,
+        rainfall: loadedEaTrends?.uk_rainfall_by_year,
         callbacks: profileCallbacks,
       });
     } catch (err) {

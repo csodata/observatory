@@ -5,6 +5,7 @@
 // shared with the map popup so the two never say different things.
 
 import { renderBarChartSvg, wireChartInteractivity } from "./charts";
+import { limitsCardHtml, rainNoteHtml, ukRainDiff } from "./context";
 import { copyCitation, downloadCsv } from "./exportUtils";
 import {
   COMPANY_LABELS,
@@ -32,6 +33,7 @@ import type {
   OutfallHistoryEntry,
   OutfallProps,
   SummaryStats,
+  UkAnnualRainfallYear,
 } from "./types";
 import {
   renderUpstreamTable,
@@ -126,6 +128,12 @@ function minutesAsHours(mins: number | null | undefined): string {
   return mins === null || mins === undefined ? "&mdash;" : `${(mins / 60).toFixed(1)} h`;
 }
 
+/** The table equivalent of the chart's rainfall strip. */
+function rainPct(rows: UkAnnualRainfallYear[] | undefined, year: number): string {
+  const diff = ukRainDiff(rows, year);
+  return diff === null ? "&mdash;" : (100 + diff).toFixed(1);
+}
+
 export interface ProfileCallbacks {
   onShowMonitorOnMap: (uid: string) => void;
   onShowCompanyOnMap: (company: string) => void;
@@ -163,9 +171,10 @@ export function renderMonitorProfile(opts: {
   buildIso: string | null;
   /** Overflows upstream; null when not on the river network, undefined when the file failed to load. */
   upstream?: UpstreamRow[] | null;
+  rainfall?: UkAnnualRainfallYear[];
   callbacks: ProfileCallbacks;
 }): void {
-  const { root, props, uid, history, shard, stats, observedIso, buildIso, upstream, callbacks: cb } = opts;
+  const { root, props, uid, history, shard, stats, observedIso, buildIso, upstream, rainfall, callbacks: cb } = opts;
   if (!props) {
     root.innerHTML = `<div class="info-card">No monitor with ID <code>${escapeHtml(uid)}</code> is in the current snapshot. It may have been removed from the company feed. <a href="#live">Open the live map</a>.</div>`;
     return;
@@ -208,6 +217,7 @@ export function renderMonitorProfile(opts: {
         color: "var(--accent)",
         title: "",
         yUnit: "Hours",
+        rainDiffs: ea.map(([y]) => ukRainDiff(rainfall, y)),
       })
     : `<p class="muted-inline">No annual returns are matched to this monitor.</p>`;
   const latestEa = ea[ea.length - 1];
@@ -245,6 +255,8 @@ export function renderMonitorProfile(opts: {
 
     ${upstream?.length ? upstreamCardHtml("monitor", "Upstream overflows", upstream.length, "profile-upstream-table") : ""}
 
+    ${limitsCardHtml()}
+
     <div class="chart-card">
       <div class="card-head">
         <div>
@@ -253,6 +265,7 @@ export function renderMonitorProfile(opts: {
         </div>
       </div>
       <div id="profile-annual-chart">${annualChart}</div>
+      ${rainNoteHtml(rainfall, ea.map(([y]) => y))}
       <div id="profile-annual-table"></div>
     </div>
 
@@ -313,6 +326,7 @@ export function renderMonitorProfile(opts: {
         { key: "spills", label: "Counted spills", align: "right", explainKey: "spills_12_24h", sortValue: (r) => r[1] ?? -1, render: (r) => (r[1] ?? "&mdash;").toLocaleString() },
         { key: "hours", label: "Hours", align: "right", sortValue: (r) => r[2] ?? -1, render: (r) => hours(r[2]) },
         { key: "edm", label: "Monitor working (%)", align: "right", sortValue: (r) => r[3] ?? -1, render: (r) => (r[3] === null ? "&mdash;" : `${r[3]}%`) },
+        { key: "rain", label: "UK rainfall (% of average)", align: "right", sortValue: (r) => ukRainDiff(rainfall, r[0]) ?? -100, render: (r) => rainPct(rainfall, r[0]) },
       ],
     });
   }
@@ -446,6 +460,7 @@ export function renderCompanyProfile(opts: {
         color: "var(--accent)",
         title: "",
         yUnit: "Hours / monitor",
+        rainDiffs: years.map((r) => ukRainDiff(trends?.uk_rainfall_by_year, r.year)),
       })
     : `<p class="muted-inline">No annual returns are matched to this company.</p>`;
   const histTitle = latest
@@ -482,6 +497,7 @@ export function renderCompanyProfile(opts: {
         </div>
       </div>
       <div id="profile-company-chart">${chart}</div>
+      ${rainNoteHtml(trends?.uk_rainfall_by_year, years.map((r) => r.year))}
       <div id="profile-company-years"></div>
     </div>
 
@@ -526,6 +542,7 @@ export function renderCompanyProfile(opts: {
         { key: "per", label: "Hours / monitor", align: "right", sortValue: (r) => perMon(r), render: (r) => perMon(r).toFixed(1) },
         { key: "hours", label: "Total hours", align: "right", sortValue: (r) => r.total_hours, render: (r) => r.total_hours.toLocaleString() },
         { key: "edm", label: "Monitor working (%)", align: "right", sortValue: (r) => r.mean_edm_pct ?? -1, render: (r) => (r.mean_edm_pct === null ? "&mdash;" : `${r.mean_edm_pct}%`) },
+        { key: "rain", label: "UK rainfall (% of average)", align: "right", sortValue: (r) => ukRainDiff(trends?.uk_rainfall_by_year, r.year) ?? -100, render: (r) => rainPct(trends?.uk_rainfall_by_year, r.year) },
       ],
     });
   }

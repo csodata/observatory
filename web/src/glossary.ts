@@ -412,13 +412,13 @@ export const GLOSSARY = {
     methodAnchor: "method-sensors",
   },
   uk_annual_rainfall: {
-    title: "UK annual rainfall (% of 1991–2020 average)",
+    title: "UK annual rainfall",
     summary:
-      "Official Met Office HadUK-Grid UK annual rainfall expressed as a percentage of the 1991–2020 30-year climate baseline, providing weather context for multi-year spill trends.",
+      "How wet each year was across the whole UK, compared with the average for 1991 to 2020. Storm overflows respond to rain, so read any change in discharge hours beside it.",
     formula:
-      "pct_of_lta_1991_2020 = (annual_rainfall_mm / mean_1991_2020_mm) * 100. Source: Met Office HadUK-Grid UK.txt (Reported, OGL v3).",
+      "pct_of_lta_1991_2020 = (rainfall_mm / lta_mm) * 100, where lta_mm is the mean annual UK rainfall for 1991 to 2020. \"9% below average\" means 91% of it. Source: Met Office HadUK-Grid UK.txt (Reported, OGL v3.0), published here as uk_rainfall_by_year in ea_trends.json.",
     caveat:
-      "National UK average masks regional variation (e.g. western catchments vs south-east England); use local rain gauges for asset-level attribution.",
+      "One figure for the whole UK. Rain at a particular place can differ a lot from it, and it does not show how heavy individual storms were.",
     methodAnchor: "method-rainfall-context",
   },
   protected_waters_layer: {

@@ -1,5 +1,6 @@
 import { renderBarChartSvg, wireChartInteractivity } from "./charts";
 import { COMPARE_MAX, compareHash, readCompareList, toggleCompare } from "./compare";
+import { limitsCardHtml, rainNoteHtml, ukRainDiff } from "./context";
 import {
   copyCitation,
   downloadEntitySummaryCardPng,
@@ -15,6 +16,7 @@ import type {
   EntitySummary,
   OutfallFeature,
   OutfallGeoJSON,
+  UkAnnualRainfallYear,
 } from "./types";
 import {
   renderUpstreamTable,
@@ -144,6 +146,7 @@ export function renderPlacesView(opts: {
   upstreamIndex?: UpstreamIndex | null;
   /** Time of the latest poll, for the "Right now" block. Read at render time. */
   getObservedAtIso?: () => string | null;
+  getRainfall?: () => UkAnnualRainfallYear[] | undefined;
   state: PlacesViewState;
   onChange: (next: PlacesViewState) => void;
   onShowOnMap: (entity: EntitySummary) => void;
@@ -221,6 +224,10 @@ export function renderPlacesView(opts: {
           readout: `${y.year} · ${y.hours.toLocaleString()} h across ${y.assets.toLocaleString()} monitors (${y.hours_per_monitor} h/monitor, ${y.spills.toLocaleString()} spills)`,
         };
       });
+
+      const rainfall = opts.getRainfall?.();
+      const rainDiffs = selected.years.map((y) => ukRainDiff(rainfall, y.year));
+      const chartSource = `EA, NRW & SEPA annual returns${rainDiffs.some((d) => d !== null) ? "; UK rainfall: Met Office HadUK-Grid" : ""}`;
 
       const firstYear = selected.years[0]?.year ?? selected.latest_year ?? 2025;
       const lastYear = selected.latest_year ?? firstYear;
@@ -304,6 +311,8 @@ export function renderPlacesView(opts: {
             : ""
         }
 
+        ${limitsCardHtml()}
+
         <div class="chart-card">
           <div class="card-head">
             <div>
@@ -323,14 +332,16 @@ export function renderPlacesView(opts: {
                     color: "var(--accent)",
                     title: "",
                     yUnit: isPerMon ? "Hours / monitor" : "Total hours",
+                    rainDiffs,
                   })
                 : `<p class="muted-inline">No multi-year annual return series available for this area.</p>`
             }
           </div>
+          ${rainNoteHtml(rainfall, selected.years.map((y) => y.year))}
           ${
             chartData.length
               ? `<div class="chart-actions">
-                  <span class="muted-inline">Source: EA, NRW &amp; SEPA annual returns (<span class="tier-tag">Reported</span>)</span>
+                  <span class="muted-inline">Source: ${escapeHtml(chartSource)} (<span class="tier-tag">Reported</span>)</span>
                   <div class="chart-actions-btns">
                     <button type="button" class="btn-ghost btn-xs chart-data-toggle" aria-expanded="false" aria-controls="${tableId}">Show data</button>
                     <button type="button" class="btn-ghost btn-xs" id="entity-chart-png">Download PNG</button>
@@ -339,11 +350,11 @@ export function renderPlacesView(opts: {
                 </div>
                 <div id="${tableId}" class="chart-data-panel hidden">
                   <table class="data-table">
-                    <thead><tr><th>Year</th><th class="num">Monitors</th><th class="num">Spills</th><th class="num">Total (h)</th><th class="num">Hours / monitor</th></tr></thead>
+                    <thead><tr><th>Year</th><th class="num">Monitors</th><th class="num">Spills</th><th class="num">Total (h)</th><th class="num">Hours / monitor</th><th class="num">UK rainfall (% of average)</th></tr></thead>
                     <tbody>${selected.years
                       .map(
-                        (y) =>
-                          `<tr><td>${y.year}</td><td class="num">${y.assets.toLocaleString()}</td><td class="num">${y.spills.toLocaleString()}</td><td class="num">${y.hours.toLocaleString()}</td><td class="num">${y.hours_per_monitor.toLocaleString()}</td></tr>`
+                        (y, i) =>
+                          `<tr><td>${y.year}</td><td class="num">${y.assets.toLocaleString()}</td><td class="num">${y.spills.toLocaleString()}</td><td class="num">${y.hours.toLocaleString()}</td><td class="num">${y.hours_per_monitor.toLocaleString()}</td><td class="num">${rainDiffs[i] === null ? "&mdash;" : (100 + rainDiffs[i]).toFixed(1)}</td></tr>`
                       )
                       .join("")}</tbody>
                   </table>
@@ -427,7 +438,7 @@ export function renderPlacesView(opts: {
           void downloadSvgChartAsPng(chartEl, {
             title: chartTitle,
             subtitle: `${KIND_SINGULAR[selected.kind]} · ${selected.assets.toLocaleString()} monitors`,
-            source: "EA, NRW & SEPA annual returns",
+            source: chartSource,
             tier: "Reported",
             buildDateIso: bundle.generated_at_utc,
             filename: `${selected.kind}-${selected.slug}-trend`,
@@ -438,7 +449,7 @@ export function renderPlacesView(opts: {
         void copyCitation(
           {
             title: chartTitle,
-            source: "EA, NRW & SEPA annual returns",
+            source: chartSource,
             tier: "Reported",
             buildDateIso: bundle.generated_at_utc,
           },

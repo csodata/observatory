@@ -37,11 +37,14 @@ Checked 22 December 2026. This records what each source says. It is not legal ad
 | ONS boundaries and lookups | OGL v3.0 | ONS and OS copyright lines |
 | Open-Meteo | CC BY 4.0. The free service is for non-commercial use | Link to Open-Meteo beside the data |
 | Met Office radar, and the 2 km model | CC BY-SA 4.0 | Credit the Met Office, share alike |
+| Met Office HadUK-Grid, UK rainfall by year | OGL v3.0 | Credit the Met Office |
 | Copernicus Marine | Its own licence: adapt and distribute for any purpose | "Generated using E.U. Copernicus Marine Service Information", with the DOI |
 | OpenStreetMap shoreline | ODbL | © OpenStreetMap contributors |
 | CARTO basemap | Display only. Do not store or republish tiles | Credit OpenStreetMap and CARTO, always visible |
 
-OS Open Rivers and the Met Office HadUK-Grid series are recorded in the code as OGL v3.0. Their own licence statements were not readable during this check.
+The HadUK-Grid row was checked on 23 December 2026. The [CEDA catalogue](https://catalogue.ceda.ac.uk/uuid/4dc8450d889a491ebb20e724debe2dfb) gives OGL v3.0 for the data, and the [Met Office legal page](https://www.metoffice.gov.uk/about-us/legal) gives it for material on its website. Six yearly figures are kept in `uk_annual_rainfall.json`, because the scheduled build does not fetch them.
+
+OS Open Rivers is recorded in the code as OGL v3.0. Its own licence statement was not readable during this check.
 
 ## Can these be combined under CC BY-SA 4.0?
 

@@ -211,6 +211,9 @@ export function renderOverview(opts: OverviewRenderOptions): void {
           <div class="overview-hero-copy">
             <h2 id="ov-title" class="overview-hero-title">Track storm overflows across the UK, check the record, and inspect the evidence.</h2>
             <p class="overview-hero-desc">
+              Storm overflows are designed to discharge rain mixed with untreated or partly treated sewage into rivers and the sea when sewers are full, so that it does not back up into homes and streets.
+            </p>
+            <p class="overview-hero-desc">
               Live discharges, 72-hour transport model estimates, and multi-year regulatory audits covering all 11 UK water companies. Every figure links to its rule and raw export.
             </p>
           </div>

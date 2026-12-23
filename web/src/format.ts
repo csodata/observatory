@@ -147,6 +147,12 @@ export const SENSOR_TYPE_COLORS: Record<string, string> = {
   other: "var(--cat-slate-light)",
 };
 
+/** "14% above average", "9% below average" or "average", to a whole %. */
+export function formatRainDiff(diff: number): string {
+  const n = Math.round(Math.abs(diff));
+  return n === 0 ? "average" : `${n}% ${diff > 0 ? "above" : "below"} average`;
+}
+
 export function escapeHtml(value: unknown): string {
   const s = value === null || value === undefined ? "" : String(value);
   return s

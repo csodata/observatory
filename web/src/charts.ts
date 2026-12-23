@@ -1,4 +1,4 @@
-import { escapeHtml, formatCompact } from "./format";
+import { escapeHtml, formatCompact, formatRainDiff } from "./format";
 import type {
   CompanyDurationEcdf,
   DiurnalBin,
@@ -39,10 +39,43 @@ export interface BarChartOptions {
   yUnit: string;
   breakBeforeIndex?: number;
   breakLabel?: string;
+  /** UK rainfall for each bar's year, in % above or below average. Adds a strip under the years. */
+  rainDiffs?: Array<number | null>;
+}
+
+const RAIN_STRIP_H = 72;
+
+/** Same columns as the bars above, but its own baseline and title, so it is not a second axis. */
+function rainStripSvg(diffs: Array<number | null>, padL: number, slotW: number, barW: number, top: number): string {
+  const yAvg = top + 36;
+  const perPct = 16 / Math.max(15, ...diffs.map((d) => Math.abs(d ?? 0)));
+  const columns = diffs
+    .map((d, i) => {
+      const cx = padL + i * slotW + slotW / 2;
+      const h = Math.max(1, Math.abs(d ?? 0) * perPct);
+      const bar =
+        d === null
+          ? ""
+          : `<rect x="${(cx - barW / 2).toFixed(1)}" y="${(d > 0 ? yAvg - h : yAvg).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="var(--muted)" />`;
+      const label = d === null ? "—" : formatRainDiff(d).replace(" average", "");
+      return `${bar}<text x="${cx.toFixed(1)}" y="${top + 67}" fill="var(--text)" font-size="11" text-anchor="middle">${label}</text>`;
+    })
+    .join("");
+  return `
+    <g class="chart-rain-strip">
+      <text x="${padL}" y="${top + 13}" fill="var(--muted)" font-size="10.5">UK rainfall against the 1991–2020 average</text>
+      <line x1="${padL}" y1="${yAvg}" x2="${(padL + slotW * diffs.length).toFixed(1)}" y2="${yAvg}" stroke="var(--border)" />
+      ${columns}
+    </g>`;
 }
 
 export function renderBarChartSvg(opts: BarChartOptions): string {
-  const { data, color, title, yUnit, breakBeforeIndex, breakLabel } = opts;
+  const { color, title, yUnit, breakBeforeIndex, breakLabel } = opts;
+  const rainDiffs = opts.rainDiffs?.some((d) => d !== null) ? opts.rainDiffs : null;
+  const data = opts.data.map((d, i) => {
+    const rain = rainDiffs?.[i] ?? null;
+    return rain === null ? d : { ...d, readout: `${d.readout} · UK rainfall ${formatRainDiff(rain)}` };
+  });
   const width = 760;
   const height = 262;
   const padL = 62;
@@ -96,7 +129,7 @@ export function renderBarChartSvg(opts: BarChartOptions): string {
                 height="${Math.max(2, h).toFixed(1)}" fill="${color}" rx="3">
             <title>${escapeHtml(d.readout)}</title>
           </rect>
-          <text x="${cx.toFixed(1)}" y="${Math.max(padT + 10, y - 6).toFixed(1)}"
+          <text x="${cx.toFixed(1)}" y="${Math.max(padT - 2, y - 6).toFixed(1)}"
                 fill="var(--text)" font-size="11.5" font-weight="600" text-anchor="middle">${escapeHtml(formatCompact(d.value))}</text>
           <text x="${cx.toFixed(1)}" y="${height - 10}"
                 fill="var(--muted)" font-size="12" font-weight="600" text-anchor="middle">${escapeHtml(d.label)}</text>
@@ -108,12 +141,13 @@ export function renderBarChartSvg(opts: BarChartOptions): string {
   return `
     <div class="chart-wrap">
       <div class="chart-readout" aria-live="polite">Hover or focus any bar for exact figures</div>
-      <svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeHtml(title || yUnit)}">
+      <svg viewBox="0 0 ${width} ${height + (rainDiffs ? RAIN_STRIP_H : 0)}" width="100%" role="img" aria-label="${escapeHtml(title || yUnit)}">
         ${title ? `<text x="${padL}" y="16" fill="var(--text)" font-size="12.5" font-weight="600">${escapeHtml(title)}</text>` : ""}
         <text x="${padL}" y="${padT - 12}" fill="var(--muted)" font-size="10.5" text-anchor="start">${escapeHtml(yUnit)}</text>
         ${gridLines}
         ${bars}
         ${breakOverlay}
+        ${rainDiffs ? rainStripSvg(rainDiffs, padL, slotW, barW, height) : ""}
       </svg>
     </div>
   `;
@@ -420,7 +454,7 @@ export function renderTimeSeriesSvg(opts: TimeSeriesOptions): string {
 
 export function renderRainfallContextChartSvg(rows: UkAnnualRainfallYear[]): string {
   if (!rows.length) {
-    return `<p class="muted-inline">Met Office annual UK rainfall data is not cached yet. Run <code>uv run csodata sync-protected-waters</code> to fetch it.</p>`;
+    return `<p class="muted-inline">UK rainfall figures are missing from this build.</p>`;
   }
 
   const width = 760;

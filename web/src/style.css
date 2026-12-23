@@ -2279,6 +2279,30 @@ body {
 .table-show-all {
   margin-top: 0.6rem;
 }
+.limits-list {
+  display: grid;
+  grid-template-columns: minmax(9rem, 14rem) minmax(0, 1fr);
+  gap: 0.35rem 1rem;
+  margin: 0.6rem 0 0;
+  font-size: 0.875rem;
+}
+.limits-list dt {
+  font-weight: 600;
+}
+.limits-list dd {
+  margin: 0;
+  max-width: 70ch;
+  color: var(--muted);
+}
+@media (max-width: 520px) {
+  .limits-list {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .limits-list dd {
+    margin-bottom: 0.5rem;
+  }
+}
 .place-now .drawer-now-lead {
   font-size: 1.05rem;
 }

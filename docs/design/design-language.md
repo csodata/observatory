@@ -108,7 +108,7 @@ Contrast: body text and figures at least 4.5:1 against their surface; large figu
 ### Overview / landing view (`#overview`, default route)
 
 - Bare `/` loads `#overview` with a lightweight bundle (~110 KB) so first-time visitors get an answer fast without downloading the ~34 MB map and transport timeline up front.
-- Sections in order: concise one-sentence purpose line (`max-width: 65ch`), place search + "Locate me", primary "Open live map" action, four Observed status KPI cards (never implying safety), full 11-company coverage table (clicking jumps to `#live?company=...`), two-column national context (5-year per-monitor trend headline + receiving-water breakdown), notable events strip, and cards linking into `Places` and `Research`.
+- Sections in order: one sentence on what a storm overflow is and why it exists, concise one-sentence purpose line (both `max-width: 65ch`), place search + "Locate me", primary "Open live map" action, four Observed status KPI cards (never implying safety), full 11-company coverage table (clicking jumps to `#live?company=...`), two-column national context (5-year per-monitor trend headline + receiving-water breakdown), notable events strip, and cards linking into `Places` and `Research`.
 - Existing deep links (`#live?...`, `#places?...`, `#trends`, `#forensics`, `#coastal`, `#reaudit`, `#methods`, `#entity/...`) keep resolving straight to their target view.
 
 ### Live view (`#live`)

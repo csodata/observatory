@@ -39,6 +39,15 @@ The title appears once. Do not repeat the card heading inside the plot.
 - Status colours appear in charts only when the series *is* a monitor status count.
 - Modelled series use the modelled ramp and a dashed or hatched style, with "Model estimate" in the legend label.
 
+### Rainfall beside annual figures
+
+Annual discharge charts on monitor, place and company pages carry a strip of UK rainfall under the years (`rainDiffs` in `renderBarChartSvg`). Hours fall in dry years and rise in wet ones, and [Schellart et al. 2025](https://doi.org/10.2166/wst.2025.105) advise showing rainfall wherever spill figures appear.
+
+- The strip has its own title and baseline. It is never a second y-axis on the discharge plot.
+- It is drawn in muted neutral, because it is context and not the subject.
+- A sentence under the chart gives the latest two years in words, says the figure covers the whole UK, and credits the Met Office. Chart labels are too small to read on a phone.
+- A year with no figure shows "—".
+
 ## Map
 
 ### Layers and hierarchy
