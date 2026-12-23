@@ -111,6 +111,16 @@ export const GLOSSARY = {
       "Counts only overflows that can be placed on the river network, so the true number can be higher. A discharge upstream may not have reached this point, and this does not show what state the water is in.",
     methodAnchor: "method-transport",
   },
+  river_hours: {
+    title: "Time and distance down a river",
+    summary:
+      "Shows when overflows on this river were discharging, and how the model moves that load down it over 72 hours.",
+    formula:
+      "Bars: events reconstructed from company feeds, at each monitor's distance from the sea along the river (Derived). Shading: the highest persistent load, with no decay, on each stretch in each hour, in the same steps as the live map (Modelled). Overflows on rivers that join this one are not drawn. Their load appears where they join.",
+    caveat:
+      "Monitors record when an overflow runs and not how much flows, so load is a relative index, not mg/L. Discharges from before the window are not counted. In tidal water the model only moves load towards the sea, so it is weak there. Unshaded water is not clean water.",
+    methodAnchor: "method-transport",
+  },
   leads_to_water: {
     title: "Bathing or shellfish water reached",
     summary:

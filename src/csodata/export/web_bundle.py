@@ -25,6 +25,7 @@ from csodata.export.forensic_bundles import (
     build_rainfall_timeline,
     export_outfall_history_shards,
 )
+from csodata.export.river_hours import RIVER_HOURS_FILE, build_river_hours
 from csodata.export.river_paths import RIVER_PATHS_FILE, build_river_paths
 from csodata.export.static_map import render_static_live_maps
 from csodata.export.timestamp_revisions import (
@@ -795,6 +796,22 @@ def export_web_bundles(
     ent_path = out / "entity_index.json"
     ent_path.write_text(json.dumps(ent_index, separators=(",", ":")), encoding="utf-8")
     outputs["entity_index_json"] = str(ent_path)
+
+    # Load and discharges hour by hour down each river, for the time-and-distance chart
+    net_src = out / "river_network_impacted.geojson"
+    if tl_src.exists() and net_src.exists():
+        river_hours = build_river_hours(
+            store,
+            ent_index["entities"]["river"],
+            [f["properties"] for f in features],
+            json.loads(net_src.read_text(encoding="utf-8")),
+            json.loads(tl_src.read_text(encoding="utf-8")),
+        )
+        hours_path = out / RIVER_HOURS_FILE
+        hours_path.write_text(
+            json.dumps(river_hours, separators=(",", ":"), ensure_ascii=False), encoding="utf-8"
+        )
+        outputs["river_hours_json"] = str(hours_path)
 
     outputs.update(write_timestamp_revisions(revisions, out))
 
