@@ -14,7 +14,7 @@ from csodata.ingest.thames_history import pair_thames_alerts
 from csodata.schema import Asset, MonitorObservation, StatusCode
 from csodata.storage import LakehouseStore
 
-A, B = "thames_water:TWL00001", "thames_water:TWL00002"
+A = "thames_water:TWL00001"
 # In winter, so the local times in the company's alerts are also UTC.
 T0 = datetime(2026, 12, 19, 8, 0, tzinfo=UTC)
 ON, OFF, OFFLINE = StatusCode.DISCHARGING, StatusCode.NOT_DISCHARGING, StatusCode.OFFLINE
@@ -31,31 +31,26 @@ def _build(
     order: str,
     history: list[tuple[int, int | None]],
     polls: list[tuple[int, StatusCode, int | None, int | None]],
-    permits: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Store both sources in ``order`` and return the events, with times in minutes after T0.
 
     ``history`` lists the company's (start, stop) alerts. ``polls`` lists what each poll said:
-    (time, status, latest start, latest stop), and a fifth item names the monitor if not A.
+    (time, status, latest start, latest stop).
     """
-    permits = permits or {A: "P1"}
     store.upsert_assets(
-        [
-            Asset(asset_uid=u, company="thames_water", source_asset_id=u, ea_permit_id=p)
-            for u, p in permits.items()
-        ]
+        [Asset(asset_uid=A, company="thames_water", source_asset_id=A, ea_permit_id="P1")]
     )
     store.insert_observations(
         [
             MonitorObservation(
-                asset_uid=uid[0] if uid else A,
+                asset_uid=A,
                 observed_at_utc=T0 + timedelta(minutes=t),
                 status_code=status,
                 latest_event_start_utc=_at(start),
                 latest_event_end_utc=_at(stop),
                 snapshot_id=f"s{t}",
             )
-            for t, status, start, stop, *uid in polls
+            for t, status, start, stop in polls
         ]
     )
     alerts = [
@@ -66,8 +61,7 @@ def _build(
     ]
     for step in order:
         if step == "h":
-            _, events = pair_thames_alerts(alerts, {p: u for u, p in permits.items()})
-            store.upsert_spill_events(events)
+            store.upsert_spill_events(pair_thames_alerts(alerts, {"P1": [A]}).events)
         else:
             reconstruct_all_live_events(store)
     rows = store.query_df("SELECT * FROM spill_events ORDER BY start_utc, asset_uid").to_dicts()
@@ -132,21 +126,6 @@ def test_discharges_that_start_close_together_both_stay(tmp_path: Path, order: s
     with LakehouseStore(tmp_path) as store:
         rows = _build(store, order, history=[(0, 1), (2, 9)], polls=polls)
     assert _times(rows) == [(0, 1), (2, 9)]
-
-
-@pytest.mark.parametrize("order", ORDERS)
-def test_shared_permit_keeps_the_monitors_the_polls_name(tmp_path: Path, order: str) -> None:
-    """The history cannot say which monitor on a permit discharged, so it files all under one."""
-    history = [(-900, -880), (0, 20), (100, 120)]
-    polls = [(30, OFF, 0, 20, A), (30, OFF, 0, 25, B), (130, OFF, 100, 120, A)]
-    with LakehouseStore(tmp_path) as store:
-        rows = _build(store, order, history, polls, permits={A: "P1", B: "P1"})
-    assert [(r["asset_uid"], *t) for r, t in zip(rows, _times(rows), strict=True)] == [
-        (B, -900, -880),  # before the polls began, so only the history has it
-        (A, 0, 20),  # both monitors started at once, and both discharges stay
-        (B, 0, 25),
-        (A, 100, 120),  # the history had filed this one under B
-    ]
 
 
 def test_next_build_clears_copies_already_stored(

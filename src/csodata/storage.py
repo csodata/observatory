@@ -342,26 +342,8 @@ class LakehouseStore:
         does not change when the polls that saw the discharge leave the build. A history row
         with no stop takes the polls' version, so a stop known to either ends the discharge.
 
-        The history names a permit, not a monitor. Where monitors share a permit, only the
-        polls know which of them discharged, so their rows stay and the history's copy goes.
-
         This checks the whole table, so copies stored before the rule existed go too.
         """
-        self.conn.execute(
-            """
-            DELETE FROM spill_events AS h
-            USING spill_events AS p, assets AS ha, assets AS pa
-            WHERE h.event_uid LIKE 'thames_hist:%' AND p.event_uid LIKE 'live:%'
-              AND p.start_utc = h.start_utc
-              AND ha.asset_uid = h.asset_uid AND pa.asset_uid = p.asset_uid
-              AND pa.company = ha.company AND pa.ea_permit_id = ha.ea_permit_id
-              AND EXISTS (
-                  SELECT 1 FROM assets AS other
-                  WHERE other.company = ha.company AND other.ea_permit_id = ha.ea_permit_id
-                    AND other.asset_uid <> ha.asset_uid
-              )
-            """
-        )
         same_discharge = """
             h.event_uid LIKE 'thames_hist:%' AND p.event_uid LIKE 'live:%'
             AND p.asset_uid = h.asset_uid AND p.start_utc = h.start_utc
@@ -393,6 +375,34 @@ class LakehouseStore:
         )
         self.conn.execute(
             f"DELETE FROM spill_events AS p USING spill_events AS h WHERE {same_discharge}"
+        )
+
+    def clear_misfiled_thames_history(self, since: datetime, keep: list[str]) -> None:
+        """Remove stored Thames Water history that may be under the wrong monitor of its permit.
+
+        Call this with a fresh import of the history: ``since`` is its oldest alert and ``keep``
+        the IDs of its events. Where monitors share a permit, two kinds of row go:
+
+        - Rows that do not name their location. An earlier importer filed every alert on the
+          permit under one monitor, and paired one monitor's start with another's stop.
+        - Rows in the period of the import that the import does not have. Later polls can show
+          that a location is a different monitor, and its rows then have new IDs.
+        """
+        self.conn.execute(
+            """
+            DELETE FROM spill_events AS h USING assets AS a
+            WHERE h.event_uid LIKE 'thames_hist:%' AND a.asset_uid = h.asset_uid
+              AND EXISTS (
+                  SELECT 1 FROM assets AS other
+                  WHERE other.company = a.company AND other.ea_permit_id = a.ea_permit_id
+                    AND other.asset_uid <> a.asset_uid
+              )
+              AND (
+                  json_extract_string(h.status_history_json, '$[0].location') IS NULL
+                  OR (h.start_utc >= ? AND NOT list_contains(?::VARCHAR[], h.event_uid))
+              )
+            """,
+            [since, keep],
         )
 
     def upsert_event_receptors(self, receptors: list[EventReceptor]) -> int:

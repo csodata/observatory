@@ -283,6 +283,11 @@ def backfill_thames(
         f"[green]Fetched {stats.alerts_fetched:,} alerts ({stats.pages_fetched} pages); "
         f"paired {stats.events_paired:,} events ({stats.open_events} ongoing).[/green]"
     )
+    for (permit, location), n in stats.unplaced.items():
+        console.print(
+            f"[yellow]Not stored: {n:,} discharges at '{location}' (permit {permit}). "
+            "Neither the polls nor the status feed show which monitor it is.[/yellow]"
+        )
 
 
 @app.command()
