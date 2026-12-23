@@ -476,9 +476,9 @@ export function renderCompanyProfile(opts: {
           <p class="footnote profile-sub">Water company &middot; regulator ${escapeHtml(reg)} &middot; ${row.total.toLocaleString()} monitored storm overflows</p>
         </div>
         <div class="trends-controls">
-          <button type="button" class="btn-primary btn-sm" id="profile-show-map">Show on live map</button>
-          <button type="button" class="btn-ghost btn-sm" id="profile-copy-link">Copy link</button>
-          <button type="button" class="btn-ghost btn-sm" id="profile-copy-cite">Copy citation</button>
+          <button type="button" class="btn-primary btn-sm" id="company-show-map">Show on live map</button>
+          <button type="button" class="btn-ghost btn-sm" id="company-copy-link">Copy link</button>
+          <button type="button" class="btn-ghost btn-sm" id="company-copy-cite">Copy citation</button>
         </div>
       </div>
       <section class="drawer-now drawer-now-${tone} place-now" aria-label="Right now">
@@ -585,10 +585,10 @@ export function renderCompanyProfile(opts: {
   }
 
   wirePlaceLinks(root, cb);
-  document.getElementById("profile-show-map")?.addEventListener("click", () => cb.onShowCompanyOnMap(company));
-  const linkBtn = document.getElementById("profile-copy-link") as HTMLButtonElement | null;
+  document.getElementById("company-show-map")?.addEventListener("click", () => cb.onShowCompanyOnMap(company));
+  const linkBtn = document.getElementById("company-copy-link") as HTMLButtonElement | null;
   linkBtn?.addEventListener("click", () => cb.onCopyLink(linkBtn));
-  const citeBtn = document.getElementById("profile-copy-cite") as HTMLButtonElement | null;
+  const citeBtn = document.getElementById("company-copy-cite") as HTMLButtonElement | null;
   citeBtn?.addEventListener("click", () => {
     void copyCitation(
       {

@@ -1832,7 +1832,7 @@ function renderReaudit(
       container.innerHTML = renderDiurnalChartSvg({
         bins: data.diurnal["Not Genuine"]["all_durations"],
         metric: "onset_count",
-        color: "var(--cat-slate-light)",
+        color: "var(--muted)",
         title: "Not Genuine (False Alarms) — Onset Count by UK Local Hour",
         yUnit: "Onsets",
       });
