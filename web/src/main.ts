@@ -2951,9 +2951,9 @@ async function boot(): Promise<void> {
             // Rivers and designated waters also need the order of monitors down each river.
             const needsPaths =
               loadedRiverPaths === undefined && ["river", "beach", "shellfish"].includes(nextState.kind);
-            if (nextState.slug && ((!loadedOutfalls && !outfallsLoadFailed) || needsPaths)) {
+            if (nextState.slug && ensureOutfallsFn && ((!loadedOutfalls && !outfallsLoadFailed) || needsPaths)) {
               void Promise.all([
-                ensureOutfallsFn?.(),
+                ensureOutfallsFn(),
                 needsPaths
                   ? ensureUpstreamIndex().then((ix) => {
                       loadedRiverPaths = ix;
@@ -3020,6 +3020,12 @@ async function boot(): Promise<void> {
         return null;
       });
     return entityIndexPromise;
+  };
+  // Map popups link to places before the places list is loaded. Loading it replaces this function.
+  openEntityViewFn = (kind, name) => {
+    void ensureEntityIndex().then((bundle) => {
+      if (bundle) openEntityViewFn?.(kind, name);
+    });
   };
 
   const renderOverviewNow = () => {
