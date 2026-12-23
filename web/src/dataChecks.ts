@@ -37,7 +37,7 @@ export interface DataChecks {
 export const CORRECTIONS_LOG: Array<{ date: string; text: string }> = [
   {
     date: "23 Dec 2026",
-    text: "Some Thames Water discharges were shown under the wrong monitor. The company's published history gives a permit and a location name, not a monitor ID. Nine permits cover 36 monitors, and each permit's history was filed under one of them, sometimes with one monitor's start paired with another's stop. Each location is now paired separately and placed with the monitor whose start and stop times in the site's polls match it best. Where times do not settle it, the location name in the company's status feed does. A location that neither can place is left out; none was in this data. In data to 23 Dec 2026, 10:28 GMT, 80 of the 130 events shown for these monitors had the wrong monitor or stop time. The corrected total is 159. This replaces the shared-permit rule in the same day's entry on discharges counted twice.",
+    text: "Some Thames Water discharges were shown under the wrong monitor. The company's published history gives a permit and a location name, not a monitor ID. Nine permits cover 36 monitors, and each permit's history was filed under one of them, sometimes with one monitor's start paired with another's stop. Each location is now paired separately and placed with the monitor whose start and stop times in the site's polls match it best. Where times do not settle it, the location name in the company's status feed does. A location that neither can place is left out; none was in this data. In data to 23 Dec 2026, 10:28 GMT, 80 of the 130 events shown for these monitors had the wrong monitor or stop time. The corrected total is 159.",
   },
   {
     date: "23 Dec 2026",
@@ -45,7 +45,7 @@ export const CORRECTIONS_LOG: Array<{ date: string; text: string }> = [
   },
   {
     date: "23 Dec 2026",
-    text: "Some Thames Water discharges were counted twice: once from the site's own polls and once from the company's published history. Records with the same monitor and start time are now one discharge, with the company's stop time where it gives one. Where monitors share a permit, the history does not say which one discharged, so the polls' record is kept. In the build of 23 Dec 2026, 09:27 GMT, 572 of 4,563 Thames Water events were repeats. Event totals and monitor pages included them, as did modelled river load. In the 19 Dec 2026 data, that load falls on 69 rivers in the Thames basin, by up to half.",
+    text: "Some Thames Water discharges were counted twice: once from the site's own polls and once from the company's published history. Records with the same monitor and start time are now one discharge, with the company's stop time where it gives one. In the build of 23 Dec 2026, 09:27 GMT, 572 of 4,563 Thames Water events were repeats. Event totals and monitor pages included them, as did modelled river load. In the 19 Dec 2026 data, that load falls on 69 rivers in the Thames basin, by up to half.",
   },
   {
     date: "23 Dec 2026",
