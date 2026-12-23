@@ -57,6 +57,7 @@ ARCHIVE_FILES = [
     "rainfall_timeline.json",
     "river_network_impacted.geojson",
     "river_paths.json",
+    "river_hours.json",
     "timestamp_revisions.json",
     "timestamp_revisions.csv",
 ]

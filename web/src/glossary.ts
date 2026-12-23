@@ -111,6 +111,26 @@ export const GLOSSARY = {
       "Counts only overflows that can be placed on the river network, so the true number can be higher. A discharge upstream may not have reached this point, and this does not show what state the water is in.",
     methodAnchor: "method-transport",
   },
+  river_hours: {
+    title: "Time and distance down a river",
+    summary:
+      "Shows when overflows on this river were discharging, and how the model moves that load down it over 72 hours.",
+    formula:
+      "Bars: events reconstructed from company feeds, at each monitor's distance from the sea along the river (Derived). Shading: the highest persistent load, with no decay, on each stretch in each hour, in the same steps as the live map (Modelled). Overflows on rivers that join this one are not drawn. Their load appears where they join.",
+    caveat:
+      "Monitors record when an overflow runs and not how much flows, so load is a relative index, not mg/L. Discharges from before the window are not counted. In tidal water the model only moves load towards the sea, so it is weak there. Unshaded water is not clean water.",
+    methodAnchor: "method-transport",
+  },
+  day_strip: {
+    title: "Discharges by day and time of day",
+    summary:
+      "Shows when this monitor was discharging, one row for each day, so a repeated time of day or a discharge that runs for days stands out.",
+    formula:
+      "Each reconstructed event is drawn from its start to its stop in UK time and cut at midnight. Up to the latest 60 days with a record. A day counts if any part of a discharge falls in it. Shown once discharges fall on 5 or more days.",
+    caveat:
+      "Most companies publish only the latest discharge, so their record starts when polling began on 19 December 2026, and a discharge that starts and stops between two polls can be missed. Thames Water publishes past events, but not past offline time, so a blank before that date means only that no discharge was reported.",
+    methodAnchor: "method-bitemporal",
+  },
   leads_to_water: {
     title: "Bathing or shellfish water reached",
     summary:
