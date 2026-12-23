@@ -16,6 +16,7 @@ import pyarrow.parquet as pq
 
 from csodata.schema import (
     DUCKDB_DDL,
+    THAMES_HISTORY_ENDED,
     Asset,
     ConsentedDischarge,
     EAAnnualReturn,
@@ -320,11 +321,79 @@ class LakehouseStore:
                 rainfall_24h_mm, rainfall_48h_mm, antecedent_precip_idx, weather_class,
                 tidal_cycles_spanned, tide_phase_at_start,
                 false_positive_score, false_negative_risk_context
-            FROM _tmp_events
+            FROM _tmp_events AS incoming
+            -- A history row with no new stop must not undo what the polls added to the stored one.
+            WHERE incoming.event_uid NOT LIKE 'thames_hist:%' OR NOT EXISTS (
+                SELECT 1 FROM spill_events AS stored
+                WHERE stored.event_uid = incoming.event_uid
+                  AND (incoming.end_utc IS NULL OR incoming.end_utc = stored.end_utc)
+            )
             """
         )
         self.conn.unregister("_tmp_events")
+        self._merge_thames_copies()
         return len(events)
+
+    def _merge_thames_copies(self) -> None:
+        """Keep one row for each discharge held from both the polls and Thames Water's history.
+
+        Rows with the same monitor and start are the same discharge. The history's row stays.
+        Its stop is the company's, while the polls sometimes had to estimate one, and its ID
+        does not change when the polls that saw the discharge leave the build. A history row
+        with no stop takes the polls' version, so a stop known to either ends the discharge.
+
+        The history names a permit, not a monitor. Where monitors share a permit, only the
+        polls know which of them discharged, so their rows stay and the history's copy goes.
+
+        This checks the whole table, so copies stored before the rule existed go too.
+        """
+        self.conn.execute(
+            """
+            DELETE FROM spill_events AS h
+            USING spill_events AS p, assets AS ha, assets AS pa
+            WHERE h.event_uid LIKE 'thames_hist:%' AND p.event_uid LIKE 'live:%'
+              AND p.start_utc = h.start_utc
+              AND ha.asset_uid = h.asset_uid AND pa.asset_uid = p.asset_uid
+              AND pa.company = ha.company AND pa.ea_permit_id = ha.ea_permit_id
+              AND EXISTS (
+                  SELECT 1 FROM assets AS other
+                  WHERE other.company = ha.company AND other.ea_permit_id = ha.ea_permit_id
+                    AND other.asset_uid <> ha.asset_uid
+              )
+            """
+        )
+        same_discharge = """
+            h.event_uid LIKE 'thames_hist:%' AND p.event_uid LIKE 'live:%'
+            AND p.asset_uid = h.asset_uid AND p.start_utc = h.start_utc
+        """
+        self.conn.execute(
+            f"""
+            UPDATE spill_events AS h
+            SET end_utc = p.end_utc, duration_mins = p.duration_mins,
+                is_ongoing = p.is_ongoing, status_current = p.status_current
+            FROM spill_events AS p
+            WHERE {same_discharge} AND h.status_current <> ?
+            """,
+            [THAMES_HISTORY_ENDED],
+        )
+        # Keep what only the polls saw: the offline flag and their log of each change.
+        self.conn.execute(
+            f"""
+            UPDATE spill_events AS h
+            SET interrupted_by_offline = p.interrupted_by_offline,
+                status_history_json = to_json(
+                    list_prepend(
+                        json_extract(h.status_history_json, '$[0]'),
+                        p.status_history_json::JSON::JSON[]
+                    )
+                )::VARCHAR
+            FROM spill_events AS p
+            WHERE {same_discharge}
+            """
+        )
+        self.conn.execute(
+            f"DELETE FROM spill_events AS p USING spill_events AS h WHERE {same_discharge}"
+        )
 
     def upsert_event_receptors(self, receptors: list[EventReceptor]) -> int:
         if not receptors:

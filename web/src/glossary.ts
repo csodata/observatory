@@ -499,7 +499,7 @@ export const GLOSSARY = {
     summary:
       "Per-monitor historical annual returns (Reported) combined with reconstructed live/backfilled spill events, offline intervals, and daily rainfall pairings (Derived).",
     formula:
-      "Annual returns from ea_annual_returns (2021–2025); recent events from spill_events; daily rainfall from Open-Meteo model output at the nearest whole-degree point, or an EA gauge where one is loaded.",
+      "Annual returns from ea_annual_returns (2021–2025); recent events from spill_events, where a Thames Water discharge with the same start_utc in the polls and in the company's own history is one event, with the company's stop time where it gives one; daily rainfall from Open-Meteo model output at the nearest whole-degree point, or an EA gauge where one is loaded.",
     caveat:
       "Outside Thames Water, most companies do not publish live historical APIs, so reconstructed live history covers only the period observed by this ledger.",
     methodAnchor: "method-bitemporal",

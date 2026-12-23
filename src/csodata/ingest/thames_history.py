@@ -12,7 +12,7 @@ import httpx
 
 from csodata.geo import osgb_to_wgs84
 from csodata.ingest.adapters import request_json_with_retry
-from csodata.schema import Asset, SpillEvent
+from csodata.schema import THAMES_HISTORY_ENDED, Asset, SpillEvent
 from csodata.storage import LakehouseStore
 
 THAMES_ALERTS_URL = "https://api.thameswater.co.uk/opendata/v2/discharge/alerts"
@@ -98,7 +98,7 @@ def pair_thames_alerts(
                             end_utc=dt,
                             duration_mins=dur,
                             is_ongoing=False,
-                            status_current="Thames Alert History",
+                            status_current=THAMES_HISTORY_ENDED,
                             status_history_json=json.dumps([{"source": "thames_alerts"}]),
                         )
                     )

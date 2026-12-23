@@ -37,6 +37,10 @@ export interface DataChecks {
 export const CORRECTIONS_LOG: Array<{ date: string; text: string }> = [
   {
     date: "23 Dec 2026",
+    text: "Some Thames Water discharges were counted twice: once from the site's own polls and once from the company's published history. Records with the same monitor and start time are now one discharge, with the company's stop time where it gives one. Where monitors share a permit, the history does not say which one discharged, so the polls' record is kept. In the build of 23 Dec 2026, 09:27 GMT, 572 of 4,563 Thames Water events were repeats. Event totals and monitor pages included them, as did modelled river load. In the 19 Dec 2026 data, that load falls on 69 rivers in the Thames basin, by up to half.",
+  },
+  {
+    date: "23 Dec 2026",
     text: "Monitor pages named the wrong bathing or shellfish water for thousands of overflows. Every overflow in a river basin was given one designated water from anywhere in that basin. In the 19 Dec 2026 data, 2,883 were said to feed the Nidd at Knaresborough; the corrected rule finds 37. The name now follows the river downstream. The map's bathing and shellfish filter uses the same link, so its results have changed too.",
   },
   {
