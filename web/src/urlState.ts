@@ -59,6 +59,8 @@ export interface LiveUrlState {
   showTimelineRain: boolean;
   tracerMode: TracerMode;
   cumulative: boolean;
+  /** The timeline includes the hours before the latest 72. */
+  longTimeline: boolean;
   timestamp?: string;
   clusterEnabled: boolean;
   clusterRadius: number;
@@ -218,6 +220,7 @@ export function createDefaultLiveState(): LiveUrlState {
     showTimelineRain: true,
     tracerMode: "persistent",
     cumulative: false,
+    longTimeline: false,
     clusterEnabled: true,
     clusterRadius: DEFAULT_CLUSTER_RADIUS,
     clusterMaxZoom: DEFAULT_CLUSTER_MAX_ZOOM,
@@ -436,6 +439,7 @@ export function parseRoute(hash: string): ParsedRoute {
       live.tracerMode = tracer;
     }
     if (params.get("cum") === "1") live.cumulative = true;
+    if (params.get("span") === "long") live.longTimeline = true;
 
     const ts = params.get("t")?.trim();
     if (ts && Number.isFinite(Date.parse(ts))) {
@@ -572,6 +576,7 @@ export function serializeRoute(tab: TabId, state: FullRouteState): string {
 
     if (l.tracerMode !== "persistent") qs.set("tracer", l.tracerMode);
     if (l.cumulative) qs.set("cum", "1");
+    if (l.longTimeline) qs.set("span", "long");
     if (l.timestamp && l.tracerMode !== "annual_2025") {
       qs.set("t", formatCompactUtc(l.timestamp));
     }

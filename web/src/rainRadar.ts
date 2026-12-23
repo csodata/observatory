@@ -82,9 +82,9 @@ export class RainRadar {
   readonly header: RainRadarHeader;
   readonly width: number;
   readonly height: number;
-  private readonly codes: Uint8Array;
+  /** Each hour's grid, and the rain depth of each code in the file it came from. */
+  private readonly frames: Array<{ codes: Uint8Array; mmOf: Float32Array; scans: number }> = [];
   private readonly frameByTime = new Map<number, number>();
-  private readonly mmOf: Float32Array;
   /** Grid row above each image row, and how far the row is towards the next one. */
   private readonly rowBase: Int32Array;
   private readonly rowFrac: Float32Array;
@@ -94,14 +94,20 @@ export class RainRadar {
 
   constructor(header: RainRadarHeader, codes: Uint8Array) {
     this.header = header;
-    this.codes = codes;
-    header.timestamps.forEach((iso, i) => this.frameByTime.set(Date.parse(iso), i));
-
-    this.mmOf = new Float32Array(256);
+    const mmOf = new Float32Array(256);
     const ratio = header.mm_max / header.mm_min;
     for (let c = 1; c < header.levels; c++) {
-      this.mmOf[c] = header.mm_min * ratio ** ((c - 1) / (header.levels - 2));
+      mmOf[c] = header.mm_min * ratio ** ((c - 1) / (header.levels - 2));
     }
+    const size = header.w * header.h;
+    header.timestamps.forEach((iso, i) => {
+      this.frameByTime.set(Date.parse(iso), i);
+      this.frames.push({
+        codes: codes.subarray(i * size, (i + 1) * size),
+        mmOf,
+        scans: header.scans[i],
+      });
+    });
 
     // Rows are evenly spaced in Mercator, so the image lies flat on the web map.
     const { w, h, dlon, dlat, lat1 } = header;
@@ -141,7 +147,16 @@ export class RainRadar {
   /** Frame for a timeline hour, or null when there is no radar for it. */
   frameAt(iso: string): number | null {
     const i = this.frameByTime.get(Date.parse(iso));
-    return i !== undefined && this.header.scans[i] > 0 ? i : null;
+    return i !== undefined && this.frames[i].scans > 0 ? i : null;
+  }
+
+  /** Add the hours of another file on the same grid. Frame numbers already given stay valid. */
+  addHours(other: RainRadar): void {
+    for (const [time, i] of other.frameByTime) {
+      if (this.frameByTime.has(time)) continue;
+      this.frameByTime.set(time, this.frames.length);
+      this.frames.push(other.frames[i]);
+    }
   }
 
   /** Paint one hour. `image` must be `width` by `height`. */
@@ -149,16 +164,15 @@ export class RainRadar {
     const { w, h, nodata_code: nodata } = this.header;
     const lut = buildLut(resolveRamp(ramp));
     const lutScale = (LUT_SIZE - 1) / Math.log(LUT_MAX_MM / RAIN_VISIBLE_MM);
-    const { codes, mmOf } = this;
-    const start = frame * w * h;
+    const { codes, mmOf } = this.frames[frame];
     const px = image.data;
     px.fill(0);
     for (let y = 0; y < this.height; y++) {
       const r0 = Math.max(0, Math.min(h - 1, this.rowBase[y]));
       const r1 = Math.max(0, Math.min(h - 1, this.rowBase[y] + 1));
       const fy = this.rowFrac[y];
-      const top = start + r0 * w;
-      const bottom = start + r1 * w;
+      const top = r0 * w;
+      const bottom = r1 * w;
       for (let x = 0; x < this.width; x++) {
         const c = (x + 0.5) / PX_PER_CELL - 0.5;
         const cf = Math.floor(c);

@@ -421,6 +421,8 @@ export interface ProtectedWatersGeoJSON {
 export interface AnomalyReport {
   company: string;
   days: number;
+  /** The model is trained once a day, so this can be hours older than the rest of the page. */
+  trained_at_utc?: string;
   assets_modeled: number;
   panel_rows: number;
   validation_metrics: {
@@ -532,6 +534,10 @@ export type ParticleFrameTuple = [number, number, number];
 
 export interface TransportTimeline {
   timestamps: string[];
+  /** First hour of `transport_earlier.json`, when this build has one. */
+  earlier_from?: string;
+  /** Size of the files for those hours, in MB as downloaded. */
+  earlier_mb?: number;
   flow_mode: string;
   gauges_matched: number;
   gauges_with_history?: number;
@@ -564,6 +570,16 @@ export interface TransportTimeline {
   }>;
   top_basins: TopBasinSummary[];
   bathing_water_attribution: BathingWaterAttribution[];
+}
+
+/** The hours before `TransportTimeline`, in the same form. IDs are those of the main file. */
+export interface EarlierTimeline {
+  timestamps: string[];
+  reach_frames: ReachFrameTuple[][];
+  /** [feature_id, load that has passed by the end of these hours]. */
+  reach_totals: Array<[number, number]>;
+  outfall_frames: number[][];
+  outfall_recent_frames: number[][];
 }
 
 export interface MonitorHardwareSummary {

@@ -37,10 +37,19 @@ export interface PlumeFieldHeader {
   bact_file: string;
 }
 
+/** Values are kept as one-byte codes, so several days of hours fit in a phone's memory. */
 interface SparseCells {
   idx: Uint32Array;
-  pers: Float32Array;
-  bact: Float32Array | null;
+  pers: Uint8Array;
+  bact: Uint8Array | null;
+}
+
+/** The hours that came from one file, and the value of each code in it. */
+interface FieldPart {
+  header: PlumeFieldHeader;
+  frames: SparseCells[][];
+  persOf: Float32Array;
+  bactOf: Float32Array;
 }
 
 export type PlumeTracer = "persistent" | "bacteria";
@@ -50,8 +59,11 @@ export type PlumeRamp = Array<[number, string]>;
 
 export class PlumeField {
   readonly header: PlumeFieldHeader;
-  private readonly frames: SparseCells[][];
-  private dense: Float32Array[] = [];
+  /** In time order. The last part is the latest hours, which `header` describes. */
+  private parts: FieldPart[];
+  /** Hours of the earlier part that are left out of the timeline. */
+  private skipped = 0;
+  private dense: Array<Float32Array | undefined> = [];
   /** Cells of `dense` above zero, so that clearing and painting skip the empty sea. */
   private filled: Uint32Array[] = [];
   private filledCount: number[] = [];
@@ -60,30 +72,71 @@ export class PlumeField {
 
   constructor(header: PlumeFieldHeader, frames: SparseCells[][]) {
     this.header = header;
-    this.frames = frames;
+    this.parts = [
+      {
+        header,
+        frames,
+        persOf: codeValues(header.v_max_pers, header),
+        bactOf: codeValues(header.v_max_bact, header),
+      },
+    ];
   }
 
   get frameCount(): number {
-    return this.frames.length;
+    return this.parts.reduce((n, p) => n + p.frames.length, 0) - this.skipped;
   }
 
-  get hasBacteria(): boolean {
-    return this.frames[0]?.[0]?.bact != null;
+  /** Files of the parts on the timeline whose E. coli tracer is not loaded yet. */
+  get missingBacteria(): PlumeFieldHeader[] {
+    return this.shownParts()
+      .filter((p) => p.frames.some((f) => f.some((c) => c.bact === null)))
+      .map((p) => p.header);
+  }
+
+  private shownParts(): FieldPart[] {
+    return this.skipped > 0 ? this.parts.slice(1) : this.parts;
+  }
+
+  /** Whether the hours before the latest file have been added. */
+  get hasEarlier(): boolean {
+    return this.parts.length > 1;
+  }
+
+  /** Add the hours before these. False if the two files are not from one build. */
+  prepend(earlier: PlumeField): boolean {
+    const key = (h: PlumeFieldHeader) => JSON.stringify([h.windows, h.dlon, h.dlat]);
+    const last = earlier.header.timestamps[earlier.header.timestamps.length - 1];
+    const gap = Date.parse(this.header.timestamps[0]) - Date.parse(last);
+    if (gap !== 3_600_000 || key(earlier.header) !== key(this.header)) return false;
+    this.parts = [...earlier.parts, ...this.parts];
+    this.reset();
+    return true;
+  }
+
+  /** Show every loaded hour, or only the latest file's hours. */
+  showEarlier(show: boolean): void {
+    const skipped = show || this.parts.length < 2 ? 0 : this.parts[0].frames.length;
+    if (skipped === this.skipped) return;
+    this.skipped = skipped;
+    this.reset();
+  }
+
+  private reset(): void {
+    this.cumulativeMax = { persistent: null, bacteria: null };
+    this.computedKey = "";
   }
 
   /** Attach the E. coli tracer (same cells, same order as the main file). */
-  attachBacteria(raw: ArrayBuffer): void {
+  attachBacteria(raw: ArrayBuffer, file: PlumeFieldHeader): void {
     const codes = new Uint8Array(raw);
-    const { v_max_bact, log_decades, q_levels } = this.header;
     let off = 0;
-    for (const frame of this.frames) {
+    for (const frame of this.parts.find((p) => p.header === file)?.frames ?? []) {
       for (const cells of frame) {
-        cells.bact = decodeDeltaCodes(codes, off, cells.idx.length, v_max_bact, log_decades, q_levels);
+        cells.bact = decodeDeltaCodes(codes, off, cells.idx.length);
         off += cells.idx.length;
       }
     }
-    this.cumulativeMax.bacteria = null;
-    this.computedKey = "";
+    this.reset();
   }
 
   /** Corner coordinates for a window, in MapLibre image-source order (NW, NE, SE, SW). */
@@ -100,11 +153,11 @@ export class PlumeField {
   }
 
   /** Fill dense per-window value grids for a frame (single hour or cumulative). */
-  compute(frameIdx: number, cumulative: boolean, tracer: PlumeTracer): Float32Array[] {
-    const idx = Math.max(0, Math.min(this.frames.length - 1, frameIdx));
+  compute(frameIdx: number, cumulative: boolean, tracer: PlumeTracer): Array<Float32Array | undefined> {
+    const idx = Math.max(0, Math.min(this.frameCount - 1, frameIdx));
     const wins = this.header.windows;
-    if (this.dense.length !== wins.length) {
-      this.dense = wins.map((w) => new Float32Array(w.w * w.h));
+    if (this.filled.length !== wins.length) {
+      this.dense = new Array<Float32Array | undefined>(wins.length).fill(undefined);
       this.filled = wins.map(() => new Uint32Array(1024));
       this.filledCount = wins.map(() => 0);
     }
@@ -113,36 +166,43 @@ export class PlumeField {
     this.computedKey = key;
     for (let wi = 0; wi < wins.length; wi++) {
       const out = this.dense[wi];
-      for (const c of this.filledCells(wi)) out[c] = 0;
+      if (out) for (const c of this.filledCells(wi)) out[c] = 0;
       this.filledCount[wi] = 0;
     }
-    const start = cumulative ? 0 : idx;
-    for (let f = start; f <= idx; f++) {
-      const frame = this.frames[f];
-      if (!frame) continue;
-      for (let wi = 0; wi < frame.length; wi++) {
-        const cells = frame[wi];
-        const out = this.dense[wi];
-        const vals = tracer === "bacteria" ? cells.bact : cells.pers;
-        if (!vals) continue;
-        let filled = this.filled[wi];
-        let n = this.filledCount[wi];
-        if (n + cells.idx.length > filled.length) {
-          filled = new Uint32Array(Math.min(out.length, 2 * (n + cells.idx.length)));
-          filled.set(this.filledCells(wi));
-          this.filled[wi] = filled;
-        }
-        for (let k = 0; k < cells.idx.length; k++) {
-          const v = vals[k];
-          if (v <= 0) continue;
-          const c = cells.idx[k];
-          if (out[c] === 0) filled[n++] = c;
-          out[c] += v;
-        }
-        this.filledCount[wi] = n;
-      }
+    let first = 0;
+    for (const part of this.shownParts()) {
+      const valueOf = tracer === "bacteria" ? part.bactOf : part.persOf;
+      const from = Math.max(cumulative ? 0 : idx, first);
+      const to = Math.min(idx, first + part.frames.length - 1);
+      for (let f = from; f <= to; f++) this.addFrame(part.frames[f - first], valueOf, tracer);
+      first += part.frames.length;
     }
     return this.dense;
+  }
+
+  private addFrame(frame: SparseCells[], valueOf: Float32Array, tracer: PlumeTracer): void {
+    for (let wi = 0; wi < frame.length; wi++) {
+      const cells = frame[wi];
+      const codes = tracer === "bacteria" ? cells.bact : cells.pers;
+      if (!codes || cells.idx.length === 0) continue;
+      const win = this.header.windows[wi];
+      // Only windows with values need a grid, which is about 1 MB each.
+      const out = (this.dense[wi] ??= new Float32Array(win.w * win.h));
+      let filled = this.filled[wi];
+      let n = this.filledCount[wi];
+      if (n + cells.idx.length > filled.length) {
+        filled = new Uint32Array(Math.min(out.length, 2 * (n + cells.idx.length)));
+        filled.set(this.filledCells(wi));
+        this.filled[wi] = filled;
+      }
+      for (let k = 0; k < cells.idx.length; k++) {
+        if (codes[k] === 0) continue;
+        const c = cells.idx[k];
+        if (out[c] === 0) filled[n++] = c;
+        out[c] += valueOf[codes[k]];
+      }
+      this.filledCount[wi] = n;
+    }
   }
 
   /** Indices of the cells above zero in a window of the last computed field. */
@@ -153,14 +213,19 @@ export class PlumeField {
   /** Reference value for colour scaling: fixed over the whole timeline for a mode. */
   referenceMax(cumulative: boolean, tracer: PlumeTracer): number {
     if (!cumulative) {
-      const v = tracer === "bacteria" ? this.header.v_max_bact : this.header.v_max_pers;
+      const peaks = this.shownParts().map(({ header: h }) =>
+        tracer === "bacteria" ? h.v_max_bact : h.v_max_pers
+      );
+      const v = Math.max(...peaks);
       return v > 0 ? v : 1;
     }
     const cached = this.cumulativeMax[tracer];
     if (cached !== null) return cached;
-    const dense = this.compute(this.frames.length - 1, true, tracer);
+    const dense = this.compute(this.frameCount - 1, true, tracer);
     let max = 0;
-    for (const d of dense) for (let k = 0; k < d.length; k++) if (d[k] > max) max = d[k];
+    dense.forEach((d, i) => {
+      if (d) for (const c of this.filledCells(i)) if (d[c] > max) max = d[c];
+    });
     this.cumulativeMax[tracer] = max > 0 ? max : 1;
     return this.cumulativeMax[tracer] as number;
   }
@@ -180,20 +245,23 @@ export class PlumeField {
   }
 }
 
-function decodeDeltaCodes(
-  codes: Uint8Array,
-  offset: number,
-  count: number,
-  vMax: number,
-  decades: number,
-  levels: number
-): Float32Array {
-  const out = new Float32Array(count);
+/** Undo the neighbour differences of `_delta_bytes` in coastal_plume.py. */
+function decodeDeltaCodes(codes: Uint8Array, offset: number, count: number): Uint8Array {
+  const out = new Uint8Array(count);
   let q = 0;
   for (let k = 0; k < count; k++) {
     q = (q + codes[offset + k]) & 0xff;
-    const code = q > 127 ? q - 256 : q;
-    out[k] = code > 0 ? vMax * 10 ** (((code - 1) / (levels - 1)) * decades - decades) : 0;
+    out[k] = q;
+  }
+  return out;
+}
+
+/** Value of each code: 0 is none, 1 to `q_levels` are log-spaced up to `vMax`. */
+function codeValues(vMax: number, header: PlumeFieldHeader): Float32Array {
+  const { q_levels: levels, log_decades: decades } = header;
+  const out = new Float32Array(256);
+  for (let code = 1; code <= levels; code++) {
+    out[code] = vMax * 10 ** (((code - 1) / (levels - 1)) * decades - decades);
   }
   return out;
 }
@@ -257,14 +325,7 @@ export async function loadPlumeField(url: string): Promise<PlumeField | null> {
         const idx = new Uint32Array(count);
         let k = 0;
         for (let r = 0; r < nRuns; r++) for (let j = 0; j < lens[r]; j++) idx[k++] = starts[r] + j;
-        const pers = decodeDeltaCodes(
-          bytes,
-          persStart + vo,
-          count,
-          header.v_max_pers,
-          header.log_decades,
-          header.q_levels
-        );
+        const pers = decodeDeltaCodes(bytes, persStart + vo, count);
         vo += count;
         frame.push({ idx, pers, bact: null });
       }
@@ -276,13 +337,12 @@ export async function loadPlumeField(url: string): Promise<PlumeField | null> {
   }
 }
 
-/** Fetch the E. coli layer for an already-loaded field. */
+/** Fetch the E. coli layer for the hours on an already-loaded field's timeline. */
 export async function loadPlumeBacteria(field: PlumeField, baseUrl: string): Promise<boolean> {
-  if (field.hasBacteria) return true;
-  const raw = await fetchInflated(`${baseUrl}${field.header.bact_file}`);
-  if (!raw) return false;
-  field.attachBacteria(raw);
-  return true;
+  const files = field.missingBacteria;
+  const raws = await Promise.all(files.map((h) => fetchInflated(`${baseUrl}${h.bact_file}`)));
+  raws.forEach((raw, i) => raw && field.attachBacteria(raw, files[i]));
+  return raws.every(Boolean);
 }
 
 /** Sampled model particles per frame: [lon, lat, isRiverMouth]. */

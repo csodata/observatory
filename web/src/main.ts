@@ -84,6 +84,13 @@ import {
 } from "./search";
 import { loadRainRadar, type RainRadar } from "./rainRadar";
 import { renderSortableTable } from "./table";
+import {
+  loadEarlierHours,
+  longOptionLabel,
+  spanLabel,
+  timelineHours,
+  type EarlierHours,
+} from "./timelineRange";
 import { initTheme, onThemeChange, resolveTheme } from "./theme";
 import { ensureUpstreamIndex, upstreamOfMonitor, type UpstreamIndex } from "./upstream";
 import type {
@@ -903,7 +910,8 @@ function renderReachDrawer(props: RiverReachProps): void {
   const tl = loadedTimeline;
   const feat = loadedRivers?.features.find((f) => f.properties.lid === props.lid);
   const fid = feat?.id;
-  let seriesHtml = `<p class="muted-inline" style="margin:0.4rem 0">In the model, too little from the last 72 h passes this stretch to draw a chart. That does not mean the water is clean.</p>`;
+  const span = `last ${spanLabel(timelineHours(tl?.timestamps ?? []))}`;
+  let seriesHtml = `<p class="muted-inline" style="margin:0.4rem 0">In the model, too little from the ${span} passes this stretch to draw a chart. That does not mean the water is clean.</p>`;
 
   if (tl && fid !== undefined) {
     const nFrames = tl.timestamps.length;
@@ -923,10 +931,10 @@ function renderReachDrawer(props: RiverReachProps): void {
     if (maxV > 0) {
       const [title, yUnit] =
         currentTracerMode === "spill_count"
-          ? ["Upstream discharges passing, last 72 h", "Discharges at once"]
+          ? [`Upstream discharges passing, ${span}`, "Discharges at once"]
           : currentTracerMode === "bacteria"
-            ? ["E. coli passing, last 72 h", "Relative E. coli index (no physical unit)"]
-            : ["Load passing, last 72 h", "Relative CSO-hour index (no physical unit)"];
+            ? [`E. coli passing, ${span}`, "Relative E. coli index (no physical unit)"]
+            : [`Load passing, ${span}`, "Relative CSO-hour index (no physical unit)"];
       seriesHtml = renderModelSeriesSvg({
         timestamps: tl.timestamps,
         values: vals,
@@ -972,7 +980,7 @@ function renderReachDrawer(props: RiverReachProps): void {
     <div style="margin:0.65rem 0">${seriesHtml}</div>
     <div class="table-scroll" style="max-height:170px;overflow-y:auto">
       <table class="mini-table">
-        <thead><tr><th>Upstream overflow</th><th class="num">Travel time (h)</th><th class="num">Share of load (%)</th></tr></thead>
+        <thead><tr><th>Upstream overflow</th><th class="num">Travel time (h)</th><th class="num">Share of load, last 72 h (%)</th></tr></thead>
         <tbody>${contribRows}</tbody>
       </table>
     </div>
@@ -1372,7 +1380,7 @@ function renderForensicsTab(
       <div class="table-card">
         <div class="card-head">
           <h2>ML Sensor-Health Scorecard (${escapeHtml(titleCo)})</h2>
-          <span class="scope-badge">Pilot Scope: ${escapeHtml(titleCo)} &middot; ${anomaly.assets_modeled.toLocaleString()} assets &middot; ${anomaly.days}-day temporal split</span>
+          <span class="scope-badge">Pilot Scope: ${escapeHtml(titleCo)} &middot; ${anomaly.assets_modeled.toLocaleString()} assets &middot; ${anomaly.days}-day temporal split${anomaly.trained_at_utc ? ` &middot; trained ${formatUkDateTime(anomaly.trained_at_utc)}` : ""}</span>
         </div>
         <div class="kpi-strip">
           <div class="kpi">
@@ -2873,6 +2881,7 @@ async function boot(): Promise<void> {
   let showTimelineRain = initialRoute.live.showTimelineRain;
   currentTracerMode = initialRoute.live.tracerMode;
   let cumulativeMode = initialRoute.live.cumulative;
+  let longTimeline = initialRoute.live.longTimeline;
   let clusterEnabled = initialRoute.live.clusterEnabled;
   let clusterRadius = initialRoute.live.clusterRadius;
   let clusterMaxZoom = initialRoute.live.clusterMaxZoom;
@@ -2911,6 +2920,7 @@ async function boot(): Promise<void> {
     showTimelineRain,
     tracerMode: currentTracerMode,
     cumulative: cumulativeMode,
+    longTimeline,
     timestamp: loadedTimeline
       ? currentTracerMode !== "annual_2025" && currentFrameIdx < loadedTimeline.timestamps.length - 1
         ? loadedTimeline.timestamps[currentFrameIdx]
@@ -3819,7 +3829,11 @@ async function boot(): Promise<void> {
         .getElementById("time-scrubber")
         ?.classList.toggle("is-annual", currentTracerMode === "annual_2025");
       const windowEl = document.getElementById("key-model-window");
-      if (windowEl) windowEl.textContent = currentTracerMode === "annual_2025" ? "2025, full year" : "Last 72 h";
+      if (windowEl) {
+        const hours = timelineHours(loadedTimeline?.timestamps ?? []) || 72;
+        windowEl.textContent =
+          currentTracerMode === "annual_2025" ? "2025, full year" : `Last ${spanLabel(hours)}`;
+      }
     };
 
     applyMonitorViewFn = (opts) => {
@@ -4027,11 +4041,13 @@ async function boot(): Promise<void> {
       rainNote.classList.toggle("hidden", text === "");
     };
     let rainUnavailable = false;
+    /** Rain for the hours before the latest 72, fetched when the timeline shows them. */
+    let earlierRain: "none" | "loading" | "ready" = "none";
     map.setRainStatusHandler((status) => {
       setRainNote(
         rainUnavailable
           ? "Rain radar could not be loaded"
-          : status === "loading"
+          : status === "loading" || (status === "no_radar" && longTimeline && earlierRain === "loading")
             ? "Loading rain radar"
             : status === "no_radar"
               ? "No radar data for this hour"
@@ -4050,17 +4066,26 @@ async function boot(): Promise<void> {
         setRainNote("");
         return;
       }
-      if (rainRadarRequest) return;
-      rainUnavailable = false;
-      rainRadarRequest = loadRainRadar("./data/rain_radar.bin");
-      const radar = await rainRadarRequest;
-      if (radar) {
-        map.setRainRadar(radar);
-      } else {
-        rainRadarRequest = null; // try again next time rain is switched on
-        rainUnavailable = true;
-        map.setShowTimelineRain(visible());
+      if (!rainRadarRequest) {
+        rainUnavailable = false;
+        rainRadarRequest = loadRainRadar("./data/rain_radar.bin");
+        const first = await rainRadarRequest;
+        if (first) {
+          map.setRainRadar(first);
+        } else {
+          rainRadarRequest = null; // try again next time rain is switched on
+          rainUnavailable = true;
+          map.setShowTimelineRain(visible());
+        }
       }
+      const radar = await rainRadarRequest;
+      if (!radar || !longTimeline || earlierRain !== "none") return;
+      earlierRain = "loading";
+      map.setShowTimelineRain(visible());
+      const earlier = await loadRainRadar("./data/rain_radar_earlier.bin");
+      if (earlier) radar.addHours(earlier);
+      earlierRain = earlier ? "ready" : "none";
+      map.setShowTimelineRain(visible());
     };
     syncTimelineRainFn = () => void syncTimelineRainLayer();
     document.getElementById("toggle-timeline-rain")?.addEventListener("change", () => {
@@ -4185,6 +4210,8 @@ async function boot(): Promise<void> {
     }
 
     let syncScrubberFromRoute: ((syncUrl?: boolean) => void) | null = null;
+    /** Change the hours on the timeline. Resolves once they are shown, or could not be. */
+    let setTimelineSpan: ((long: boolean, at?: string) => Promise<void>) | null = null;
 
     applyLiveRouteFn = (live) => {
       activeCompany =
@@ -4217,9 +4244,11 @@ async function boot(): Promise<void> {
       clusterRadius = live.clusterRadius;
       clusterMaxZoom = live.clusterMaxZoom;
       pendingTimelineTs = live.timestamp;
-      if (loadedTimeline) {
-        currentFrameIdx = resolveTimelineFrameIndex(loadedTimeline.timestamps, pendingTimelineTs);
+      if (setTimelineSpan) {
+        void setTimelineSpan(live.longTimeline, pendingTimelineTs);
         pendingTimelineTs = undefined;
+      } else {
+        longTimeline = live.longTimeline;
       }
 
       syncAllLiveUi();
@@ -4274,7 +4303,6 @@ async function boot(): Promise<void> {
           if (m.outlet_node_id) riverMouthById.set(m.outlet_node_id, m);
         }
         currentFrameIdx = resolveTimelineFrameIndex(timeline.timestamps, pendingTimelineTs);
-        pendingTimelineTs = undefined;
         map.setTransportData(rivers, timeline, {
           ...effectiveModelLayers(),
           tracerMode: currentTracerMode,
@@ -4304,9 +4332,11 @@ async function boot(): Promise<void> {
         const slider = document.getElementById("scrub-slider") as HTMLInputElement | null;
         const timeEl = document.getElementById("scrub-time");
         const freshnessEl = document.getElementById("scrub-freshness");
-        if (freshnessEl && timeline.timestamps.length > 0) {
-          const endIso = timeline.timestamps[timeline.timestamps.length - 1];
-          let label = `Model window to ${formatUkDateTime(endIso)} (${timeline.timestamps.length - 1} h)`;
+        const renderFreshness = () => {
+          const stamps = loadedTimeline?.timestamps ?? [];
+          if (!freshnessEl || stamps.length === 0) return;
+          const endIso = stamps[stamps.length - 1];
+          let label = `Model window to ${formatUkDateTime(endIso)} (${spanLabel(timelineHours(stamps))})`;
           // The timeline is built hourly from the polling ledger. Say so when it
           // trails the latest observation by more than its hourly rounding.
           const observedIso = loadedSummaryStats?.observed_at_utc;
@@ -4322,7 +4352,8 @@ async function boot(): Promise<void> {
           freshnessEl.title = lagging
             ? `The model timeline ends at ${formatUkDateTime(endIso)}, but the latest monitor observation is ${formatUkDateTime(observedIso)}. Model estimates do not yet include discharges after the timeline end.`
             : "";
-        }
+        };
+        renderFreshness();
         const playBtn = document.getElementById("scrub-play");
         const speedSel = document.getElementById("scrub-speed") as HTMLSelectElement | null;
         let playTimer: number | null = null;
@@ -4347,6 +4378,12 @@ async function boot(): Promise<void> {
               hour12: false,
             });
             const frag = document.createDocumentFragment();
+            // Label the hours only where they fit, and on a phone perhaps not every date.
+            const dayPx = (ticksEl.clientWidth / total) * 24;
+            if (dayPx === 0) return; // not on screen yet: the observer below draws it then
+            const crowded = dayPx < 176;
+            const dateStep = Math.ceil(56 / dayPx);
+            let midnights = 0;
             timestamps.forEach((iso, idx) => {
               const dt = new Date(iso);
               const pct = (idx / total) * 100;
@@ -4354,6 +4391,8 @@ async function boot(): Promise<void> {
               const isEdge = idx === 0 || idx === total;
               const isMajor = hh === 0;
               const isMedium = !isMajor && hh % 6 === 0;
+              if (crowded && !isMajor && !isMedium) return;
+              const dated = isMajor && midnights++ % dateStep === 0;
 
               const tick = document.createElement("span");
               tick.className = `ruler-tick ${
@@ -4362,7 +4401,7 @@ async function boot(): Promise<void> {
               tick.style.left = `${pct}%`;
               frag.appendChild(tick);
 
-              if (isMajor || isMedium || isEdge) {
+              if (crowded ? dated : isMajor || isMedium || isEdge) {
                 // Skip cramped edge label if a midnight tick is within 4 hours
                 if (isEdge && !isMajor && !isMedium) return;
                 const lbl = document.createElement("span");
@@ -4377,15 +4416,22 @@ async function boot(): Promise<void> {
             ticksEl.innerHTML = "";
             ticksEl.appendChild(frag);
           };
-          renderTimelineRuler(timeline.timestamps);
+          const rulerEl = document.getElementById("timeline-ruler-ticks");
+          if (rulerEl) {
+            new ResizeObserver(() =>
+              renderTimelineRuler((loadedTimeline ?? timeline).timestamps)
+            ).observe(rulerEl);
+          }
 
+          const stamps = () => (loadedTimeline ?? timeline).timestamps;
           const syncScrubber = (syncUrl = false, immediateUrl = false) => {
             slider.value = String(currentFrameIdx);
             const tsText =
               currentTracerMode === "annual_2025"
                 ? "2025 full year"
-                : formatUkDateTime(timeline.timestamps[currentFrameIdx]);
+                : formatUkDateTime(stamps()[currentFrameIdx]);
             timeEl.textContent = tsText;
+            slider.setAttribute("aria-valuetext", tsText);
             map.setTransportState({
               ...effectiveModelLayers(),
               tracerMode: currentTracerMode,
@@ -4426,7 +4472,7 @@ async function boot(): Promise<void> {
             playBtn.setAttribute("aria-pressed", "true");
             const ms = Number(speedSel?.value ?? 180);
             playTimer = window.setInterval(() => {
-              currentFrameIdx = (currentFrameIdx + 1) % timeline.timestamps.length;
+              currentFrameIdx = (currentFrameIdx + 1) % stamps().length;
               syncScrubber(false);
             }, ms);
           });
@@ -4451,7 +4497,7 @@ async function boot(): Promise<void> {
           });
           document.getElementById("scrub-next")?.addEventListener("click", () => {
             stopPlay(false);
-            currentFrameIdx = Math.min(timeline.timestamps.length - 1, currentFrameIdx + 1);
+            currentFrameIdx = Math.min(stamps().length - 1, currentFrameIdx + 1);
             syncScrubber(true, true);
           });
 
@@ -4469,8 +4515,87 @@ async function boot(): Promise<void> {
             syncScrubber(true, true);
           });
 
+          // Earlier hours: a second set of files, fetched the first time they are asked for.
+          const spanSel = document.getElementById("scrub-span") as HTMLSelectElement | null;
+          const latestIso = timeline.timestamps[timeline.timestamps.length - 1];
+          const earliestIso = timeline.earlier_from;
+          const longOption = spanSel?.querySelector<HTMLOptionElement>('option[value="long"]');
+          if (spanSel && longOption && earliestIso) {
+            longOption.textContent = longOptionLabel(earliestIso, latestIso);
+            spanSel.hidden = false;
+          }
+          let earlierHours: EarlierHours | null = null;
+          let earlierRequest: Promise<EarlierHours | null> | null = null;
+          let spanRequest = 0;
+
+          const showSpan = (long: boolean, at?: string): boolean => {
+            const shown = long && earlierHours ? earlierHours.timeline : timeline;
+            const idx = resolveTimelineFrameIndex(shown.timestamps, at);
+            const joined = map.setTimeline(
+              shown,
+              long,
+              { ...effectiveModelLayers(), tracerMode: currentTracerMode, cumulative: cumulativeMode, frameIdx: idx },
+              long ? earlierHours?.field : null
+            );
+            if (!joined) return false;
+            if (long && earlierHours) earlierHours.field = null; // joined once, then kept by the map
+            longTimeline = long;
+            loadedTimeline = shown;
+            currentFrameIdx = idx;
+            slider.max = String(timelineHours(shown.timestamps));
+            renderTimelineRuler(shown.timestamps);
+            renderFreshness();
+            const reach = loadedRivers?.features.find((f) => f.properties.lid === selectedReachLid);
+            if (reach) renderReachDrawer(reach.properties);
+            return true;
+          };
+
+          setTimelineSpan = async (long, at) => {
+            const request = ++spanRequest;
+            // A link can also name an hour that only the longer timeline has.
+            const older = at !== undefined && Date.parse(at) < Date.parse(timeline.timestamps[0]);
+            const want = (long || older) && Boolean(earliestIso);
+            stopPlay(false);
+            if (spanSel) spanSel.value = want ? "long" : "recent";
+            if (want && !earlierHours) {
+              if (freshnessEl) {
+                freshnessEl.textContent = timeline.earlier_mb
+                  ? `Loading earlier hours (${Math.ceil(timeline.earlier_mb)} MB)`
+                  : "Loading earlier hours";
+              }
+              earlierRequest ??= loadEarlierHours(timeline);
+              const [loaded] = await Promise.all([earlierRequest, map.plumeFieldReady()]);
+              earlierHours = loaded;
+              if (!loaded) earlierRequest = null; // try again next time they are asked for
+              if (request !== spanRequest) return; // the reader has chosen again since
+            }
+            const shown = want && earlierHours !== null && showSpan(true, at);
+            if (!shown) showSpan(false, at);
+            if (spanSel) spanSel.value = longTimeline ? "long" : "recent";
+            syncTracerUi();
+            syncScrubber(false);
+            void syncTimelineRainLayer();
+            if (want && !shown && freshnessEl) {
+              freshnessEl.textContent =
+                "Earlier hours could not be loaded. Reload the page to try again.";
+            }
+          };
+          spanSel?.addEventListener("change", () => {
+            const long = spanSel.value === "long";
+            // Keep the hour on screen when both timelines have it.
+            const at = stamps()[currentFrameIdx];
+            void setTimelineSpan?.(long, long || timeline.timestamps.includes(at) ? at : undefined).then(
+              () => scheduleUrlSync(true)
+            );
+          });
+
           syncTracerUi();
           syncScrubber(false);
+          const asked = pendingTimelineTs;
+          pendingTimelineTs = undefined;
+          if (longTimeline || asked) {
+            void setTimelineSpan(longTimeline, asked).then(() => scheduleUrlSync(true));
+          }
         }
       }
     });

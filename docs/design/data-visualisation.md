@@ -85,6 +85,16 @@ Observed points always draw above modelled layers, so a model estimate never hid
 - Do not encode by size and colour at once for the same variable.
 - Base map labels must remain legible above model layers; reduce model opacity rather than hide labels.
 
+### Timeline length
+
+The timeline opens on the last 72 hours. "Last 8 days" adds the hours before them (`span=long` in the URL).
+
+- The earlier hours are a second set of files, fetched only when asked for, with their size shown while they load. The first load does not grow.
+- The timeline never starts before the first poll (19 December 2026). Most discharges before it are unknown, and an empty map would read as a quiet one. Until eight days have been polled the option names its start: "Since 19 Dec".
+- Contributors, rankings, reach peaks and the exposure of bathing waters always cover the last 72 hours, and say so. Changing the timeline does not change them.
+- Cumulative mode adds up from the first hour shown, and the hover text names that hour.
+- If the earlier files are missing or come from another build, the timeline stays at 72 hours and says that they could not be loaded. Never show an hour with another hour's plume.
+
 ### Rain
 
 Rain is drawn only in model mode, for the hour on the timeline.
