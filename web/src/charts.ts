@@ -45,11 +45,11 @@ export interface BarChartOptions {
 }
 
 const RAIN_STRIP_H = 72;
-/** A bar chart is drawn at the width it is shown at, between these limits. */
-const BAR_CHART_MIN_W = 280;
-const BAR_CHART_MAX_W = 960;
+/** Charts are drawn at the width they are shown at, between these limits. */
+const CHART_MIN_W = 280;
+const CHART_MAX_W = 960;
 /** Downloads use one size, whatever screen they come from. */
-const BAR_CHART_DOWNLOAD_W = 760;
+export const CHART_DOWNLOAD_W = 760;
 
 /** Same columns as the bars above, but its own baseline and title, so it is not a second axis. */
 function rainStripSvg(diffs: Array<number | null>, padL: number, slotW: number, barW: number, top: number): string {
@@ -77,31 +77,37 @@ function rainStripSvg(diffs: Array<number | null>, padL: number, slotW: number, 
     </g>`;
 }
 
-const barChartObservers = new WeakMap<HTMLElement, ResizeObserver>();
+const chartObservers = new WeakMap<HTMLElement, ResizeObserver>();
 
-/** Draws a bar chart to fit its box, and again when the box changes width, so its text stays one size. */
-export function mountBarChart(box: HTMLElement, opts: BarChartOptions): void {
+/** Draws a chart to fit its box, and again when the box changes width, so its text stays one size. */
+export function drawToFit(box: HTMLElement, draw: (width: number) => void): void {
   let drawnAt = 0;
-  const draw = () => {
+  const fit = () => {
     // A box in a hidden view has no width yet. The observer runs again when it is shown.
     if (!box.clientWidth) return;
-    const width = Math.min(BAR_CHART_MAX_W, Math.max(BAR_CHART_MIN_W, box.clientWidth));
+    const width = Math.min(CHART_MAX_W, Math.max(CHART_MIN_W, box.clientWidth));
     if (width === drawnAt) return;
     drawnAt = width;
+    draw(width);
+  };
+  fit();
+  chartObservers.get(box)?.disconnect();
+  const observer = new ResizeObserver(() => requestAnimationFrame(fit));
+  observer.observe(box);
+  chartObservers.set(box, observer);
+}
+
+export function mountBarChart(box: HTMLElement, opts: BarChartOptions): void {
+  drawToFit(box, (width) => {
     box.innerHTML = renderBarChartSvg(opts, width);
     wireChartInteractivity(box);
-  };
-  draw();
-  barChartObservers.get(box)?.disconnect();
-  const observer = new ResizeObserver(() => requestAnimationFrame(draw));
-  observer.observe(box);
-  barChartObservers.set(box, observer);
+  });
 }
 
 /** A copy off the page, for downloadSvgChartAsPng. */
 export function barChartForDownload(opts: BarChartOptions): HTMLElement {
   const box = document.createElement("div");
-  box.innerHTML = renderBarChartSvg(opts, BAR_CHART_DOWNLOAD_W);
+  box.innerHTML = renderBarChartSvg(opts, CHART_DOWNLOAD_W);
   return box;
 }
 
@@ -177,7 +183,7 @@ function renderBarChartSvg(opts: BarChartOptions, width: number): string {
   return `
     <div class="chart-wrap">
       <div class="chart-readout" aria-live="polite">Hover or focus any bar for exact figures</div>
-      <svg class="bar-chart" viewBox="0 0 ${width} ${height + (rainDiffs ? RAIN_STRIP_H : 0)}" width="${width}" role="img" aria-label="${escapeHtml(chartLabel)}">
+      <svg class="fitted-chart" viewBox="0 0 ${width} ${height + (rainDiffs ? RAIN_STRIP_H : 0)}" width="${width}" role="img" aria-label="${escapeHtml(chartLabel)}">
         <text x="0" y="${padT - 16}" fill="var(--muted)" font-size="11" text-anchor="start">${escapeHtml(yUnit)}</text>
         ${gridLines}
         ${bars}

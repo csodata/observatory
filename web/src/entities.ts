@@ -9,6 +9,7 @@ import {
 } from "./exportUtils";
 import { COMPANY_LABELS, STATUS_META, escapeHtml, formatRelativeAge, formatUkDateTime, tierTag } from "./format";
 import { explainBtn } from "./popover";
+import { ensureRiverHours, mountRiverHours } from "./riverHours";
 import { renderSortableTable } from "./table";
 import type {
   EntityIndexBundle,
@@ -318,6 +319,8 @@ export function renderPlacesView(opts: {
             : ""
         }
 
+        ${selected.kind === "river" ? `<div class="chart-card" id="entity-river-hours" hidden></div>` : ""}
+
         ${limitsCardHtml()}
 
         <div class="chart-card">
@@ -393,6 +396,20 @@ export function renderPlacesView(opts: {
         renderUpstreamTable(upstreamTable, upstreamKind, upstreamRows, onInspectOutfall);
       }
       wireUpstreamLinks(root, onInspectOutfall);
+
+      const hoursCard = document.getElementById("entity-river-hours");
+      if (hoursCard && outfallsStatus === "ready") {
+        void ensureRiverHours().then((file) => {
+          if (!file || !hoursCard.isConnected) return;
+          mountRiverHours(hoursCard, file, {
+            slug: selected.slug,
+            name: selected.name,
+            monitors: entityOutfalls.map((f) => f.properties),
+            buildIso: bundle.generated_at_utc,
+            onOpenMonitor: onInspectOutfall,
+          });
+        });
+      }
 
       const chartEl = document.getElementById("entity-yoy-chart");
       if (chartEl && chartData.length) mountBarChart(chartEl, chartOpts);

@@ -2148,6 +2148,7 @@ body {
   background: var(--badge-reported-bg);
   color: var(--badge-reported-fg);
   vertical-align: middle;
+  white-space: nowrap;
 }
 
 .tier-tag-derived {
@@ -2639,7 +2640,7 @@ tr.active-row .row-link {
 }
 
 /* Charts */
-.bar-chart {
+.fitted-chart {
   max-width: 100%;
   height: auto;
 }
@@ -2663,6 +2664,60 @@ tr.active-row .row-link {
   color: var(--muted);
   min-height: 1.2em;
   font-variant-numeric: tabular-nums;
+}
+
+/* Charts read by pointing at a place in them: time and distance down a river, and the day-by-hour strip. */
+.chart-legend-keys {
+  flex-wrap: wrap;
+  margin: 0.5rem 0;
+}
+.chart-legend-keys i {
+  display: inline-block;
+  margin-right: 0.4rem;
+  vertical-align: middle;
+}
+.river-hours-key-spill {
+  width: 18px;
+  height: 5px;
+  border-radius: 1px;
+  background: var(--text);
+}
+.river-hours-key-load {
+  width: 44px;
+  height: 10px;
+  background: linear-gradient(
+    to right,
+    var(--model-1-solid),
+    var(--model-2-solid),
+    var(--model-3-solid),
+    var(--model-4-solid)
+  );
+  opacity: 0.8;
+}
+.day-strip-key-on,
+.day-strip-key-none {
+  width: 18px;
+  height: 8px;
+}
+.day-strip-key-on {
+  background: var(--accent);
+}
+.day-strip-key-none {
+  background: repeating-linear-gradient(45deg, var(--muted) 0 1.5px, var(--surface) 1.5px 5px);
+}
+[data-event].is-chosen {
+  stroke: var(--text);
+  stroke-width: 2;
+  paint-order: stroke;
+}
+.chart-plot {
+  margin-top: 0.4rem;
+  cursor: crosshair;
+  /* A finger can still scroll the page up and down from here. */
+  touch-action: pan-y;
+}
+.chart-readout:has(+ .chart-plot) {
+  min-height: 2.6em;
 }
 
 /* Holds the height of the longest readout, so the chart below never moves on hover. */
