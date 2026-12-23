@@ -98,8 +98,9 @@ def test_thames_alerts_pairing_bst_and_open() -> None:
             "datetime": "2026-07-02T08:00:00",
         },
     ]
-    new_assets, events = pair_thames_alerts(alerts, {})
-    assert len(new_assets) == 1
+    pairing = pair_thames_alerts(alerts, {})
+    events = pairing.events
+    assert len(pairing.new_assets) == 1
     assert len(events) == 2
     assert events[0].duration_mins == 90.0
     assert events[0].start_utc == datetime(2026, 7, 1, 9, 0, tzinfo=UTC)  # BST -> UTC

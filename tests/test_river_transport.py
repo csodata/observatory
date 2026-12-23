@@ -15,7 +15,14 @@ from csodata.analytics.river_transport import (
     run_river_transport,
 )
 from csodata.geo import osgb_to_wgs84
-from csodata.schema import Asset, EnvMeasurement, MonitorObservation, SpillEvent, StatusCode
+from csodata.schema import (
+    THAMES_HISTORY_ENDED,
+    Asset,
+    EnvMeasurement,
+    MonitorObservation,
+    SpillEvent,
+    StatusCode,
+)
 from csodata.storage import LakehouseStore
 
 
@@ -140,6 +147,37 @@ def test_multi_spill_superposition_decay_and_annual_rollup(tmp_path: Path) -> No
         assert res.annual_2025["l_dn"]["hours"] == 175.0
         assert res.annual_2025["l_dn"]["spills"] == 35
         assert res.annual_2025["l_dn"]["outfalls"] == 2
+
+
+def test_thames_discharge_in_both_sources_adds_its_load_once(tmp_path: Path) -> None:
+    """The company can report the stop before our next poll, which still says discharging."""
+    t_ref = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
+    start = t_ref - timedelta(hours=6)
+    history = _one_hour_spill("thames_hist:a1:x", "a1", start)
+    history.status_current = THAMES_HISTORY_ENDED
+    polled = SpillEvent(event_uid="live:a1:x", asset_uid="a1", start_utc=start, is_ongoing=True)
+    latest_poll = MonitorObservation(
+        asset_uid="a1",
+        observed_at_utc=t_ref,
+        status_code=StatusCode.DISCHARGING,
+        status_start_utc=start,
+        latest_event_start_utc=start,
+        snapshot_id="s1",
+    )
+
+    loads = []
+    for name, events, polls in (
+        ("history", [history], []),
+        ("both", [history, polled], [latest_poll]),
+    ):
+        with LakehouseStore(tmp_path / name) as store:
+            _seed_two_branch_river(store)
+            store.upsert_spill_events(events)
+            store.insert_observations(polls)
+            res = run_river_transport(store, hours=48, reference_time_utc=t_ref)
+        assert res.events_modeled == 1
+        loads.append(res.reach_pers)
+    assert loads[0] == loads[1]
 
 
 def test_tidal_hydraulics_and_geojson_downstream_closure(tmp_path: Path) -> None:
